@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    deb-systemd-helper update-state supplierdb.service >/dev/null || true
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        if [ -n "${2:-}" ] && systemctl --system is-active --quiet supplierdb.service; then
+            deb-systemd-invoke restart supplierdb.service >/dev/null || true
+        fi
+    fi
+fi
