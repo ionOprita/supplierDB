@@ -1,0 +1,19 @@
+Package: supplierdb-server
+Version: @VERSION@
+Section: web
+Priority: optional
+Architecture: all
+Maintainer: Sellfusion <supplierdb@localhost>
+Depends: ca-certificates, certbot, curl, git, init-system-helpers, logrotate, maven,
+ openjdk-25-jdk-headless | temurin-25-jdk, openssl, passwd, postgresql,
+ postgresql-client, systemd, tzdata, util-linux, xauth,
+ xvfb, fonts-liberation, fonts-noto-color-emoji, libfontconfig1, libfreetype6,
+ libasound2t64 | libasound2, libatk-bridge2.0-0t64 | libatk-bridge2.0-0,
+ libatk1.0-0t64 | libatk1.0-0, libatspi2.0-0t64 | libatspi2.0-0,
+ libcairo2, libcups2t64 | libcups2, libdbus-1-3, libdrm2, libgbm1,
+ libglib2.0-0t64 | libglib2.0-0, libnspr4, libnss3, libpango-1.0-0,
+ libwayland-client0, libx11-6, libxcb1, libxcomposite1, libxdamage1,
+ libxext6, libxfixes3, libxkbcommon0, libxrandr2
+Description: Sellfusion SupplierDB server deployment tools
+ Installs the systemd unit and setup tools for running SupplierDB from
+ its Git checkout with PostgreSQL and Playwright Chromium.

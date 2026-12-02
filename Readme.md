@@ -42,7 +42,7 @@ previous snapshot. Migration 48 also stores the live visits capture timestamp an
 counters; imports without live provenance cannot supply report Clicks. Earlier daily snapshots are retained
 permanently. See [eMAG dashboard API](doc/EmagDashboardAPI.md) and [Task history](doc/TaskHistory.md).
 
-Production configuration:
+Production setup is documented in the [SiteBunker deployment guide](doc/SiteBunkerDeployment.md) and the [Windows deployment instructions](#windows-production-with-lets-encrypt).
 
 - At startup, Ads and offers tasks are registered for every account returned by `EmagAccounts.getOTPAccounts`, with duplicate aliases
   registered once. There is no account filter; restart the server after changing the available accounts. If no accounts are
@@ -54,8 +54,8 @@ Production configuration:
 - The campaign overview lists vendors with stored campaigns. Its vendor selector sits beside the period controls;
   drill-downs retain that vendor, and browser Back returns to the selected campaign overview. Report URLs require
   `vendorId`; old detail bookmarks without it must be reopened from the campaign overview.
-- Chromium is headless by default. Set the Java system property `ads.headless=false` only when an interactive browser is
-  needed for diagnosis. Playwright's Chromium binary must be installed in a location readable by the server account.
+- Ads, Offers and Reviews launch Chromium in headed mode. The Debian service uses Xvfb to supply a display.
+  Playwright's Chromium binary must be installed in a location readable by the server account.
   The Windows run script sets `PLAYWRIGHT_BROWSERS_PATH` to its shared `playwright-browsers` directory and ensures that
   the matching binary is installed before starting the server. For other launch methods, run
   `mvn exec:java -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args="install chromium"` under the server account.
@@ -99,7 +99,7 @@ rows 1–2, and formatting, and clears stale values below the new data when the 
 
 The task reads products from the database and selects those with `continueToSell == true`, `retracted == false`,
 and a nonblank PNK. It strips surrounding whitespace, fetches each distinct PNK once, and processes products
-sequentially. A refresh with eligible products opens one fresh headless Chromium session, navigates to `https://emag.ro/`
+sequentially. A refresh with eligible products opens one fresh Chromium session, navigates to `https://emag.ro/`
 once, and uses Playwright API requests for review pages. Each complete response is committed independently; an
 individual failure is reported after the remaining products have been attempted. HTTP 500, 501, 502, and 504 responses
 and Playwright transport failures receive up to four retries, with waits of 10, 20, 40, and 80 seconds. Chromium must
@@ -322,7 +322,9 @@ Putting it all together, the LEAD(order_start) OVER (PARTITION BY emag_login ORD
 
 The server can load a production Let's Encrypt `PKCS#12`/PFX file or fall back to a local development certificate.
 
-Production defaults:
+For Debian setup, certificates and cutover, see the [SiteBunker deployment guide](doc/SiteBunkerDeployment.md).
+
+Windows production defaults:
 
 - Host name: `server.sellfusion.ro`
 - Public URL: `https://server.sellfusion.ro`
