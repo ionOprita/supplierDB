@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {canEnterClosingStock, shiftMonth, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
+import {canEnterClosingStock, overviewEnd, shiftMonth, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
 
 test('sales displayed as stock consumption follow the source of the calculation', () => {
   const point = {actualSales: 0, projectedSales: 32, observedSales: 7, effectiveSales: 9, manualSales: 275};
@@ -27,4 +27,10 @@ test('month selection and closing counts respect the calendar including leap yea
   assert.equal(canEnterClosingStock('2024-02', '2024-02-29'), true);
   assert.equal(canEnterClosingStock('2025-02', '2025-03-01'), true);
   assert.equal(canEnterClosingStock('2027-01', '2026-12-31'), false);
+});
+
+test('the overview includes six future months and stops at the last available month', () => {
+  assert.equal(overviewEnd('2026-12', '2030-12'), '2027-06');
+  assert.equal(overviewEnd('2026-12', '2027-02'), '2027-02');
+  assert.equal(overviewEnd('2030-12', '2030-12'), '2030-12');
 });

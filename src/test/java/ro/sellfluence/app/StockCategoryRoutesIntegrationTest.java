@@ -8,9 +8,11 @@ import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.StockCategoryTable;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -47,6 +49,7 @@ class StockCategoryRoutesIntegrationTest {
             try {
                 db.setSchema(schema);
                 EmagMirrorDBVersion57.version57(db);
+                EmagMirrorDBVersion59.version59(db);
                 sql.execute("""
                         CREATE TABLE vendor(id INT, vendor_group TEXT);
                         INSERT INTO vendor VALUES (1,'S'),(2,'K');
@@ -64,8 +67,9 @@ class StockCategoryRoutesIntegrationTest {
                         {"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0.5,
                          "marketUnits":{"%s":10,"%s":15,"%s":15},"products":[
                            {"name":"M1","company":"S","pnk":"P","withdrawn":false,"months":{
-                              "%s":{"openingStock":90},"%s":{"manualSales":999}}}]}
-                        """.formatted(previous, following, previous, month, following, previous, month);
+                              "%s":{"openingStock":90},"%s":{"manualSales":999,"imports":5},
+                              "%s":{"imports":15}}}]}
+                        """.formatted(previous, month.plusMonths(8), previous, month, following, previous, month, following);
                 try (var insert = db.prepareStatement("INSERT INTO stock_category VALUES ('S',9,'Trimmers',1,?::jsonb)")) {
                     insert.setString(1, source);
                     insert.executeUpdate();
@@ -88,6 +92,12 @@ class StockCategoryRoutesIntegrationTest {
                         assertEquals("S", call(client, base + "/categories", null, 200, false).at("/0/group").asString());
                         call(client, base + "/K/categories/9", null, 404, false);
                         var report = base + "/S/categories/9";
+                        var overview = call(client, report, null, 200, false);
+                        assertEquals(month.toString(), overview.get("from").asString());
+                        assertEquals(month.plusMonths(6).toString(), overview.get("to").asString());
+                        assertEquals(7, overview.get("months").size());
+                        var lastMonth = month.plusMonths(8);
+                        assertEquals(1, call(client, report + "?from=" + lastMonth, null, 200, false).get("months").size());
                         var current = report + "?from=" + month + "&to=" + month;
                         var point = "/products/0/months/0/";
                         assertEquals(6, call(client, current, null, 200, false).at(point + "actualSales").asInt());
@@ -116,6 +126,7 @@ class StockCategoryRoutesIntegrationTest {
                         call(client, write, body(month, 3, "1", "null").replace(",\"observedClosingStock\":null", ""), 400, true);
                         if (today.isBefore(month.atEndOfMonth()))
                             call(client, write, body(month, 3, "null", "7"), 400, true);
+                        verifyImportPlan(client, report, month);
                     } finally {
                         app.stop();
                     }
@@ -124,6 +135,56 @@ class StockCategoryRoutesIntegrationTest {
                 sql.execute("DROP SCHEMA " + schema + " CASCADE");
             }
         }
+    }
+
+    private static void verifyImportPlan(HttpClient client, String report, YearMonth month) throws Exception {
+        var endpoint = report + "/planned-imports";
+        var following = month.plusMonths(1);
+        var range = report + "?from=" + month + "&to=" + following;
+        var points = "/products/0/months/";
+        var before = call(client, range, null, 200, false);
+        var nextClosing = before.at(points + "1/stockEom").decimalValue();
+        call(client, endpoint, plan(month, 3, "12"), 403, false);
+        call(client, endpoint, plan(month.minusMonths(1), 0, "12"), 400, true);
+        call(client, endpoint, plan(month, 3, "-1"), 400, true);
+        call(client, endpoint, plan(month, 3, "2.5"), 400, true);
+        call(client, endpoint, plan(month, 3, "1").replace(",\"plannedImports\":1", ""), 400, true);
+        call(client, endpoint, plan(month, 3, "12").replace("\"P\"", "\"missing\""), 404, true);
+
+        assertEquals(4, call(client, endpoint, plan(month, 3, "12"), 200, true).get("revision").asInt());
+        var after = call(client, range, null, 200, false);
+        assertEquals(5, after.at(points + "0/sheetImports").asInt());
+        assertEquals(12, after.at(points + "0/plannedImports").asInt());
+        assertEquals(12, after.at(points + "0/imports").asInt());
+        assertEquals("Ana", after.at(points + "0/plannedBy").asString());
+        assertEquals(0, nextClosing.add(BigDecimal.valueOf(7)).compareTo(after.at(points + "1/stockEom").decimalValue()));
+        assertEquals(before.at(points + "0/observedAt"), after.at(points + "0/observedAt"));
+        call(client, report + "/observations", body(month, 3, "4", "null"), 409, true);
+        call(client, report + "/observations", body(month, 4, "4", "null"), 200, true);
+        call(client, endpoint, plan(month, 4, "0"), 409, true);
+        call(client, endpoint, plan(month, 5, "0"), 200, true);
+        var current = call(client, range, null, 200, false).at(points + "0");
+        assertEquals(0, current.get("imports").asInt());
+        assertEquals(4, current.get("observedSales").asInt());
+        call(client, endpoint, plan(month, 6, "null"), 200, true);
+        current = call(client, range, null, 200, false).at(points + "0");
+        assertTrue(current.get("plannedImports").isNull());
+        assertEquals(5, current.get("imports").asInt());
+
+        // A plan entered before any measurement must keep the observation date and author empty.
+        call(client, endpoint, plan(following, 0, "120"), 200, true);
+        call(client, endpoint, plan(following, 0, "2"), 409, true);
+        var future = call(client, range, null, 200, false).at(points + "1");
+        assertEquals(120, future.get("imports").asInt());
+        assertEquals(15, future.get("sheetImports").asInt());
+        assertTrue(future.get("observedBy").isNull());
+        assertTrue(future.get("observedAt").isNull());
+    }
+
+    private static String plan(YearMonth month, int revision, String units) {
+        return """
+                {"pnk":"P","month":"%s","revision":%d,"plannedImports":%s}
+                """.formatted(month, revision, units);
     }
 
     private static void addOrder(Statement sql, int row, int vendor, int order, int status,
