@@ -31,6 +31,7 @@ final class StockCategoryRoutes {
                 ctx.queryParam("from"), ctx.queryParam("to"))));
         app.put(CATEGORY + "/observations", ctx -> edit(ctx, StockCategoryTable.Measurement.class, table::measure));
         app.put(CATEGORY + "/planned-imports", ctx -> edit(ctx, StockCategoryTable.ImportPlan.class, table::planImports));
+        app.put(CATEGORY + "/offset", ctx -> edit(ctx, StockCategoryTable.Offset.class, table::adjustOffset));
     }
 
     @FunctionalInterface

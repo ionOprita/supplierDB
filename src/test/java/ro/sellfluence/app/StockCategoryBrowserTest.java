@@ -42,10 +42,12 @@ class StockCategoryBrowserTest {
                 "userName","Ana","userRole","user","pageTitle","Categorii de stocuri"), html);
         var saved = new AtomicReference<JsonObject>();
         var planned = new AtomicReference<JsonObject>();
+        var offset = new AtomicReference<JsonObject>();
         var conflict = new AtomicBoolean();
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();
             page.setDefaultTimeout(5000);
+            page.onDialog(Dialog::accept);
             page.route("**/*", route -> {
                 var uri = URI.create(route.request().url());
                 var path = uri.getPath();
@@ -74,8 +76,17 @@ class StockCategoryBrowserTest {
                     assertEquals(revision, payload.get("revision").getAsLong());
                     planned.set(payload);
                     route.fulfill(response.setContentType("application/json").setBody("{\"revision\":" + (revision + 1) + "}"));
+                } else if (path.equals(REPORT + "/offset")) {
+                    assertEquals("PUT", route.request().method());
+                    var payload = JsonParser.parseString(route.request().postData()).getAsJsonObject();
+                    assertEquals("PNK2", payload.get("pnk").getAsString());
+                    assertEquals("2026-12", payload.get("month").getAsString());
+                    long revision = offset.get() == null ? 0 : offset.get().get("revision").getAsLong() + 1;
+                    assertEquals(revision, payload.get("revision").getAsLong());
+                    offset.set(payload);
+                    route.fulfill(response.setContentType("application/json").setBody("{\"revision\":" + (revision + 1) + "}"));
                 } else if (path.equals(REPORT)) {
-                    route.fulfill(response.setContentType("application/json").setBody(report(uri, saved.get(), planned.get())));
+                    route.fulfill(response.setContentType("application/json").setBody(report(uri, saved.get(), planned.get(), offset.get())));
                 } else {
                     route.fulfill(response.setStatus(404).setBody(""));
                 }
@@ -90,12 +101,7 @@ class StockCategoryBrowserTest {
             assertThat(page.locator("th[scope='colgroup'][data-month]")).hasCount(7);
             var arrivalMonth = page.locator("th[scope='colgroup'][data-month='2027-05']");
             assertThat(arrivalMonth).containsText("Import");
-            assertEquals(true, arrivalMonth.evaluate("""
-                    header => {
-                      const [red, green, blue] = getComputedStyle(header).color.match(/[0-9.]+/g).map(Number);
-                      return red > green && red > blue;
-                    }
-                    """));
+            assertStockColours(page, arrivalMonth);
             assertNull(cell(page, "PNK2", "2027-05", "stockEom").getAttribute("data-import"));
             assertThat(cell(page, "PNK1", "2027-02", "stockEom")).hasAttribute("data-stock-state", "depleted");
             assertThat(cell(page, "PNK1", "2027-03", "stockEom")).hasAttribute("data-stock-state", "deficit");
@@ -103,7 +109,10 @@ class StockCategoryBrowserTest {
             assertThat(cell(page, "PNK2", "2027-02", "stockEom")).hasAttribute("data-stock-state", "available");
             assertThat(edit(page, "PNK1", "2027-01")).hasCount(0);
 
+            assertThat(offsetEdit(page, "2026-12")).isVisible();
+            assertThat(offsetEdit(page, "2027-01")).hasCount(0);
             page.locator("#scView").selectOption("sheet");
+            assertSignedOffset(page, offset);
             var receipt = cell(page, "PNK1", "2027-05", "imports");
             assertThat(receipt).containsText("50");
             assertThat(receipt).hasAttribute("data-import", "true");
@@ -130,11 +139,10 @@ class StockCategoryBrowserTest {
             page.locator("#scImportReload").click();
             importButton.click();
             assertThat(page.locator("#scImportQty")).hasValue("0");
-            page.onDialog(Dialog::accept);
             page.locator("#scImportReset").click();
             assertThat(receipt).hasAttribute("data-import", "true");
             assertTrue(planned.get().get("plannedImports").isJsonNull());
-            assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "available");
+            assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "low");
             var sales = cell(page, "PNK1", "2026-12", "usedSales");
             assertThat(sales.locator("strong")).hasText("30");
             assertThat(sales).containsText("Finalizate · 3");
@@ -189,6 +197,106 @@ class StockCategoryBrowserTest {
         }
     }
 
+    private static void assertStockColours(Page page, Locator arrivalMonth) {
+        var legend = page.locator("ul[aria-label='Legenda culorilor']");
+        var receiptLabel = legend.locator(".sc-legend-import");
+        var riskLabel = legend.locator(".sc-legend-low");
+        var stockoutLabel = legend.locator(".sc-legend-depleted");
+        assertThat(legend).isVisible();
+        assertThat(receiptLabel).hasText("Intrare din import");
+        assertThat(riskLabel).containsText("30 de zile");
+        assertThat(stockoutLabel).containsText("Stoc epuizat sau deficit");
+        var mixed = cell(page, "PNK1", "2027-03", "stockEom");
+        var risk = cell(page, "PNK1", "2027-01", "stockEom");
+        assertThat(risk).hasAttribute("data-stock-state", "low");
+        assertThat(mixed).hasAttribute("data-stock-state", "deficit");
+        assertThat(mixed).hasAttribute("data-import", "true");
+        for (String theme : List.of("light", "dark")) {
+            page.locator("#appTheme").selectOption(theme);
+            assertThat(page.locator("html")).hasAttribute("data-theme", theme);
+            assertColour(receiptLabel, "green");
+            assertColour(riskLabel, "amber");
+            assertColour(stockoutLabel, "red");
+            assertColour(arrivalMonth, "green");
+            assertColour(mixed.locator(".sc-edit-import"), "green");
+            assertColour(mixed.locator(".sc-stock-note"), "red");
+            var stockout = cell(page, "PNK1", "2027-02", "stockEom");
+            assertColour(stockout.locator(".sc-stock-note"), "red");
+            var background = "el => getComputedStyle(el).backgroundColor";
+            assertEquals(stockout.evaluate(background), mixed.evaluate(background));
+            assertColour(risk.locator(".sc-stock-note"), "amber");
+        }
+        page.locator("#appTheme").selectOption("light");
+    }
+
+    // Sample the rendered text in sRGB; production may use named colours, CSS variables or color-mix.
+    private static void assertColour(Locator element, String expected) {
+        var colour = element.evaluate("""
+                el => {
+                  const ctx = document.createElement('canvas').getContext('2d');
+                  ctx.fillStyle = getComputedStyle(el).color;
+                  ctx.fillRect(0,0,1,1);
+                  const [r,g,b] = ctx.getImageData(0,0,1,1).data;
+                  if (g > r && g > b) return 'green';
+                  if (r > b && r >= g && (g - b) / (r - b) > 0.4) return 'amber';
+                  if (r > g && r > b) return 'red';
+                  return 'other';
+                }
+                """);
+        assertEquals(expected, colour, element::textContent);
+    }
+
+    private static Locator offsetEdit(Page page, String month) {
+        return page.locator(".sc-edit-offset[data-pnk='PNK2'][data-month='%s']".formatted(month));
+    }
+
+    private static void assertSignedOffset(Page page, AtomicReference<JsonObject> adjustment) {
+        var editor = offsetEdit(page, "2026-12");
+        var quantity = page.locator("#scOffsetQty");
+        var closingStock = cell(page, "PNK2", "2026-12", "stockEom").locator(".sc-stock-value");
+        var following = cell(page, "PNK2", "2027-01", "stockEom").locator(".sc-stock-value");
+        assertThat(closingStock).hasText("40");
+        editor.click();
+        assertThat(quantity).hasValue("-2");
+        quantity.fill("-7");
+        assertThat(page.locator("#scOffsetPreview")).containsText("35");
+        page.locator("#scOffsetSave").click();
+        assertThat(closingStock).hasText("35");
+        assertThat(following).hasText("35");
+        assertEquals(-7, adjustment.get().get("offsetOverride").getAsInt());
+        editor.click();
+        quantity.fill("3");
+        page.locator("#scOffsetSave").click();
+        assertThat(following).hasText("45");
+        assertEquals(3, adjustment.get().get("offsetOverride").getAsInt());
+
+        editor.click();
+        page.locator("#scOffsetReset").click();
+        assertThat(closingStock).hasText("40");
+        assertThat(following).hasText("40");
+        assertTrue(adjustment.get().get("offsetOverride").isJsonNull());
+    }
+
+    private static Map<String, Object> shaverPoint(String month, JsonObject adjustment) {
+        int effectiveOffset = adjustment != null && !adjustment.get("offsetOverride").isJsonNull()
+                ? adjustment.get("offsetOverride").getAsInt() : -2;
+        var point = new LinkedHashMap<String,Object>();
+        point.put("month", month);
+        point.put("imports", 0);
+        point.put("stockBasis", "estimated");
+        point.put("calculatedClosingStock", 42 + effectiveOffset);
+        point.put("stockEom", month.compareTo("2026-12") < 0 ? 42 : 42 + effectiveOffset);
+        if (month.equals("2026-12")) {
+            point.put("sheetOffset", -2);
+            point.put("offset", effectiveOffset);
+            if (adjustment != null) {
+                point.put("observationRevision", adjustment.get("revision").getAsLong() + 1);
+                point.put("offsetOverride", adjustment.get("offsetOverride"));
+            }
+        }
+        return point;
+    }
+
     private static Locator cell(Page page, String pnk, String month, String metric) {
         return page.locator("td[data-pnk='%s'][data-month='%s'][data-metric='%s']".formatted(pnk, month, metric));
     }
@@ -197,7 +305,7 @@ class StockCategoryBrowserTest {
         return page.locator(".sc-edit[data-pnk='%s'][data-month='%s']".formatted(pnk, month));
     }
 
-    private static String report(URI request, JsonObject saved, JsonObject planned) {
+    private static String report(URI request, JsonObject saved, JsonObject planned, JsonObject adjustment) {
         var query = new LinkedHashMap<String, String>();
         if (request.getQuery() != null) {
             for (var pair : request.getQuery().split("&")) {
@@ -229,7 +337,11 @@ class StockCategoryBrowserTest {
                 point.put("actualSales", 3);
                 point.put("manualSales", 125);
             }
-            int sheetImports = key.equals("2027-05") ? 50 : 0;
+            int sheetImports = switch (key) {
+                case "2027-05" -> 50;
+                case "2027-03" -> 4;
+                default -> 0;
+            };
             point.put("sheetImports", sheetImports);
             point.put("imports", sheetImports);
             int mayImports = 50;
@@ -244,6 +356,7 @@ class StockCategoryBrowserTest {
             point.put("withdrawals", 0);
             point.put("offset", 0);
             switch (key) {
+                case "2027-01" -> point.put("stockEom", 12);
                 case "2027-02" -> point.put("stockEom", 0);
                 case "2027-03" -> point.put("stockEom", -3);
                 case "2027-04" -> point.put("stockBasis", "unavailable");
@@ -259,7 +372,7 @@ class StockCategoryBrowserTest {
                 point.put("observationSalesDate", "2026-12-03");
             }
             trimmer.add(point);
-            shaver.add(Map.of("month", key, "imports", 0, "stockEom", 40, "stockBasis", "estimated"));
+            shaver.add(shaverPoint(key, adjustment));
         }
         var products = List.of(
                 Map.of("name", "Trimmer", "company", "Sellfusion", "pnk", "PNK1", "months", trimmer),

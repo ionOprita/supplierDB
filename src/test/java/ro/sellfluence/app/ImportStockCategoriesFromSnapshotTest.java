@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion60;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -95,6 +96,12 @@ class ImportStockCategoriesFromSnapshotTest {
                         UPDATE stock_category_observation SET planned_imports=25, planned_by='planner',
                             planned_at=CURRENT_TIMESTAMP, revision=3 WHERE sheet_id=123
                         """);
+                EmagMirrorDBVersion60.version60(db);
+                assertEquals("0", scalar(db, "SELECT count(offset_override) FROM stock_category_observation"));
+                st.executeUpdate("""
+                        UPDATE stock_category_observation SET offset_override=-4, offset_by='adjuster',
+                            offset_at=CURRENT_TIMESTAMP, revision=4 WHERE sheet_id=123
+                        """);
                 var ctid = scalar(db, "SELECT ctid FROM stock_category WHERE sheet_id=123");
                 var equivalent = book(TAB.replace("\"imports\":10,\"withdrawals\":-2", "\"withdrawals\":-2,\"imports\":10.00"));
                 assertEquals(new Result(0,0,1,1), reconcile(db, equivalent, true));
@@ -105,9 +112,10 @@ class ImportStockCategoriesFromSnapshotTest {
                 assertEquals(new Result(0,1,0,1), reconcile(db, changed, true));
                 assertEquals("Trimmere noi", scalar(db, "SELECT title FROM stock_category WHERE sheet_id=123"));
                 assertEquals("Backup", scalar(db, "SELECT title FROM stock_category WHERE sheet_id=124"));
-                assertEquals("6,2026-03-30,4,11,3,employee,25,planner", scalar(db, """
+                assertEquals("6,2026-03-30,4,11,4,employee,25,planner,-4,adjuster", scalar(db, """
                         SELECT concat_ws(',',observed_sales,sales_measured_on,db_sales_at_measurement,
-                                           observed_closing_stock,revision,observed_by,planned_imports,planned_by)
+                                           observed_closing_stock,revision,observed_by,planned_imports,planned_by,
+                                           offset_override,offset_by)
                         FROM stock_category_observation WHERE sheet_id=123
                         """));
                 var collision = new Snapshot("S", "other_book", book(TAB.replace("123","125") + "," + TAB).categories());

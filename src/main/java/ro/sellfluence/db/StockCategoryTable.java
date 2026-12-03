@@ -4,6 +4,7 @@ import ch.claudio.db.DB;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import ro.sellfluence.db.StockCategoryReport.Category;
 import ro.sellfluence.db.StockCategoryReport.Observation;
+import ro.sellfluence.db.StockCategoryReport.QuantityOverride;
 import ro.sellfluence.db.StockCategoryReport.Report;
 import ro.sellfluence.db.StockCategoryReport.Source;
 
@@ -32,6 +33,8 @@ public final class StockCategoryTable {
                               @JsonProperty(required = true) Long observedClosingStock) {}
     public record ImportPlan(String pnk, String month, Long revision,
                              @JsonProperty(required = true) Long plannedImports) {}
+    public record Offset(String pnk, String month, Long revision,
+                         @JsonProperty(required = true) Long offsetOverride) {}
 
     public List<Category> list() throws SQLException { return db.readTX(StockCategoryTable::list); }
     public Report report(String group, int id, String from, String to) throws SQLException {
@@ -43,6 +46,10 @@ public final class StockCategoryTable {
 
     public long planImports(String group, int id, ImportPlan body, String actor) throws SQLException {
         return write(c -> planImports(c, group, id, body, actor, LocalDate.now(REPORT_ZONE)));
+    }
+
+    public long adjustOffset(String group, int id, Offset body, String actor) throws SQLException {
+        return write(c -> adjustOffset(c, group, id, body, actor, LocalDate.now(REPORT_ZONE)));
     }
 
     private long write(DB.TxFunction<Long> action) throws SQLException {
@@ -107,7 +114,8 @@ public final class StockCategoryTable {
         var observations = new HashMap<String, Map<YearMonth, Observation>>();
         try (var s = c.prepareStatement("""
                 SELECT pnk, month, observed_sales, observed_closing_stock, revision, observed_by, observed_at,
-                       sales_measured_on, db_sales_at_measurement, planned_imports, planned_by, planned_at
+                       sales_measured_on, db_sales_at_measurement, planned_imports, planned_by, planned_at,
+                       offset_override, offset_by, offset_at
                 FROM stock_category_observation WHERE vendor_group = ? AND sheet_id = ? AND month <= ?
                 """)) {
             s.setString(1, group);
@@ -117,11 +125,10 @@ public final class StockCategoryTable {
                 while (r.next()) {
                     var observer = r.getString("observed_by");
                     var observedAt = observer == null ? null : r.getTimestamp("observed_at").toInstant().toString();
-                    var plannedAt = r.getTimestamp("planned_at");
-                    var measurement = new Observation(r.getObject(3, Long.class), r.getObject(4, Long.class),
-                            r.getLong(5), observer, observedAt,
-                            r.getObject(8, LocalDate.class), r.getObject(9, Long.class), r.getObject(10, Long.class),
-                            r.getString(11), plannedAt == null ? null : plannedAt.toInstant().toString());
+                    var measurement = new Observation(r.getObject("observed_sales", Long.class),
+                            r.getObject("observed_closing_stock", Long.class), r.getLong("revision"), observer, observedAt,
+                            r.getObject("sales_measured_on", LocalDate.class), r.getObject("db_sales_at_measurement", Long.class),
+                            QuantityFields.IMPORTS.read(r), QuantityFields.OFFSET.read(r));
                     observations.computeIfAbsent(r.getString(1), _ -> new HashMap<>())
                             .put(YearMonth.from(r.getObject(2, LocalDate.class)), measurement);
                 }
@@ -156,26 +163,57 @@ public final class StockCategoryTable {
             throw new IllegalArgumentException("Poți modifica intrările planificate pentru luna curentă și lunile viitoare.");
         if (input.plannedImports() != null && input.plannedImports() < 0)
             throw new IllegalArgumentException("Cantitatea planificată trebuie să fie un număr întreg pozitiv sau zero.");
-        boolean isNew = input.revision() == 0;
+        return saveQuantity(c, QuantityFields.IMPORTS, input.plannedImports(), group, id, input.pnk(), m, input.revision(), actor);
+    }
+
+    private static long adjustOffset(Connection c, String group, int id, Offset input, String actor,
+                                     LocalDate today) throws SQLException {
+        if (input == null) throw new IllegalArgumentException("Lipsește corecția de stoc.");
+        var m = editableMonth(c, group, id, input.month(), input.pnk(), input.revision(), actor);
+        if (m.isAfter(YearMonth.from(today)))
+            throw new IllegalArgumentException("Poți corecta stocul pentru luna curentă și lunile încheiate.");
+        return saveQuantity(c, QuantityFields.OFFSET, input.offsetOverride(), group, id, input.pnk(), m, input.revision(), actor);
+    }
+
+    private enum QuantityFields {
+        IMPORTS("planned_imports", "planned_by", "planned_at"), OFFSET("offset_override", "offset_by", "offset_at");
+        final String units, author, timestamp;
+
+        QuantityFields(String units, String author, String timestamp) {
+            this.units = units;
+            this.author = author;
+            this.timestamp = timestamp;
+        }
+
+        QuantityOverride read(ResultSet row) throws SQLException {
+            var time = row.getTimestamp(timestamp);
+            return new QuantityOverride(row.getObject(units, Long.class), row.getString(author),
+                    time == null ? null : time.toInstant().toString());
+        }
+    }
+
+    private static long saveQuantity(Connection c, QuantityFields fields, Long quantity, String group, int id,
+                                     String pnk, YearMonth month, long revision, String actor) throws SQLException {
+        boolean isNew = revision == 0;
         String sql = isNew ? """
                 INSERT INTO stock_category_observation
-                    (planned_imports, planned_by, planned_at, vendor_group, sheet_id, pnk, month, revision)
+                    (%s, %s, %s, vendor_group, sheet_id, pnk, month, revision)
                 VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, 1)
                 ON CONFLICT DO NOTHING RETURNING revision
                 """ : """
                 UPDATE stock_category_observation
-                SET planned_imports = ?, planned_by = ?, planned_at = CURRENT_TIMESTAMP, revision = revision + 1
+                SET %s = ?, %s = ?, %s = CURRENT_TIMESTAMP, revision = revision + 1
                 WHERE vendor_group = ? AND sheet_id = ? AND pnk = ? AND month = ? AND revision = ?
                 RETURNING revision
                 """;
-        try (var s = c.prepareStatement(sql)) {
-            s.setObject(1, input.plannedImports(), java.sql.Types.BIGINT);
+        try (var s = c.prepareStatement(sql.formatted(fields.units, fields.author, fields.timestamp))) {
+            s.setObject(1, quantity, java.sql.Types.BIGINT);
             s.setString(2, actor);
             s.setString(3, group);
             s.setInt(4, id);
-            s.setString(5, input.pnk());
-            s.setObject(6, m.atDay(1));
-            if (!isNew) s.setLong(7, input.revision());
+            s.setString(5, pnk);
+            s.setObject(6, month.atDay(1));
+            if (!isNew) s.setLong(7, revision);
             return updatedRevision(s);
         }
     }

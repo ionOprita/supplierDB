@@ -5,6 +5,7 @@ import ro.sellfluence.db.StockCategoryReport.Category;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Observation;
 import ro.sellfluence.db.StockCategoryReport.Point;
+import ro.sellfluence.db.StockCategoryReport.QuantityOverride;
 import ro.sellfluence.db.StockCategoryReport.Source;
 import ro.sellfluence.db.StockCategoryReport.SourceProduct;
 
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static ro.sellfluence.db.StockCategoryReport.QuantityOverride.NONE;
 
 class StockCategoryReportTest {
     private static final Category CATEGORY = new Category("S", 9, "Trimmers", 0);
@@ -53,10 +55,11 @@ class StockCategoryReportTest {
                 DEC.toString(), new Movement(null, null, null, n(420), null)));
         var sales = Map.of(NOV.atDay(1), 100L, DEC.atDay(1), 35L);
         var points = points(source, DEC.atDay(12), NOV.atDay(1), sales, Map.of(
-                NOV, new Observation(null, 350L, 1, "employee", null, null, null, null, null, null),
-                DEC, new Observation(30L, null, 2, "employee", null, DEC.atDay(7), 20L, null, null, null)));
+                NOV, new Observation(null, 350L, 1, "employee", null, null, null, NONE,
+                        new QuantityOverride(-7L, "employee", null)),
+                DEC, new Observation(30L, null, 2, "employee", null, DEC.atDay(7), 20L, NONE, NONE)));
         var november = points.get(0);
-        number(400, november.calculatedClosingStock());
+        number(393, november.calculatedClosingStock());
         number(350, november.stockEom());
         assertEquals("employee", november.stockBasis());
         var december = points.get(1);
@@ -84,7 +87,7 @@ class StockCategoryReportTest {
         assertNull(points.get(1).projectedSales());
         assertNull(points.get(1).stockEom());
         var observed = points(source, DEC.atDay(3), NOV.atDay(20), Map.of(NOV.atDay(1), 7L),
-                Map.of(NOV, new Observation(10L, null, 1, "employee", null, NOV.atEndOfMonth(), null, null, null, null)));
+                Map.of(NOV, new Observation(10L, null, 1, "employee", null, NOV.atEndOfMonth(), null, NONE, NONE)));
         assertEquals("observed", observed.get(0).salesBasis());
         number(12, observed.get(1).projectedSales());
         assertNull(observed.get(1).stockEom());
@@ -104,7 +107,7 @@ class StockCategoryReportTest {
         var source = new Source(fixture.spreadsheetId(), fixture.firstMonth(), fixture.lastMonth(),
                 fixture.startAfterDays(), fixture.delayDays(), Map.of(DEC.toString(), n(12)), fixture.products());
         var current = points(source, DEC.atDay(3), NOV.atDay(1), Map.of(DEC.atDay(1), 4L),
-                Map.of(DEC, new Observation(8L, null, 1, "employee", null, DEC.atDay(2), 3L, null, null, null))).get(1);
+                Map.of(DEC, new Observation(8L, null, 1, "employee", null, DEC.atDay(2), 3L, NONE, NONE))).get(1);
         assertEquals(4L, current.actualSales());
         assertEquals(8L, current.observedSales());
         number(9, current.effectiveSales());

@@ -1,11 +1,5 @@
 #stockCategories {
-  --sc-import-bg: color-mix(in srgb, var(--danger) 9%, var(--surface));
-  --sc-shortage: #864406;
   max-width: 100%; min-width: 0; padding-bottom: 2rem;
-}
-:root[data-theme="dark"] #stockCategories { --sc-shortage: #fdba74; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) #stockCategories { --sc-shortage: #fdba74; }
 }
 #stockCategories [hidden] { display: none; }
 #stockCategories :is(h2, p) { margin: 0; }
@@ -27,6 +21,11 @@
 .sc-report-heading { display: flex; gap: .25rem .9rem; align-items: baseline; flex-wrap: wrap; }
 .sc-report-heading small { margin-left: auto; color: var(--muted); }
 #scRange { color: var(--muted); }
+.sc-legend { display: flex; flex-wrap: wrap; gap: .4rem .8rem; list-style: none; padding: 0; margin: .55rem 0; }
+.sc-legend li { padding: .18rem .48rem; border-inline-start: .25rem solid; border-radius: .2rem; font-size: .79rem; }
+.sc-legend-import { background: var(--success-bg); color: var(--success); }
+.sc-legend-depleted { background: var(--error-bg); color: var(--danger); }
+.sc-legend-low { background: var(--estimated-bg); color: var(--estimated-text); border-color: var(--estimated-border); }
 #stockCategories :is(.sc-help, #scCoverage) { margin: .4rem 0; font-size: .85rem; color: var(--muted); }
 .sc-table-wrap {
   max-width: 100%; max-height: 73vh; overflow: auto; margin-top: .75rem;
@@ -56,26 +55,34 @@
 #stockCategories .sc-totals :is(th,td) {
   padding-block: .21rem; font-size: .8rem; background: var(--surface-alt); color: var(--muted);
 }
-#stockCategories .sc-totals tr:last-child :is(th,td) { font-weight: bold; color: var(--text); border-bottom-width: 2px; }
+#stockCategories .sc-totals tr:last-child :is(th,td) { font-weight: bold; border-bottom-width: 2px; }
+#stockCategories .sc-totals tr:last-child th, #stockCategories .sc-totals td[data-stock-state="available"] { color: var(--text); }
 #stockCategories .sc-totals th { font-weight: 500; }
 #stockCategories .sc-sheet .sc-totals td { text-align: center; }
 #stockCategories .sc-stock-value { display: block; font-size: 1rem; }
 #stockCategories .sc-stock-note { font-weight: 600; }
-#stockCategories :is([data-stock-state="depleted"], [data-stock-state="deficit"]) :is(.sc-stock-value, .sc-stock-note) { color: var(--sc-shortage); }
 #stockCategories [data-stock-state="unknown"] .sc-stock-value { color: var(--muted); }
-#stockCategories [data-import="true"] { background: var(--sc-import-bg); }
+#stockCategories :is(th, td)[data-import="true"] { background: var(--success-bg); }
 #stockCategories :is(thead, .sc-totals) [data-import="true"],
 #stockCategories thead [data-import="true"] small,
-#stockCategories [data-import="true"] :is(.sc-receipt, .sc-edit-import) { color: var(--danger); }
-#stockCategories thead [data-import="true"] { box-shadow: inset 0 3px var(--danger); }
-#stockCategories :is(.sc-edit, .sc-edit-import) {
+#stockCategories [data-import="true"] :is(.sc-receipt, .sc-edit-import) { color: var(--success); }
+#stockCategories thead [data-import="true"] { box-shadow: inset 0 3px var(--success); }
+/* A receipt can coincide with a shortage. Keep the closing balance state on the cell and the receipt on its label. */
+#stockCategories td:is([data-stock-state="depleted"], [data-stock-state="deficit"]) {
+  color: var(--danger); background: var(--error-bg);
+}
+#stockCategories td[data-stock-state="low"] { color: var(--estimated-text); background: var(--estimated-bg); }
+#stockCategories td[data-stock-state] .sc-stock-note { color: inherit; }
+#stockCategories .sc-totals .sc-stock-value { font-size: inherit; }
+#stockCategories :is(.sc-edit, .sc-edit-import, .sc-edit-offset) {
   display: block; margin: .25rem 0 0 auto; padding: .12rem .35rem; min-height: 24px; font-size: .75rem;
   line-height: 1.2; white-space: nowrap; border: 1px solid var(--border); color: var(--app-active-text);
   border-radius: 4px; background: var(--surface);
 }
-#stockCategories [data-import="true"] .sc-edit-import { font-weight: 650; border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-#stockCategories :is(.sc-edit, .sc-edit-import):hover { text-decoration: underline; }
-#stockCategories :is(.sc-edit, .sc-edit-import):focus-visible { outline: 2px solid currentColor; }
+#stockCategories [data-import="true"] .sc-edit-import { font-weight: 650; background: var(--success-bg); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
+#stockCategories [data-import="true"] .sc-receipt { background: var(--success-bg); padding: .1rem .25rem; border-radius: .2rem; }
+#stockCategories :is(.sc-edit, .sc-edit-import, .sc-edit-offset):hover { text-decoration: underline; }
+#stockCategories :is(.sc-edit, .sc-edit-import, .sc-edit-offset):focus-visible { outline: 2px solid currentColor; }
 #stockCategories .sc-comparison { color: var(--app-active-text); }
 #stockCategories .sc-retired { font-style: italic; }
 #stockCategories .sc-empty { padding: 1rem; border: 1px dashed var(--border); color: var(--muted); border-radius: .6rem; }
@@ -88,7 +95,8 @@
 #stockCategories dialog::backdrop { background: rgb(15 23 42 / 50%); }
 #stockCategories dialog form { display: grid; gap: .45rem; }
 #stockCategories dialog input { width: 100%; }
-#stockCategories dialog :is(small, #scImportContext, #scObservationContext) { color: var(--muted); }
+#stockCategories dialog :is(small, #scImportContext, #scObservationContext, #scOffsetContext) { color: var(--muted); }
+#scOffsetPreview { font-weight: 650; }
 #stockCategories dialog label { margin-top: .5rem; }
 #stockCategories dialog :is(small, [role="status"]):empty { display: none; }
 .sc-dialog-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-top: .6rem; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {canEnterClosingStock, overviewEnd, shiftMonth, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
+import {canEnterClosingStock, overviewEnd, shiftMonth, stockState, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
 
 test('sales displayed as stock consumption follow the source of the calculation', () => {
   const point = {actualSales: 0, projectedSales: 32, observedSales: 7, effectiveSales: 9, manualSales: 275};
@@ -33,4 +33,21 @@ test('the overview includes six future months and stops at the last available mo
   assert.equal(overviewEnd('2026-12', '2030-12'), '2027-06');
   assert.equal(overviewEnd('2026-12', '2027-02'), '2027-02');
   assert.equal(overviewEnd('2030-12', '2030-12'), '2030-12');
+});
+
+test('stock risk uses the unrounded balance and thirty days of demand in that calendar month', () => {
+  assert.equal(stockState(30, 31, '2027-01'), 'low');
+  assert.equal(stockState(30.01, 31, '2027-01'), 'available');
+  assert.equal(stockState(30.1, 29, '2024-02'), 'available');
+  assert.equal(stockState(30.1, 29, '2025-02'), 'low');
+});
+
+test('missing stock is unknown and zero or negative stock takes precedence over the demand rate', () => {
+  for (const demand of [null, 0, 60]) {
+    assert.equal(stockState(null, demand, '2026-12'), 'unknown');
+    assert.equal(stockState(0, demand, '2026-12'), 'depleted');
+    assert.equal(stockState(-0.2, demand, '2026-12'), 'deficit');
+  }
+  assert.equal(stockState(2, null, '2026-12'), 'available');
+  assert.equal(stockState(2, 0, '2026-12'), 'available');
 });
