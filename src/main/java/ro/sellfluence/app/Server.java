@@ -376,6 +376,7 @@ public class Server {
 
         configureAPI(app, api, backgroundJob);
         StockImportRoutes.register(app, mirrorDB.stockImports());
+        StockCategoryRoutes.register(app, mirrorDB.stockCategories());
         configurePasskey(app, mirrorDB, rp);
 
         app.before("/private/*", ctx -> checkRole(ctx, user));
@@ -2994,6 +2995,7 @@ public class Server {
     }
 
     static String toPageTitle(String page) {
+        if ("stocuri-categorii".equals(page)) return "Categorii de stocuri";
         if ("overview".equals(page)) return "Sales Dashboard";
         if ("gmv-dashboard".equals(page)) return "GMV Dashboard";
         if ("db-explorer".equals(page)) {

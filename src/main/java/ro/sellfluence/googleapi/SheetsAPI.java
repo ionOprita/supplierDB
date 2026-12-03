@@ -267,6 +267,25 @@ public class SheetsAPI {
         return values.stream().map(SheetsAPI::rawRows).toList();
     }
 
+    record CategoryGrid(int position, List<RowData> rows) {}
+
+    /** Read literal numbers and effective values together, including formula results and array spills. */
+    CategoryGrid readCategoryCells(SheetGrid tab, int lastProductRow) throws IOException {
+        String range = "'" + tab.title().replace("'", "''") + "'!B2:" + toColumnName(tab.columns()) + lastProductRow;
+        var result = getSheetsService().spreadsheets().get(spreadSheetId).setRanges(List.of(range))
+                .setFields("sheets(properties(sheetId,index),data(startRow,startColumn,rowData(values(effectiveValue,userEnteredValue(numberValue)))))")
+                .execute().getSheets();
+        if (result == null || result.size() != 1 || result.getFirst().getProperties() == null
+                || !Objects.equals(result.getFirst().getProperties().getSheetId(), tab.sheetId())
+                || result.getFirst().getProperties().getIndex() == null
+                || result.getFirst().getData() == null || result.getFirst().getData().size() != 1)
+            throw new IOException("Incomplete category grid for " + tab.title());
+        var grid = result.getFirst().getData().getFirst();
+        if (!Objects.equals(grid.getStartRow(), 1) || !Objects.equals(grid.getStartColumn(), 1) || grid.getRowData() == null)
+            throw new IOException("Unexpected category range for " + tab.title());
+        return new CategoryGrid(result.getFirst().getProperties().getIndex(), grid.getRowData());
+    }
+
     /**
      * Reads a bounded rectangle without converting numeric cells to strings or filling blanks
      * with zero. Dates remain Sheets serial numbers. A separate FORMULA read can capture source
