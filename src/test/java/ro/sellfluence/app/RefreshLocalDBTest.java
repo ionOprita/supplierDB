@@ -16,6 +16,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -30,6 +31,36 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class RefreshLocalDBTest {
     @TempDir
     Path temporary;
+
+    @Test
+    void selectsTheVpsWhenConfiguredAndKeepsTheLegacyDefaultOtherwise() {
+        var legacy = configuration("emagRemote", "source.example.invalid", "remote");
+        var vps = new DBPass("emagRefreshVps", "jdbc:postgresql://127.0.0.1:15432/emag", "supplierdb_refresh", "fixture");
+
+        assertEquals(legacy, RefreshLocalDB.selectSource(Map.of(legacy.alias(), legacy)));
+        assertEquals(vps, RefreshLocalDB.selectSource(Map.of(legacy.alias(), legacy, vps.alias(), vps)));
+        assertEquals(vps, RefreshLocalDB.selectSource(Map.of(vps.alias(), vps)));
+    }
+
+    @Test
+    void rejectsAVpsSourceOutsideTheManagedForwardOrWithTheWrongRole() {
+        var local = configuration("emagLocal", "127.0.0.1", "local");
+        var requiredUrl = "jdbc:postgresql://127.0.0.1:15432/emag";
+        for (var invalid : List.of(
+                new DBPass("emagRefreshVps", "jdbc:postgresql://source.example.invalid:15432/emag", "supplierdb_refresh", "fixture"),
+                new DBPass("emagRefreshVps", "jdbc:postgresql://127.0.0.1:5432/emag", "supplierdb_refresh", "fixture"),
+                new DBPass("emagRefreshVps", requiredUrl, "postgres", "fixture"))) {
+            assertTrue(assertRejectedBeforeSideEffects(invalid, local).getMessage().contains("emagRefreshVps"));
+        }
+    }
+
+    @Test
+    void refusesToRestoreAnyDatabaseThroughTheVpsForward() {
+        var source = new DBPass("emagRefreshVps", "jdbc:postgresql://127.0.0.1:15432/emag", "supplierdb_refresh", "fixture");
+        var wrongTarget = new DBPass("emagLocal", "jdbc:postgresql://localhost:15432/different_database", "fixture", "fixture");
+
+        assertTrue(assertRejectedBeforeSideEffects(source, wrongTarget).getMessage().contains("15432"));
+    }
 
     @Test
     void rejectsANonlocalTargetBeforeOpeningConnectionsOrCreatingBackups() {
@@ -69,11 +100,12 @@ class RefreshLocalDBTest {
                 "jdbc:postgresql://127.0.0.1:5432/host%3Dremote.example.invalid", target.user(), target.pw()));
     }
 
-    private void assertRejectedBeforeSideEffects(DBPass source, DBPass target) {
+    private IllegalArgumentException assertRejectedBeforeSideEffects(DBPass source, DBPass target) {
         var backup = temporary.resolve("not-created");
-        assertThrows(IllegalArgumentException.class,
+        var reason = assertThrows(IllegalArgumentException.class,
                 () -> RefreshLocalDB.refresh(source, target, temporary.resolve("missing-tools"), backup));
         assertFalse(Files.exists(backup), "Invalid endpoints must be rejected before creating any backup directory");
+        return reason;
     }
 
     private static DBPass configuration(String alias, String host, String database) {

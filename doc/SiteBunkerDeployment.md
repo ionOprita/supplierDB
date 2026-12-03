@@ -133,6 +133,55 @@ Use the scheduled cutover window to retire staging on this VPS or move it to a s
 
 If you roll back before the VPS accepts writes, stop its service, restore the prior DNS and restart Windows from its preserved database. If the VPS has accepted writes, stop it and reconcile its database and any external updates with Windows before restarting Windows.
 
+## Refresh a local development database from the VPS
+
+### One-time setup
+
+1. On the local machine, create a dedicated Ed25519 SSH key with `ssh-keygen -t ed25519 -f ~/.ssh/supplierdb-refresh`. Keep the private key local. If it has a passphrase, load it into the SSH agent available to IntelliJ.
+2. Generate a dedicated random ASCII database password and keep it in your local secrets. To produce its PostgreSQL SCRAM verifier, run this on the local machine and enter the password at the hidden prompt.
+
+   ```bash
+   python3 - <<'PY'
+   from base64 import b64encode
+   from getpass import getpass
+   from hashlib import pbkdf2_hmac, sha256
+   from hmac import digest
+   from secrets import token_bytes
+
+   password = getpass('Dedicated refresh database password: ').encode('ascii')
+   salt = token_bytes(16)
+   iterations = 4096
+   salted = pbkdf2_hmac('sha256', password, salt, iterations)
+   stored = sha256(digest(salted, b'Client Key', 'sha256')).digest()
+   server = digest(salted, b'Server Key', 'sha256')
+   def encode(value):
+       return b64encode(value).decode('ascii')
+   print(f'SCRAM-SHA-256${iterations}:{encode(salt)}${encode(stored)}:{encode(server)}')
+   PY
+   ```
+
+3. Give the VPS administrator the public SSH key and the verifier through a trusted channel. From the VPS panel console, run `sudo ./scripts/debian/setup-refresh-access.sh < PRIVATE_INPUT` from the checkout containing the helper. The private input file contains the public key on line 1 and the verifier on line 2. Protect it with mode `0600` and remove it after provisioning. The helper pins the key for SSH user `supplierdb-refresh` and permits only local forwarding to `127.0.0.1:5432`. The separate PostgreSQL role `supplierdb_refresh` can read app-owned tables and sequences in `emag`. `pg_dump` needs table read grants for its locks, including on the auth tables whose rows `RefreshLocalDB` omits.
+4. On the local machine, configure the SSH alias below in `~/.ssh/config`. Pin the VPS SSH host key in `~/.ssh/known_hosts` under the configured hostname or address using the key verified through the panel. Keep port `15432` free and leave `LocalForward` out of this alias so the run configuration can manage it.
+
+   ```sshconfig
+   Host supplierdb-refresh
+       HostName VPS_IP_OR_DNS
+       User supplierdb-refresh
+       IdentityFile ~/.ssh/supplierdb-refresh
+       IdentitiesOnly yes
+       StrictHostKeyChecking yes
+   ```
+
+5. Add this entry to `~/Secrets/dbpass.txt` with literal tabs between fields. Replace `REFRESH_PASSWORD` with the dedicated local password from step 2 and keep the existing `emagLocal` entry pointing at the local database owner and port.
+
+   ```text
+   emagRefreshVps	jdbc:postgresql://127.0.0.1:15432/emag	supplierdb_refresh	REFRESH_PASSWORD
+   ```
+
+### Run the refresh
+
+Stop the local Java server and disconnect database clients using `emagLocal`. In IntelliJ, run the existing **RefreshLocalDB** configuration. With `emagRefreshVps` configured, it opens the SSH tunnel, copies schema and business data to `emagLocal`, preserves the local users and passkeys, saves backups and logs under `~/Backups/postgres/refresh-local`, and closes the tunnel. Then restart the local app and sign in. Use local PostgreSQL client tools at least as new as both databases. If `emagRefreshVps` is absent, the configuration uses the existing `emagRemote` entry.
+
 ## Updates and operating checks
 
 - `sudo /usr/lib/supplierdb/restart-java-service.sh` restarts `supplierdb.service`. With `APP_REF` set, the launcher uses that exact commit. With an empty `APP_REF`, restarts fetch `origin/master`, prepare its fast-forward revision and use the last started cached build if fetching or preparing the new one fails. Once a revision starts, it may migrate the database. The launcher rejects a later request to start an older or divergent revision. Package upgrades can restart an active unit.
