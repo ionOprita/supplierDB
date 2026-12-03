@@ -558,7 +558,7 @@ public class Server {
                 ),
                 listLogSection(
                         "Supervisor logs",
-                        "Files written by the PowerShell application supervisor.",
+                        "Files written by the application supervisor.",
                         "supervisor",
                         supervisorLogFiles
                 )
