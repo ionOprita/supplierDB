@@ -121,6 +121,10 @@ public final class StockImportCosts {
     }
 
     public static Calculation calculate(Document d) {
+        return calculate(d, null, null);
+    }
+
+    static Calculation calculate(Document d, String finalizedBy, String finalizedAt) {
         var fields = snapshot(d).fields();
         boolean workbook = "sheet".equals(fields.get("costConvention"));
         var totals = new LinkedHashMap<String,BigDecimal>();
@@ -260,7 +264,19 @@ public final class StockImportCosts {
             if (duty == null) warnings.add("Taxele vamale necesită costurile și cota vamală sau plata efectivă.");
             if (vat == null) warnings.add("TVA necesită cota aplicabilă sau plata efectivă.");
         }
+        // Historical workbook formulas can display zero for a missing payment or FX rate.
+        // Permit an actual zero (for example free freight), but ask for missing inputs before closure.
+        String costIssue = null;
+        if (!totals.containsKey("totalRon")) {
+            costIssue = "Completează costurile pentru a calcula totalul în RON.";
+        } else if (missingFreight) {
+            costIssue = "Lipsește valoarea transportului. Introdu 0 dacă este gratuit.";
+        } else if ((rate == null || rate.signum() == 0) && lines.stream()
+                .map(row -> row.get("purchaseUsd")).anyMatch(value -> value != null && value.signum() != 0)) {
+            costIssue = "Lipsește cursul de achiziție pentru calculul în RON.";
+        }
         return new Calculation(Map.copyOf(totals), lines.stream().map(Map::copyOf).toList(),
-                eta == null ? null : eta.toString(), List.copyOf(warnings), basis);
+                eta == null ? null : eta.toString(), List.copyOf(warnings), basis,
+                StockImportWorkflow.assess(d, costIssue, finalizedBy, finalizedAt));
     }
 }

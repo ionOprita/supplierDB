@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -27,7 +28,7 @@ import static ro.sellfluence.googleapi.StockImportSheetReader.columnName;
 
 /** Source coordinates are one-based. Date and numeric inputs come from effective, unrounded values. */
 public final class StockImportSheetParser {
-    public record Parsed(List<Source> records, List<String> warnings) {}
+    public record Parsed(List<Source> records, List<String> warnings, int emptyTemplates) {}
     private static final JsonMapper JSON = JsonMapper.builder().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).build();
     private static final Map<Integer,String> HEADER = Map.ofEntries(entry(6,"title"), entry(7,"type"),
             entry(8,"orderDate"), entry(9,"shipDate"), entry(13,"arrivalDate"), entry(14,"sellingCompany"),
@@ -35,12 +36,32 @@ public final class StockImportSheetParser {
             entry(20,"status"), entry(21,"defects"), entry(22,"manual"), entry(23,"packaging"),
             entry(24,"lot"), entry(25,"twoStop"), entry(26,"pallet"), entry(27,"ean"), entry(28,"freightQuote"),
             entry(29,"receptionDocs"), entry(30,"eTransport"), entry(31,"deposit"), entry(32,"customsDeclarations"),
-            entry(33,"invoicedBy"), entry(54,"dviNumber"), entry(55,"dviDate"),
-            entry(64,"tracking"), entry(65,"nir"), entry(88,"notes"));
+            entry(33,"invoicedBy"), entry(54,"dviNumber"), entry(55,"dviDate"));
     private static final Map<Integer,String> ROW_ANCHORS = Map.ofEntries(entry(2,"Nr/ Import"), entry(8,"Data plasare comanda"),
             entry(14,"Firma pe care vindem"), entry(24,"Batch number"), entry(34,"Numar factura achizitie"),
             entry(40,"Transfer achizitie 1"), entry(47,"Transfer transport 1"), entry(52,"Transfer taxe vamale"),
-            entry(53,"Transfer TVA"), entry(63,"Cod TARIC 6"), entry(65,"Numar NIR"), entry(88,"Observatii"));
+            entry(53,"Transfer TVA"));
+
+    // Sellfusion has six TARIC rows, Koppel and Zoopie have five. The product and
+    // receiving sections below them move together. Detect them from this sheet's labels.
+    private record Layout(Map<Integer,String> fields, int lastTaric, int productsHeader, int total) {
+        static Layout read(Grid labels) {
+            ROW_ANCHORS.forEach((row,name) -> labels.expect(row,2,name));
+            int tracking = labels.findLabel("Tracking number", 58);
+            int nir = labels.findLabel("Numar NIR", tracking + 1);
+            int total = labels.findLabel("Total", nir + 1);
+            int notes = labels.findLabel("Observatii", total + 1);
+            for (int row = 58; row < tracking; row++) labels.expect(row, 2, "Cod TARIC " + (row - 57));
+            if (tracking != 63 && tracking != 64 || nir != tracking + 1 || total != nir + 20) {
+                throw labels.error(tracking, 2, "unrecognized receiving or product section; check source layout");
+            }
+            var fields = new TreeMap<>(HEADER);
+            fields.put(tracking, "tracking");
+            fields.put(nir, "nir");
+            fields.put(notes, "notes");
+            return new Layout(fields, tracking - 1, total - 17, total);
+        }
+    }
 
     private StockImportSheetParser() {}
 
@@ -48,11 +69,12 @@ public final class StockImportSheetParser {
         if (source.imports().isEmpty() || source.imports().getFirst().firstColumn()!=1)
             throw new IllegalArgumentException("Missing Importuri row labels.");
         var labels = new Grid("Importuri", source.imports().getFirst().rows(), 1);
-        ROW_ANCHORS.forEach((row,name) -> labels.expect(row,2,name));
+        var layout = Layout.read(labels);
         var lookups = new Lookups(source);
         List<Source> records = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
         var keys = new HashSet<String>();
+        int emptyTemplates = 0;
         for (var chunk : source.imports().subList(1, source.imports().size())) {
             var grid = new Grid("Importuri",chunk.rows(),chunk.firstColumn());
             int width = chunk.rows().stream().mapToInt(List::size).max().orElse(0);
@@ -60,37 +82,38 @@ public final class StockImportSheetParser {
             // be reported rather than assigned to the neighbouring shipment.
             for (int col=1; col<=width; col++) {
                 if ((col-1)%11!=0) {
-                    if (grid.text(2,col)!=null || "Nume produs".equals(grid.text(68,col)))
+                    if (grid.text(2,col)!=null || "Nume produs".equals(grid.text(layout.productsHeader(),col)))
                         throw grid.error(2,col,"unexpected import block position");
                     continue;
                 }
                 String key = grid.text(2,col);
-                boolean hasInputs = hasEntry(grid,col);
+                boolean hasInputs = hasEntry(grid,col,layout);
                 if (key==null && !hasInputs) continue;
                 if (key==null) throw grid.error(2,col,"shipment data without an import number");
                 grid.expect(39,col,"Data transferului");
                 grid.expect(57,col,"Cod TARIC");
-                grid.expect(68,col,"Nume produs");
-                grid.expect(68,col+1,"Cant.");
-                grid.expect(68,col+8,"PNK");
-                grid.expect(68,col+9,"Cod Produs");
+                grid.expect(layout.productsHeader(),col,"Nume produs");
+                grid.expect(layout.productsHeader(),col+1,"Cant.");
+                grid.expect(layout.productsHeader(),col+8,"PNK");
+                grid.expect(layout.productsHeader(),col+9,"Cod Produs");
                 if (!hasInputs) {
+                    emptyTemplates++;
                     warnings.add("Skipped numbered empty template " + key + " at " + grid.at(2,col));
                     continue;
                 }
                 if (!keys.add(key)) throw grid.error(2,col,"duplicate import number " + key);
-                var document = document(grid,col,key,lookups,warnings);
+                var document = document(grid,col,key,lookups,layout,warnings);
                 records.add(new Source(key,chunk.firstColumn()+col-1,fingerprint(document),document));
             }
         }
         if (records.isEmpty()) throw new IllegalArgumentException("The source has no populated import blocks.");
-        return new Parsed(List.copyOf(records),List.copyOf(warnings));
+        return new Parsed(List.copyOf(records),List.copyOf(warnings),emptyTemplates);
     }
 
     // Blank templates have headings, computed zero totals and false checkboxes. The following
     // cells are genuine inputs; a product or a payment alone can make a draft meaningful.
-    private static boolean hasEntry(Grid grid, int col) {
-        for (int row : HEADER.keySet()) {
+    private static boolean hasEntry(Grid grid, int col, Layout layout) {
+        for (int row : layout.fields().keySet()) {
             Object value = grid.cell(row,col);
             if (present(value) && !Boolean.FALSE.equals(value)) return true;
         }
@@ -99,25 +122,25 @@ public final class StockImportSheetParser {
             if (row>=44 && row<=46 || row==51) continue;
             for (int off=0; off<5; off++) if (present(grid.cell(row,col+off))) return true;
         }
-        for (int row=58; row<=63; row++)
+        for (int row=58; row<=layout.lastTaric(); row++)
             for (int off=0; off<4; off++) if (present(grid.cell(row,col+off))) return true;
-        for (int row=69; row<=84; row++)
+        for (int row=layout.productsHeader()+1; row<layout.total(); row++)
             for (int off=0; off<3; off++) if (present(grid.cell(row,col+off))) return true;
         return false;
     }
 
-    private static Document document(Grid g, int col, String key, Lookups lookups, List<String> warnings) {
+    private static Document document(Grid g, int col, String key, Lookups lookups, Layout layout, List<String> warnings) {
         var fields = new TreeMap<String,String>();
         fields.put("reference",key);
         fields.put("costConvention","sheet");
-        HEADER.forEach((row,name) -> {
+        layout.fields().forEach((row,name) -> {
             String value = switch (row) {
                 case 8,9,13,55 -> g.date(row,col);
                 default -> g.text(row,col);
             };
             if (value!=null) fields.put(name,value);
         });
-        String mode = fields.get("method");
+        String mode = fields.computeIfPresent("method", (keyName,value) -> value.toUpperCase(Locale.ROOT));
         Integer measureCol = mode == null ? null : lookups.modeColumns.get(mode);
         if (mode != null && measureCol == null) throw g.error(16,col,"unknown transport method " + mode);
         if (measureCol != null) {
@@ -147,7 +170,7 @@ public final class StockImportSheetParser {
         // Do not turn the calculated zeros in an unpaid shipment into recorded payments.
         preserveUnbackedTotals(g, col, transfers, fields);
         var taric = new ArrayList<Taric>();
-        for (int row=58; row<=63; row++) {
+        for (int row=58; row<=layout.lastTaric(); row++) {
             var code = g.text(row,col);
             var net = g.number(row,col+1);
             var gross = g.number(row,col+2);
@@ -155,7 +178,7 @@ public final class StockImportSheetParser {
             if (code!=null || net!=null || gross!=null || qty!=null) taric.add(new Taric(code,net,gross,qty));
         }
         var lines = new ArrayList<Line>();
-        for (int row=69; row<=84; row++) {
+        for (int row=layout.productsHeader()+1; row<layout.total(); row++) {
             var model = g.text(row,col);
             var qty = g.number(row,col+1);
             var unit = g.number(row,col+2);
@@ -299,6 +322,12 @@ public final class StockImportSheetParser {
         }
         void expect(int row,int col,String value) {
             if (!value.equals(text(row,col))) throw error(row,col,"expected " + value + "; check source layout");
+        }
+        int findLabel(String label, int first) {
+            for (int row = first; row <= rows.size(); row++) {
+                if (label.equals(text(row, 2))) return row;
+            }
+            throw error(first, 2, "missing " + label + "; check source layout");
         }
         Map<String,Integer> indexRows(int first, int col) {
             var result = new HashMap<String,Integer>();

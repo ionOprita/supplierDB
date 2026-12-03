@@ -6,7 +6,9 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.javalin.Javalin;
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.StockImportTable;
+import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
@@ -49,6 +51,7 @@ class StockImportRoutesIntegrationTest {
                             + prefix + "kg_per_carton NUMERIC, ADD COLUMN " + prefix + "volume_m3_per_carton NUMERIC");
                 }
                 EmagMirrorDBVersion55.version55(db);
+                EmagMirrorDBVersion56.version56(db);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(credentials);
@@ -56,7 +59,13 @@ class StockImportRoutesIntegrationTest {
                 config.setMaximumPoolSize(2);
                 try (var pool = new HikariDataSource(config);
                      var http = HttpClient.newHttpClient()) {
-                    var app = Javalin.create(cfg -> StockImportRoutes.register(cfg.routes, new StockImportTable(new DB(pool))))
+                    var app = Javalin.create(cfg -> {
+                        cfg.routes.before(ctx -> {
+                            if ("employee".equals(ctx.header("X-Test-Principal")))
+                                ctx.sessionAttribute("user", new PassKey.User("Ana", PassKey.Role.user));
+                        });
+                        StockImportRoutes.register(cfg.routes, new StockImportTable(new DB(pool)));
+                    })
                             .start("127.0.0.1", 0);
                     try {
                         checkRegister(http, "http://127.0.0.1:" + app.port() + "/app/stocuri");
@@ -104,10 +113,36 @@ class StockImportRoutesIntegrationTest {
         call(client, record, "PUT", edited, 200);
         call(client, record, "PUT", loaded.toString(), 409);
         assertTrue(call(client, record, "GET", null, 200).contains("Updated sample"));
+        var transition = record + "/finalize";
+        call(client, transition, "POST", "{\"revision\":2}", 403, false);
+        call(client, transition, "POST", "{\"revision\":2,\"employee\":\"intrus\"}", 400);
+        call(client, transition, "POST", "{\"revision\":2}", 400);
+        String complete = """
+                {"id":"%s","revision":2,
+                 "fields":{"reference":"49A","sellingCompany":"Company S","orderDate":"2026-04-02","status":"Livrat",
+                           "arrivalDate":"2026-04-12","nir":"12","purchaseRate":"5","freightRon":"0","vatRate":"0.21"},
+                 "lines":[{"model":"Standard","quantity":"1","unitUsd":"2","dutyRate":"0"}]}
+                """.formatted(id);
+        var ready = JSON.readTree(call(client, record, "PUT", complete, 200));
+        assertEquals("ready", ready.at("/calculation/workflow/state").asString());
+        var closed = JSON.readTree(call(client, transition, "POST", "{\"revision\":3}", 200));
+        assertEquals("Ana", closed.at("/calculation/workflow/finalizedBy").asString());
+        assertEquals("finalized", closed.at("/calculation/workflow/state").asString());
+        call(client, record, "PUT", closed.get("document").toString(), 409);
+        call(client, record+"/reopen", "POST", "{\"revision\":3}", 409);
+        var reopened = JSON.readTree(call(client, record+"/reopen", "POST", "{\"revision\":4}", 200));
+        assertEquals("ready", reopened.at("/calculation/workflow/state").asString());
     }
 
     private static String call(HttpClient client, String url, String method, String body, int expected) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "application/json")
+        return call(client,url,method,body,expected,true);
+    }
+
+    private static String call(HttpClient client, String url, String method, String body, int expected, boolean authenticated)
+            throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "application/json");
+        if (authenticated) builder.header("X-Test-Principal", "employee");
+        var request = builder
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response::body);

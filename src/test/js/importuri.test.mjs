@@ -19,6 +19,20 @@ test('register search finds alphanumeric references, Romanian labels and zero-qu
   assert.deepEqual(searchRegister(sample, '  '), sample);
 });
 
+test('register combines workflow state with text and keeps delivery distinct from confirmation', () => {
+  const rows = [
+    {reference: '12A', status: 'Livrat', workflow: {state: 'incomplete'}},
+    {reference: '12B', status: 'Livrat', workflow: {state: 'ready'}},
+    {reference: '14', status: 'Comandat', workflow: {state: 'in_progress'}},
+    {reference: '15', status: 'Livrat', workflow: {state: 'finalized'}}
+  ];
+  assert.deepEqual(searchRegister(rows, '12', 'incomplete'), [rows[0]]);
+  assert.deepEqual(searchRegister(rows, 'livrat', 'ready'), [rows[1]]);
+  assert.deepEqual(searchRegister(rows, 'in curs'), [rows[2]]);
+  assert.deepEqual(searchRegister(rows, '', 'finalized'), [rows[3]]);
+  assert.deepEqual(searchRegister(rows, '12', 'finalized'), []);
+});
+
 test('switching mode copies the new packing snapshot and clears unsupported measurements', () => {
   const line = {unitUsd: '123.456789123456789', quantity: '0', kgPerCarton: '12', m3PerCarton: '5'};
   const product = {packing: {AIR: {piecesPerCarton: '40', kgPerCarton: '10.1234567890123456', m3PerCarton: '0'}}};

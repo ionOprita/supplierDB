@@ -8,11 +8,15 @@ import com.google.api.client.testing.http.MockLowLevelHttpRequest;
 import com.google.api.client.testing.http.MockLowLevelHttpResponse;
 import com.google.gson.Gson;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,6 +34,23 @@ class StockImportSheetReaderTest {
             "'Importuri'!A1:F88", "'Importuri'!G1:QD88", "'Importuri'!QE1:QO88",
             "'Date Prod.'!A1:M25", "'Tabel Meas. CTN.'!A1:AD30", "'Setari'!B23:C27", "'Cons. Date Secundare'!E2:E3"
     );
+
+    @Test
+    void savedSnapshotPreservesIdsTypesAndDecimalPrecision(@TempDir Path temp) throws IOException {
+        var file = temp.resolve("S.json");
+        Files.writeString(file, """
+                {"spreadsheetName":"S. Stocuri","spreadsheetId":"original-id","tabId":0,
+                 "snapshot":{"imports":[{"firstColumn":1,"rows":[["Nr/ Import"]]},
+                    {"firstColumn":7,"rows":[[46143,0.1234567890123456789,false,"001"]]}],
+                 "products":[],"cartons":[],"transit":[],"vat":[]}}
+                """);
+        var source = StockImportSheetReader.readSnapshot(file, "S. Stocuri");
+        assertEquals("original-id", source.spreadsheetId());
+        assertEquals(0, source.tabId());
+        assertEquals(List.of(46143, new BigDecimal("0.1234567890123456789"), false, "001"),
+                source.snapshot().imports().getLast().rows().getFirst());
+        assertThrows(IllegalArgumentException.class, () -> StockImportSheetReader.readSnapshot(file,"K. Stocuri"));
+    }
 
     @Test
     void openingReadOnlyKeepsItsCredentialsSeparateFromTheCachedWorkbook() throws IOException {

@@ -18,6 +18,9 @@
         <section id="importsRegister" hidden aria-labelledby="registerTitle">
             <div class="imports-register-tools">
                 <h2 id="registerTitle">Registrul de importuri</h2>
+                <label for="importWorkflowFilter">Stare dosar
+                    <select id="importWorkflowFilter"><option value="">Toate stările</option></select>
+                </label>
                 <label for="importSearch">Caută în registru
                     <input id="importSearch" type="search" placeholder="Referință, firmă, status…" autocomplete="off">
                 </label>
@@ -29,10 +32,13 @@
                 <div>
                     <h2 id="importHeading">Import nou</h2>
                     <span id="importState"></span>
+                    <span id="importWorkflow"></span>
+                    <small id="importConfirmation"></small>
                 </div>
                 <div class="imports-save-actions">
                     <span id="importSaveStatus" role="status" aria-live="polite"></span>
                     <button id="saveImport" type="submit" class="primary-action">Salvează</button>
+                    <button id="transitionImport" type="button" hidden></button>
                 </div>
             </div>
             <div id="importSections"></div>

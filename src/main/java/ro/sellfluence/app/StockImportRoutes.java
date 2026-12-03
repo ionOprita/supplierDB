@@ -2,6 +2,7 @@ package ro.sellfluence.app;
 
 import io.javalin.http.Context;
 import io.javalin.router.JavalinDefaultRoutingApi;
+import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.StockImport.Document;
 import ro.sellfluence.db.StockImportTable;
 import tools.jackson.core.JacksonException;
@@ -66,6 +67,23 @@ final class StockImportRoutes {
                 throw new IllegalArgumentException("ID-ul sau revizia importului nu corespunde înregistrării.");
             return table.save(ctx.pathParam("group"), document);
         }));
+        app.post(RECORD + "/finalize", ctx -> transition(ctx, table, true));
+        app.post(RECORD + "/reopen", ctx -> transition(ctx, table, false));
+    }
+
+    private record Revision(long revision) {}
+
+    private static void transition(Context ctx, StockImportTable table, boolean finalize) {
+        Object principal = ctx.sessionAttribute("user");
+        if (!(principal instanceof PassKey.User employee)
+                || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
+            ctx.header("Cache-Control", "no-store").status(403).json(Map.of("error", "Este necesar un cont de angajat."));
+            return;
+        }
+        respond(ctx, 200, () -> {
+            Revision body = readJson(ctx, Revision.class);
+            return table.setFinalized(ctx.pathParam("group"), recordId(ctx), body.revision(), employee.username(), finalize);
+        });
     }
 
     private static UUID recordId(Context ctx) {
@@ -77,12 +95,16 @@ final class StockImportRoutes {
     }
 
     private static Document readDocument(Context ctx) {
+        return readJson(ctx, Document.class);
+    }
+
+    private static <T> T readJson(Context ctx, Class<T> target) {
         String type = ctx.contentType();
         if (type == null || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/json"))
             throw new IllegalArgumentException("Trimiteți importul în format JSON.");
-        Document document;
+        T document;
         try {
-            document = JSON.readValue(ctx.body(), Document.class);
+            document = JSON.readValue(ctx.body(), target);
         } catch (JacksonException error) {
             throw new IllegalArgumentException("Datele importului nu au un format valid.");
         }

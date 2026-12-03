@@ -24,8 +24,9 @@ class StockImportSheetParserTest {
         Map.ofEntries(entry(2,"Nr/ Import"),entry(8,"Data plasare comanda"),entry(14,"Firma pe care vindem"),
                 entry(24,"Batch number"),entry(34,"Numar factura achizitie"),entry(40,"Transfer achizitie 1"),
                 entry(47,"Transfer transport 1"),entry(52,"Transfer taxe vamale"),entry(53,"Transfer TVA"),
-                entry(63,"Cod TARIC 6"),entry(65,"Numar NIR"),entry(88,"Observatii"))
+                entry(64,"Tracking number"),entry(65,"Numar NIR"),entry(85,"Total"),entry(88,"Observatii"))
                 .forEach((row, label) -> set(labels,row,2,label));
+        for (int i = 1; i <= 6; i++) set(labels,57+i,2,"Cod TARIC " + i);
         set(products,3,5,"PNK eMAG");
         set(products,3,10,"Taxa import");
         set(products,4,5,"ABC");
@@ -80,7 +81,7 @@ class StockImportSheetParserTest {
         set(blocks,2,1,"001A");
         set(blocks,8,1,44980);
         set(blocks,14,1,"Sellfluence SRL");
-        set(blocks,16,1,"SEA");
+        set(blocks,16,1,"Sea");
         set(blocks,19,1,"0123 / 0789");
         set(blocks,30,1,true);
         set(blocks,34,1,"0001");
@@ -112,6 +113,7 @@ class StockImportSheetParserTest {
         assertEquals("false",doc.fields().get("defects"));
         assertEquals("true",doc.fields().get("eTransport"));
         assertEquals("90",doc.fields().get("transitDays"));
+        assertEquals("SEA",doc.fields().get("method"));
         assertEquals("1000",doc.fields().get("densityThreshold"));
         assertEquals("0.21",doc.fields().get("vatRate"));
         assertEquals("sheet",doc.fields().get("costConvention"));
@@ -153,6 +155,29 @@ class StockImportSheetParserTest {
         assertNull(record.document().lines().getFirst().pnk());
         assertEquals(BigDecimal.ZERO,record.document().lines().getFirst().quantity());
         assertEquals(2,parsed.warnings().size());
+        assertEquals(1,parsed.emptyTemplates());
+    }
+
+    @Test void tracksReceivingAndProductRowsAfterTheShorterKoppelAndZoopieTaricSection() {
+        template(1);
+        set(blocks,2,1,"001");
+        set(blocks,62,1,"last-taric");
+        set(blocks,64,1,"tracking-123");
+        set(blocks,65,1,"NIR-7");
+        set(blocks,84,1,"Last product");
+        set(blocks,84,2,4);
+        set(blocks,88,1,"Closing note");
+        labels.remove(62);
+        blocks.remove(62);
+
+        var doc = parse().records().getFirst().document();
+        assertEquals("last-taric", doc.taric().getLast().code());
+        assertEquals("tracking-123", doc.fields().get("tracking"));
+        assertEquals("NIR-7", doc.fields().get("nir"));
+        assertEquals("Closing note", doc.fields().get("notes"));
+        assertEquals(1, doc.lines().size());
+        assertEquals(new BigDecimal("4"), doc.lines().getFirst().quantity());
+        assertEquals("Last product", doc.lines().getFirst().model());
     }
 
     @Test void ambiguousOrMalformedInputsAbortWithSourceCoordinates() {

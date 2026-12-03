@@ -5,6 +5,7 @@ import ro.sellfluence.db.StockImport.Document;
 import ro.sellfluence.db.StockImport.Invoice;
 import ro.sellfluence.db.StockImport.Source;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
 
 import java.sql.DriverManager;
 import java.util.List;
@@ -42,6 +43,7 @@ class StockImportTableIntegrationTest {
                 s.execute("INSERT INTO vendor VALUES ('S','Firm S'),('Z','Firm Z')");
             }
             EmagMirrorDBVersion55.version55(db);
+            EmagMirrorDBVersion56.version56(db);
             var input = List.of(src("49A",13,"v1"));
             var first = StockImportTable.reconcile(db,"S","wb",1,input,false);
             assertEquals(1,first.inserted());
@@ -60,6 +62,8 @@ class StockImportTableIntegrationTest {
             var replacement = StockImportTable.reconcile(db,"S","wb",1,input,false);
             assertEquals(1, replacement.updated());
             assertTrue(replacement.changes().getFirst().replacesLocalEdit());
+            assertEquals(1, StockImportTable.reconcile(db,"S","wb",1,input,true,true).unchanged());
+            assertEquals("manual edit", StockImportTable.get(db,"S",id).document().fields().get("title"));
             assertEquals(replacement, StockImportTable.reconcile(db,"S","wb",1,input,true));
             assertEquals("From sheet v1",StockImportTable.get(db,"S",id).document().fields().get("title"));
             assertEquals(1,StockImportTable.reconcile(db,"S","wb",1,List.of(src("49A",27,"v2")),true).updated());
@@ -71,6 +75,40 @@ class StockImportTableIntegrationTest {
             assertEquals(List.of("49A"), StockImportTable.reconcile(db,"S","wb",1,List.of(),false).missing());
             var other = StockImportTable.save(db,"Z",doc("49A","Z group"));
             assertNotEquals(other.document().id(),id);
+            assertTrue(StockImportTable.reconcile(db, "S", "wb", 1, collides, true, true).conflicts()
+                    .getFirst().contains("S"));
+            var draft = StockImportTable.save(db,"S",new Document(null,0,null,null,null,null,null));
+            assertEquals("incomplete", draft.calculation().workflow().state());
+            var refund = new StockImport.Transfer("purchase","2026-03-01",null,
+                    new java.math.BigDecimal("-45"),new java.math.BigDecimal("-9"),new java.math.BigDecimal("5"));
+            var corrected = StockImportTable.save(db,"S",
+                    new Document(null,0,Map.of("reference","refund"),null,List.of(refund),null,null));
+            assertEquals(refund, StockImportTable.get(db,"S",corrected.document().id()).document().transfers().getFirst());
+            assertEquals(refund.ron(), corrected.calculation().totals().get("purchasePaidRon"));
+            var delivered = new Source("D1", 50, "received", StockImportWorkflowTest.received("D1"));
+            StockImportTable.reconcile(db, "S", "wb", 1, List.of(delivered), true, true);
+            var ready = StockImportTable.list(db,"S").stream().filter(row -> "D1".equals(row.reference())).findFirst().orElseThrow();
+            assertEquals("ready", ready.workflow().state());
+            assertThrows(StockImportTable.NotFound.class,
+                    () -> StockImportTable.setFinalized(db,"K",ready.id(),ready.revision(),"Ana",true));
+            var closed = StockImportTable.setFinalized(db,"S",ready.id(),ready.revision(),"Ana",true);
+            var workflow = closed.calculation().workflow();
+            assertEquals("finalized", workflow.state());
+            assertEquals("Ana", workflow.finalizedBy());
+            assertNotNull(java.time.Instant.parse(workflow.finalizedAt()));
+            assertEquals(workflow, StockImportTable.list(db,"S").stream()
+                    .filter(row -> ready.id().equals(row.id())).findFirst().orElseThrow().workflow());
+            assertThrows(StockImportTable.Conflict.class, () -> StockImportTable.save(db,"S",closed.document()));
+            assertThrows(StockImportTable.Conflict.class,
+                    () -> StockImportTable.setFinalized(db,"S",ready.id(),ready.revision(),"Ana",false));
+            var altered = new Source("D1",61,"different",doc("D1","other"));
+            assertEquals(1, StockImportTable.reconcile(db,"S","wb",1,List.of(altered),true,true).unchanged());
+            assertFalse(StockImportTable.reconcile(db,"S","wb",1,List.of(altered),true).conflicts().isEmpty());
+            assertEquals(closed, StockImportTable.get(db,"S",ready.id()));
+            var reopened = StockImportTable.setFinalized(db,"S",ready.id(),closed.document().revision(),"Alex",false);
+            assertEquals("ready", reopened.calculation().workflow().state());
+            assertNull(reopened.calculation().workflow().finalizedAt());
+            assertEquals(ready.revision()+2, reopened.document().revision());
             db.rollback();
         }
     }

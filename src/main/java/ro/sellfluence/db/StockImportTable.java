@@ -36,8 +36,16 @@ public final class StockImportTable {
         return db.readTX(c -> preview(c, group, doc));
     }
     public Stored save(String group, Document doc) throws SQLException {
+        return writeTransaction(c -> save(c, group, doc));
+    }
+
+    public Stored setFinalized(String group, UUID id, long revision, String employee, boolean finalize) throws SQLException {
+        return writeTransaction(c -> setFinalized(c, group, id, revision, employee, finalize));
+    }
+
+    private Stored writeTransaction(DB.TxFunction<Stored> action) throws SQLException {
         try {
-            return db.writeTX(c -> save(c, group, doc));
+            return db.writeTX(action);
         } catch (SQLException e) {
             if ("23505".equals(e.getSQLState()) || "40001".equals(e.getSQLState()))
                 throw new Conflict("Referință duplicată sau modificare simultană. Reîncărcați registrul.");
@@ -97,24 +105,70 @@ public final class StockImportTable {
 
     public static List<Summary> list(Connection c, String group) throws SQLException {
         requireGroup(c, group);
+        var lines = productLines(c, group, null);
+        var transfers = payments(c, group, null);
         var result = new ArrayList<Summary>();
         try (var s = c.prepareStatement("""
-                SELECT id,revision,fields->>'title',fields->>'reference',fields->>'sellingCompany',
-                       fields->>'orderDate',fields->>'status',fields->>'method',units,fields->>'arrivalDate',eta,total_ron
+                SELECT id,revision,fields,units,eta,total_ron,finalized_by,finalized_at
                 FROM stock_import WHERE vendor_group=?
                 ORDER BY NULLIF(fields->>'orderDate','') DESC NULLS LAST, fields->>'reference' DESC, id
                 """)) {
             s.setString(1, group);
             try (var r = s.executeQuery()) {
-                while (r.next()) result.add(new Summary(r.getObject(1,UUID.class), r.getLong(2), r.getString(3),
-                        r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getBigDecimal(9),
-                        r.getString(10),r.getString(11),r.getBigDecimal(12)));
+                while (r.next()) {
+                    UUID id = r.getObject("id", UUID.class);
+                    Map<String,String> fields = GSON.fromJson(r.getString("fields"), FIELDS);
+                    var document = new Document(id, r.getLong("revision"), fields, lines.get(id), transfers.get(id),
+                            List.of(), List.of());
+                    var workflow = calculate(document, r.getString("finalized_by"), finalizedAt(r)).workflow();
+                    result.add(new Summary(id, document.revision(), fields.get("title"), fields.get("reference"),
+                            fields.get("sellingCompany"), fields.get("orderDate"), fields.get("status"), fields.get("method"),
+                            r.getBigDecimal("units"), fields.get("arrivalDate"), r.getString("eta"),
+                            r.getBigDecimal("total_ron"), workflow));
+                }
             }
         }
         return List.copyOf(result);
     }
 
     @FunctionalInterface private interface Row<T> { T read(ResultSet r) throws SQLException; }
+
+    private static String finalizedAt(ResultSet row) throws SQLException {
+        var timestamp = row.getTimestamp("finalized_at");
+        return timestamp == null ? null : timestamp.toInstant().toString();
+    }
+
+    // Both the register and the editor use the same product and payment snapshots. Read an entire
+    // group's children in two round trips; list rendering never issues a query per shipment.
+    private static Map<UUID,List<Line>> productLines(Connection c, String group, UUID id) throws SQLException {
+        return groupedChildren(c, group, id, "stock_import_line",
+                "product_code,model,pnk,quantity,unit_usd,pieces_per_carton,kg_per_carton,m3_per_carton,duty_rate",
+                r -> new Line(r.getString(1),r.getString(2),r.getString(3),r.getBigDecimal(4),r.getBigDecimal(5),
+                        r.getBigDecimal(6),r.getBigDecimal(7),r.getBigDecimal(8),r.getBigDecimal(9)));
+    }
+
+    private static Map<UUID,List<Transfer>> payments(Connection c, String group, UUID id) throws SQLException {
+        return groupedChildren(c, group, id, "stock_import_transfer", "kind,transfer_date,reference,ron,usd,rate",
+                r -> new Transfer(r.getString(1),r.getString(2),r.getString(3),r.getBigDecimal(4),
+                        r.getBigDecimal(5),r.getBigDecimal(6)));
+    }
+
+    private static <T> Map<UUID,List<T>> groupedChildren(Connection c, String group, UUID id, String table,
+                                                          String columns, Row<T> read) throws SQLException {
+        var result = new HashMap<UUID,List<T>>();
+        String sql = "SELECT " + columns + ",import_id FROM " + table +
+                " JOIN stock_import i ON i.id=import_id WHERE i.vendor_group=?" + (id == null ? "" : " AND i.id=?") +
+                " ORDER BY import_id,position";
+        try (var s = c.prepareStatement(sql)) {
+            s.setString(1,group);
+            if (id != null) s.setObject(2,id);
+            try (var r = s.executeQuery()) {
+                while (r.next()) result.computeIfAbsent(r.getObject("import_id",UUID.class),
+                        _ -> new ArrayList<>()).add(read.read(r));
+            }
+        }
+        return result;
+    }
     private static <T> List<T> children(Connection c, UUID id, String sql, Row<T> row) throws SQLException {
         var result = new ArrayList<T>();
         try (var s = c.prepareStatement(sql)) {
@@ -129,24 +183,20 @@ public final class StockImportTable {
     public static Stored get(Connection c, String group, UUID id) throws SQLException {
         final long revision;
         final Map<String,String> fields;
-        try (var s = c.prepareStatement("SELECT revision,fields FROM stock_import WHERE vendor_group=? AND id=?")) {
+        final String employee, confirmationTime;
+        try (var s = c.prepareStatement("SELECT revision,fields,finalized_by,finalized_at FROM stock_import WHERE vendor_group=? AND id=?")) {
             s.setString(1,group);
             s.setObject(2,id);
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NotFound();
                 revision = r.getLong(1);
                 fields = GSON.fromJson(r.getString(2), FIELDS);
+                employee = r.getString("finalized_by");
+                confirmationTime = finalizedAt(r);
             }
         }
-        var lines = children(c,id,"""
-                SELECT product_code,model,pnk,quantity,unit_usd,pieces_per_carton,kg_per_carton,m3_per_carton,duty_rate
-                FROM stock_import_line WHERE import_id=? ORDER BY position
-                """, r -> new Line(r.getString(1),r.getString(2),r.getString(3),r.getBigDecimal(4),
-                r.getBigDecimal(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getBigDecimal(8),r.getBigDecimal(9)));
-        var transfers = children(c,id,"""
-                SELECT kind,transfer_date,reference,ron,usd,rate FROM stock_import_transfer WHERE import_id=? ORDER BY position
-                """, r -> new Transfer(r.getString(1),r.getString(2),r.getString(3),r.getBigDecimal(4),
-                r.getBigDecimal(5),r.getBigDecimal(6)));
+        var lines = productLines(c,group,id).get(id);
+        var transfers = payments(c,group,id).get(id);
         var taric = children(c,id,"""
                 SELECT code,net_kg,gross_kg,quantity FROM stock_import_taric WHERE import_id=? ORDER BY position
                 """, r -> new Taric(r.getString(1),r.getBigDecimal(2),r.getBigDecimal(3),r.getBigDecimal(4)));
@@ -154,7 +204,7 @@ public final class StockImportTable {
                 SELECT kind,reference FROM stock_import_invoice WHERE import_id=? ORDER BY position
                 """, r -> new Invoice(r.getString(1),r.getString(2)));
         var doc = new Document(id,revision,fields,lines,transfers,taric,invoices);
-        return new Stored(doc,calculate(doc));
+        return new Stored(doc,calculate(doc, employee, confirmationTime));
     }
 
     private static boolean blank(String value) { return value == null || value.isBlank(); }
@@ -164,9 +214,9 @@ public final class StockImportTable {
                 throw new IllegalArgumentException("Cantitățile și sumele trebuie să fie numere pozitive sau zero.");
     }
 
-    private static void validate(Document doc, boolean saving) {
+    private static void validate(Document doc, boolean requireReference) {
         if (doc == null) throw new IllegalArgumentException("Lipsesc datele importului.");
-        if (saving && blank(doc.fields().get("reference")))
+        if (requireReference && blank(doc.fields().get("reference")))
             throw new IllegalArgumentException("Completați referința importului.");
         if (doc.lines().size() > 10000 || doc.transfers().size() > 10000 || doc.taric().size() > 10000)
             throw new IllegalArgumentException("Prea multe poziții într-un singur import.");
@@ -186,7 +236,8 @@ public final class StockImportTable {
             if (!Set.of("purchase","freight","duty","vat").contains(Objects.toString(t.kind(),"")))
                 throw new IllegalArgumentException("Tip de transfer nevalid.");
             date(t.date());
-            nonnegative(t.usd(),t.ron(),t.rate());
+            // Refunds and payment corrections retain their signed amounts in each currency.
+            nonnegative(t.usd() == null ? null : t.usd().abs(), t.ron() == null ? null : t.ron().abs(), t.rate());
             if (t.rate() != null && t.rate().signum() == 0) throw new IllegalArgumentException("Cursul trebuie să fie pozitiv.");
         }
         for (var t : doc.taric()) nonnegative(t.netKg(),t.grossKg(),t.quantity());
@@ -225,19 +276,22 @@ public final class StockImportTable {
     public static Stored preview(Connection c, String group, Document doc) throws SQLException {
         validate(doc,false);
         var allowed = requireGroup(c,group);
-        var existing = doc.id() == null ? null : get(c,group,doc.id()).document();
-        validateMembership(c,allowed,doc,existing);
+        var existing = doc.id() == null ? null : get(c,group,doc.id());
+        validateMembership(c,allowed,doc,existing == null ? null : existing.document());
         var snapshot = StockImportCosts.snapshot(doc);
+        if (existing != null && existing.calculation().workflow().finalizedAt() != null) return existing;
         return new Stored(snapshot,calculate(snapshot));
     }
 
     public static Stored save(Connection c, String group, Document doc) throws SQLException {
         if (c.getAutoCommit()) throw new SQLException("Import writes require a transaction.");
-        validate(doc,true);
+        validate(doc,false);
         var allowed = requireGroup(c,group);
-        var existing = doc.id() == null ? null : get(c,group,doc.id()).document();
-        validateMembership(c,allowed,doc,existing);
-        if ((existing == null ? 0 : existing.revision()) != doc.revision())
+        var existing = doc.id() == null ? null : get(c,group,doc.id());
+        if (existing != null && existing.calculation().workflow().finalizedAt() != null)
+            throw new Conflict("Redeschideți dosarul înainte de a-l modifica.");
+        validateMembership(c,allowed,doc,existing == null ? null : existing.document());
+        if ((existing == null ? 0 : existing.document().revision()) != doc.revision())
             throw new Conflict("Alt utilizator a modificat acest import. Reîncărcați datele.");
         return write(c,group,doc);
     }
@@ -251,7 +305,7 @@ public final class StockImportTable {
                 INSERT INTO stock_import(fields,units,eta,total_ron,id,vendor_group,revision) VALUES (?::jsonb,?,?,?,?,?,1)
                 """ : """
                 UPDATE stock_import SET fields=?::jsonb,units=?,eta=?,total_ron=?,revision=revision+1
-                WHERE id=? AND vendor_group=? AND revision=?
+                WHERE id=? AND vendor_group=? AND revision=? AND finalized_at IS NULL
                 """;
         try (var s = c.prepareStatement(sql)) {
             s.setString(1,GSON.toJson(doc.fields()));
@@ -265,6 +319,34 @@ public final class StockImportTable {
         }
         writeChildren(c,saved,create);
         return new Stored(saved,result);
+    }
+
+    static Stored setFinalized(Connection c, String group, UUID id, long revision, String employee, boolean finalize)
+            throws SQLException {
+        if (c.getAutoCommit()) throw new SQLException("Workflow changes require a transaction.");
+        if (blank(employee) || revision < 1) throw new IllegalArgumentException("Lipsesc angajatul sau revizia dosarului.");
+        var existing = get(c, group, id);
+        if (existing.document().revision() != revision)
+            throw new Conflict("Alt utilizator a modificat acest import. Reîncărcați datele.");
+        var workflow = existing.calculation().workflow();
+        if (finalize == (workflow.finalizedAt() != null)) throw new Conflict("Starea dosarului s-a schimbat.");
+        if (finalize && !StockImportWorkflow.READY.equals(workflow.state()))
+            throw new IllegalArgumentException("Dosarul trebuie să fie livrat și complet pentru finalizare.");
+
+        String sql = finalize
+                ? "UPDATE stock_import SET finalized_by=?,finalized_at=CURRENT_TIMESTAMP,revision=revision+1 " +
+                  "WHERE id=? AND vendor_group=? AND revision=? AND finalized_at IS NULL"
+                : "UPDATE stock_import SET finalized_by=NULL,finalized_at=NULL,revision=revision+1 " +
+                  "WHERE id=? AND vendor_group=? AND revision=? AND finalized_at IS NOT NULL";
+        try (var s = c.prepareStatement(sql)) {
+            int position = 1;
+            if (finalize) s.setString(position++, employee);
+            s.setObject(position++,id);
+            s.setString(position++,group);
+            s.setLong(position,revision);
+            if (s.executeUpdate() != 1) throw new Conflict("Importul a fost modificat simultan.");
+        }
+        return get(c,group,id);
     }
 
     @FunctionalInterface private interface Bind<T> { void bind(PreparedStatement s,T value) throws SQLException; }
@@ -309,12 +391,18 @@ public final class StockImportTable {
         });
     }
 
-    private record Existing(UUID id,long revision, String key, String fingerprint, Long sourceRevision, String reference, int column) {}
+    private record Existing(UUID id,long revision, String key, String fingerprint, Long sourceRevision,
+                            String reference, int column, boolean finalized) {}
     private record Action(Source source, Existing target, boolean changed) {}
 
     /** Plan the complete set before writing anything. Caller commits one transaction for the whole workbook. */
     public static Reconcile reconcile(Connection c, String group, String workbookId, int tabId,
                                       List<Source> records, boolean apply) throws SQLException {
+        return reconcile(c,group,workbookId,tabId,records,apply,false);
+    }
+
+    public static Reconcile reconcile(Connection c, String group, String workbookId, int tabId,
+                                      List<Source> records, boolean apply, boolean missingOnly) throws SQLException {
         if (apply && c.getAutoCommit()) throw new SQLException("Import reconciliation requires a transaction.");
         requireGroup(c,group);
         if (blank(workbookId) || tabId < 0) throw new IllegalArgumentException("Identificator sursă nevalid.");
@@ -325,14 +413,15 @@ public final class StockImportTable {
         var byKey = new HashMap<String,Existing>();
         var byReference = new HashMap<String,Existing>();
         try (var s = c.prepareStatement("""
-                SELECT id,revision,source_book,source_tab,source_key,source_fingerprint,source_revision,btrim(fields->>'reference'),source_column
+                SELECT id,revision,source_book,source_tab,source_key,source_fingerprint,source_revision,
+                       btrim(fields->>'reference'),source_column,finalized_at IS NOT NULL
                 FROM stock_import WHERE vendor_group=?
                 """)) {
             s.setString(1,group);
             try (var r = s.executeQuery()) {
                 while (r.next()) {
                     var existing = new Existing(r.getObject(1,UUID.class),r.getLong(2),r.getString(5),r.getString(6),
-                            r.getObject(7,Long.class),r.getString(8),r.getInt(9));
+                            r.getObject(7,Long.class),r.getString(8),r.getInt(9),r.getBoolean(10));
                     if (workbookId.equals(r.getString(3)) && tabId == r.getInt(4)) byKey.put(existing.key(),existing);
                     if (!blank(existing.reference())) byReference.put(existing.reference(),existing);
                 }
@@ -356,13 +445,21 @@ public final class StockImportTable {
             }
             var ref = src.document().fields().get("reference").strip();
             if (!keys.add(src.key()) || !refs.add(ref)) {
-                conflicts.add("Referință duplicată în sursă, coloana "+src.column()+": "+ref);
+                conflicts.add(group+" — referință duplicată în sursă, coloana "+src.column()+": "+ref);
                 continue;
             }
             var target = byKey.get(src.key());
             var owner = byReference.get(ref);
             if (owner != null && !owner.equals(target)) {
-                conflicts.add("Referință deja folosită în registru, coloana "+src.column()+": "+ref);
+                conflicts.add(group+" — referință deja folosită în registru, coloana "+src.column()+": "+ref);
+                continue;
+            }
+            if (target != null && (missingOnly || target.finalized())) {
+                if (!missingOnly && !src.fingerprint().equals(target.fingerprint())) {
+                    conflicts.add(group+" — dosarul "+ref+" este finalizat, coloana "+src.column()+".");
+                } else {
+                    unchanged++;
+                }
                 continue;
             }
             boolean localEdit = target != null && !Objects.equals(target.sourceRevision(), target.revision());

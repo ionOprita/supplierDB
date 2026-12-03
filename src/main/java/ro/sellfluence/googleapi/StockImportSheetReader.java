@@ -2,8 +2,12 @@ package ro.sellfluence.googleapi;
 
 import org.jspecify.annotations.Nullable;
 import ro.sellfluence.googleapi.SheetsAPI.SheetGrid;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -17,6 +21,7 @@ public final class StockImportSheetReader {
     public record Snapshot(List<Range> imports, List<List<Object>> products, List<List<Object>> cartons,
                            List<List<Object>> transit, List<List<Object>> vat) {}
     public record ResolvedSnapshot(String spreadsheetId, int tabId, Snapshot snapshot) {}
+    private record FileSnapshot(String spreadsheetName, String spreadsheetId, Integer tabId, Snapshot snapshot) {}
 
     @FunctionalInterface
     interface WorkbookLookup {
@@ -31,6 +36,35 @@ public final class StockImportSheetReader {
 
     StockImportSheetReader(WorkbookLookup workbooks) {
         this.workbooks = workbooks;
+    }
+
+    /** Read one immutable capture of the same unformatted Sheets ranges used by the live reader. */
+    public static ResolvedSnapshot readSnapshot(Path file, String spreadsheetName) throws IOException {
+        var json = JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
+        FileSnapshot stored;
+        try (var input = Files.newInputStream(file)) {
+            stored = json.readValue(input, FileSnapshot.class);
+        }
+        if (stored == null || !spreadsheetName.equals(stored.spreadsheetName()))
+            throw new IllegalArgumentException("The snapshot must belong to workbook " + spreadsheetName);
+        var snapshot = stored.snapshot();
+        if (stored.spreadsheetId() == null || stored.spreadsheetId().isBlank() || stored.tabId() == null || stored.tabId() < 0
+                || snapshot == null || snapshot.imports() == null || snapshot.imports().size() < 2
+                || snapshot.products() == null || snapshot.cartons() == null || snapshot.transit() == null || snapshot.vat() == null) {
+            throw new IllegalArgumentException("Incomplete workbook snapshot: " + file);
+        }
+        int nextColumn = 1;
+        for (int i = 0; i < snapshot.imports().size(); i++) {
+            var chunk = snapshot.imports().get(i);
+            if (chunk == null || chunk.rows() == null || chunk.firstColumn() < nextColumn
+                    || (i == 0 && chunk.firstColumn() != 1) || (i == 1 && chunk.firstColumn() != 7)
+                    || (i > 0 && (chunk.firstColumn() - 7) % 11 != 0)) {
+                throw new IllegalArgumentException("Invalid or overlapping Importuri ranges in snapshot: " + file);
+            }
+            int width = chunk.rows().stream().mapToInt(List::size).max().orElse(0);
+            nextColumn = chunk.firstColumn() + Math.max(width, 1);
+        }
+        return new ResolvedSnapshot(stored.spreadsheetId(), stored.tabId(), snapshot);
     }
 
     public ResolvedSnapshot read(String spreadsheetName) throws IOException {

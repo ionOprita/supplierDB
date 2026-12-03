@@ -2,6 +2,8 @@ const API = '/app/stocuri';
 const GROUP_NAMES = {J: 'Judios', K: 'Koppel', S: 'Sellfusion', Z: 'Zoopie'};
 const METHODS = ['AIR', 'RAIL', 'SEA', 'TRUCK'];
 const STATUS = ['Comandat', 'Expediat', 'In vama', 'Livrat'];
+const WORKFLOW_LABELS = {incomplete: 'De completat', in_progress: 'În curs', ready: 'De finalizat', finalized: 'Finalizat'};
+const confirmationTime = new Intl.DateTimeFormat('ro-RO', {dateStyle: 'medium', timeStyle: 'short'});
 const PAYMENTS = {purchase: 'Achiziție', freight: 'Transport', duty: 'Taxă vamală', vat: 'TVA'};
 const CHECKS = [
   ['defects', 'Defecte raportate și soluționate'], ['manual', 'Manual sau artwork pregătit'],
@@ -18,11 +20,12 @@ export function pageLink(group, id) {
   return '/private/importuri?' + params;
 }
 
-export function searchRegister(rows, query) {
+export function searchRegister(rows, query, state = '') {
   const normalize = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('ro');
   const term = normalize(query.trim());
-  return rows.filter(row => [row.reference, row.title, row.sellingCompany, row.status, row.method,
-    row.orderDate, row.eta, row.arrivalDate, row.units].some(value => normalize(value).includes(term)));
+  return rows.filter(row => (!state || row.workflow?.state === state) &&
+    [row.reference, row.title, row.sellingCompany, row.status, row.method, WORKFLOW_LABELS[row.workflow?.state],
+      row.orderDate, row.eta, row.arrivalDate, row.units].some(value => normalize(value).includes(term)));
 }
 
 export function applyPacking(line, product, method) {
@@ -84,6 +87,12 @@ function statusBadge(value) {
   return badge;
 }
 
+function workflowBadge(state) {
+  const badge = node('span', WORKFLOW_LABELS[state] || '—', 'imports-workflow-badge');
+  badge.dataset.state = state;
+  return badge;
+}
+
 async function request(url, method = 'GET', payload) {
   const headers = {Accept: 'application/json'};
   if (payload) headers['Content-Type'] = 'application/json';
@@ -118,13 +127,15 @@ function main() {
   const retry = byId('importsRetry');
   const editor = byId('importEditor');
   const saveButton = byId('saveImport');
+  const transitionButton = byId('transitionImport');
   const saveStatus = byId('importSaveStatus');
   const sections = byId('importSections');
   const costs = byId('importCosts');
   const search = byId('importSearch');
+  const filter = byId('importWorkflowFilter');
   const params = new URLSearchParams(location.search);
   const requestedGroup = params.get('group');
-  let group, draft, catalog = [], catalogLoaded = false, register = [];
+  let group, draft, workflow, catalog = [], catalogLoaded = false, register = [];
   let dirty = false, saving = false, conflict = false, calcVersion = 0, timer;
   const endpoint = () => API + '/' + encodeURIComponent(group.key);
   const setSavedState = text => {
@@ -147,12 +158,65 @@ function main() {
     if (draft.fields.status) state.append(document.createTextNode(' · '), statusBadge(draft.fields.status));
   }
 
+  function updateWorkflow() {
+    const state = workflow?.state;
+    const finalized = state === 'finalized';
+    const badge = byId('importWorkflow');
+    badge.replaceChildren();
+    if (state) badge.append(document.createTextNode('Dosar '), workflowBadge(state));
+    const confirmation = byId('importConfirmation');
+    confirmation.replaceChildren();
+    if (finalized) {
+      const time = node('time', confirmationTime.format(new Date(workflow.finalizedAt)));
+      time.dateTime = workflow.finalizedAt;
+      confirmation.append(document.createTextNode('Confirmat de ' + workflow.finalizedBy + ', '), time);
+    } else if (state === 'ready' && dirty) {
+      confirmation.textContent = 'Salvează modificările pentru a finaliza dosarul.';
+    }
+    saveButton.hidden = finalized;
+    saveButton.disabled = !dirty || saving || conflict || finalized;
+    transitionButton.hidden = !finalized && state !== 'ready';
+    transitionButton.textContent = finalized ? 'Redeschide' : 'Finalizează';
+    transitionButton.disabled = !draft.id || dirty || saving || conflict;
+  }
+
+  function showMissingFields() {
+    const messages = new Map((workflow?.missing || []).map(issue => [issue.field, issue.message]));
+    for (const host of editor.querySelectorAll('[data-workflow-field]')) {
+      const path = host.dataset.workflowField;
+      const text = messages.get(path);
+      let note = host.querySelector(':scope > .imports-missing');
+      if (text) {
+        if (!note) {
+          note = node('small', null, 'imports-missing');
+          note.id = 'missing-' + path;
+          host.append(note);
+        }
+        note.textContent = text;
+      } else {
+        note?.remove();
+      }
+      const control = host.querySelector(':scope > :is(input, select)');
+      if (control) {
+        if (text) control.setAttribute('aria-describedby', note.id);
+        else control.removeAttribute('aria-describedby');
+      }
+    }
+    for (const section of sections.querySelectorAll('details')) {
+      const count = section.querySelectorAll('.imports-missing').length;
+      const marker = section.querySelector('.imports-section-count');
+      marker.textContent = count ? count + ' de completat' : '';
+      marker.hidden = !count;
+    }
+  }
+
   function changed() {
     dirty = true;
     conflict = false;
     updateHeading();
     setSavedState('Modificări nesalvate');
-    saveButton.disabled = saving;
+    workflow = null;
+    updateWorkflow();
     scheduleCalculation();
   }
 
@@ -166,20 +230,20 @@ function main() {
         if (version === calcVersion) showCalculation(calculation);
       } catch (error) {
         if (version !== calcVersion) return;
-        costs.replaceChildren(node('p', error.message), button('Reîncearcă calculul', scheduleCalculation));
+        costs.replaceChildren(node('p', error.message, 'imports-error'), button('Reîncearcă calculul', scheduleCalculation));
       }
     }, 300);
   }
 
   function showRegister() {
     const holder = byId('importsList');
-    const visible = searchRegister(register, search.value);
+    const visible = searchRegister(register, search.value, filter.value);
     if (!visible.length) {
-      holder.replaceChildren(node('p', search.value.trim() ? 'Niciun import pentru această căutare.' :
+      holder.replaceChildren(node('p', filter.value ? 'Niciun import cu această stare pentru selecția curentă.' : search.value.trim() ? 'Niciun import pentru această căutare.' :
         'Această companie nu are încă importuri.', 'imports-empty'));
       return;
     }
-    const headers = ['Import', 'Firma vânzătoare', 'Status', 'Comandă', 'Livrare / ETA', 'Bucăți'];
+    const headers = ['Import', 'Firma vânzătoare', 'Transport', 'Stare dosar', 'Comandă', 'Livrare / ETA', 'Bucăți'];
     const {wrap, body} = table(headers, 'imports-register-table');
     for (const entry of visible) {
       const row = body.insertRow();
@@ -189,9 +253,10 @@ function main() {
       first.append(link);
       if (entry.title) first.append(node('span', entry.title, 'imports-subtext'));
       const delivery = entry.arrivalDate ? calendarDay(entry.arrivalDate) : entry.eta ? 'ETA ' + calendarDay(entry.eta) : '—';
-      [entry.sellingCompany, entry.status, calendarDay(entry.orderDate), delivery, metric(entry.units)].forEach((value, index) => {
+      [entry.sellingCompany, entry.status, entry.workflow?.state, calendarDay(entry.orderDate), delivery, metric(entry.units)].forEach((value, index) => {
         const cell = row.insertCell();
         if (index === 1 && value) cell.append(statusBadge(value));
+        else if (index === 2 && value) cell.append(workflowBadge(value));
         else cell.textContent = value || '—';
         cell.dataset.label = headers[index + 1];
       });
@@ -216,8 +281,15 @@ function main() {
   // Empty document fields are omitted. Child decimal inputs keep their text precision through JSON.
   function field(owner, key, labelText, type = 'text', options, after) {
     const label = node('label', null, type === 'textarea' ? 'imports-wide' : '');
-    label.append(node('span', labelText));
+    const caption = node('span', labelText);
+    label.append(caption);
     const input = node(type === 'select' ? 'select' : type === 'textarea' ? 'textarea' : 'input');
+    const lineIndex = draft.lines.indexOf(owner);
+    if (owner === draft.fields || lineIndex >= 0) {
+      label.dataset.workflowField = owner === draft.fields ? 'fields.' + key : 'lines[' + lineIndex + '].' + key;
+      caption.id = 'caption-' + label.dataset.workflowField;
+      input.setAttribute('aria-labelledby', caption.id);
+    }
     if (type === 'select') {
       input.add(new Option('—', ''));
       const entries = Array.isArray(options) ? options.map(value => [value, value]) : Object.entries(options);
@@ -228,13 +300,15 @@ function main() {
     } else {
       input.type = type;
       if (type === 'number') {
-        if (key !== 'quantity' || !draft.lines.includes(owner)) input.min = '0';
+        const signed = (key === 'quantity' && lineIndex >= 0) ||
+          ((key === 'ron' || key === 'usd') && draft.transfers.includes(owner));
+        if (!signed) input.min = '0';
         input.step = key === 'transitDays' ? '1' : 'any';
       }
     }
     input.value = owner[key] ?? '';
     input.name = key;
-    input.required = key === 'reference' && (owner === draft.fields || draft.invoices.includes(owner));
+    input.required = key === 'reference' && draft.invoices.includes(owner);
     label.append(input);
     input.addEventListener(type === 'select' ? 'change' : 'input', () => {
       if (input.value === '') delete owner[key];
@@ -255,7 +329,9 @@ function main() {
     const el = node('details', null, 'imports-section');
     el.dataset.key = key;
     el.open = previous ? previous.has(key) : key === 'details';
-    el.append(node('summary', title));
+    const summary = node('summary', title);
+    summary.append(node('small', null, 'imports-section-count'));
+    el.append(summary);
     const body = node('div', null, 'imports-body');
     el.append(body);
     sections.append(el);
@@ -449,6 +525,9 @@ function main() {
       ['densityThreshold', 'Prag de densitate (kg/m³)', 'number'], ['notes', 'Observații', 'textarea']
     ]), tracking);
     const products = section('products', 'Produse', open);
+    const productsMessage = node('div', null, 'imports-group-issue');
+    productsMessage.dataset.workflowField = 'lines';
+    products.append(productsMessage);
     const drawProducts = productRows(products);
     const finance = section('finance', 'Plăți și facturi', open);
     finance.append(grid(f, [
@@ -477,9 +556,15 @@ function main() {
     addRows(customs, draft.taric, 'Poziția TARIC', {}, t => grid(t, [
       ['code', 'Cod TARIC'], ['netKg', 'Masă netă (kg)', 'number'], ['grossKg', 'Masă brută (kg)', 'number'], ['quantity', 'Cantitate', 'number']
     ]), 'Adaugă poziție TARIC');
+    if (workflow?.state === 'finalized') {
+      for (const control of sections.querySelectorAll('input, textarea, select, button:not([aria-controls])')) control.disabled = true;
+    }
+    showMissingFields();
   }
 
   function showCalculation(c) {
+    workflow = c.workflow;
+    updateWorkflow();
     costs.replaceChildren();
     const totals = node('dl', null, 'imports-totals');
     const entries = [
@@ -491,6 +576,7 @@ function main() {
     ];
     for (const [label, value] of entries) {
       const block = node('div');
+      if (label === 'Total cu TVA') block.dataset.workflowField = 'totals.totalRon';
       block.append(node('dt', label), node('dd', value));
       totals.append(block);
     }
@@ -524,6 +610,7 @@ function main() {
       for (const warning of c.warnings) warnings.append(node('li', warning));
       costs.append(warnings);
     }
+    showMissingFields();
   }
 
   async function openDocument(id) {
@@ -546,7 +633,7 @@ function main() {
       editor.hidden = false;
       updateHeading();
       if (!draft.id) scheduleCalculation();
-      saveButton.disabled = true;
+      updateWorkflow();
     } catch (error) {
       signal(error.message, () => openDocument(id));
     }
@@ -554,24 +641,37 @@ function main() {
 
   async function save(event) {
     event.preventDefault();
-    if (!dirty || saving || conflict) return;
+    if (!dirty || saving || conflict || workflow?.state === 'finalized') return;
+    const url = endpoint() + '/imports' + (draft.id ? '/' + encodeURIComponent(draft.id) : '');
+    await submitChange(url, draft.id ? 'PUT' : 'POST', draft, 'Se salvează…', 'Salvat');
+  }
+
+  async function changeWorkflow() {
+    if (!draft.id || dirty || saving || conflict) return;
+    const reopen = workflow?.state === 'finalized';
+    if (!reopen && workflow?.state !== 'ready') return;
+    const url = endpoint() + '/imports/' + encodeURIComponent(draft.id) + (reopen ? '/reopen' : '/finalize');
+    await submitChange(url, 'POST', {revision: draft.revision},
+      reopen ? 'Se redeschide…' : 'Se finalizează…', reopen ? 'Dosar redeschis' : 'Dosar finalizat');
+  }
+
+  async function submitChange(url, method, payload, pendingText, successText) {
     saving = true;
     clearTimeout(timer);
     ++calcVersion;
     editor.inert = true;
     groupSelect.disabled = true;
-    setSavedState('Se salvează…');
+    setSavedState(pendingText);
     try {
-      const update = Boolean(draft.id);
-      const url = endpoint() + '/imports' + (update ? '/' + encodeURIComponent(draft.id) : '');
-      const stored = await request(url, update ? 'PUT' : 'POST', draft);
+      const stored = await request(url, method, payload);
       draft = stored.document;
+      workflow = stored.calculation.workflow;
       dirty = false;
       history.replaceState(null, '', pageLink(group.key, draft.id));
       updateHeading();
       renderSections();
       showCalculation(stored.calculation);
-      setSavedState('Salvat');
+      setSavedState(successText);
     } catch (error) {
       conflict = error.status === 409;
       saveStatus.textContent = error.message;
@@ -588,7 +688,7 @@ function main() {
       saving = false;
       editor.inert = false;
       groupSelect.disabled = false;
-      saveButton.disabled = !dirty || conflict;
+      updateWorkflow();
     }
   }
 
@@ -625,6 +725,9 @@ function main() {
     location.assign(pageLink(next));
   });
   search.addEventListener('input', showRegister);
+  for (const [state, label] of Object.entries(WORKFLOW_LABELS)) filter.add(new Option(label, state));
+  filter.addEventListener('change', showRegister);
+  transitionButton.addEventListener('click', changeWorkflow);
   editor.addEventListener('submit', save);
   editor.addEventListener('invalid', e => {
     const section = e.target.closest('details');
