@@ -137,6 +137,34 @@ The original Ads values are retained without additional VAT conversion. Existing
 retain VAT-inclusive amounts. See [Product performance calculations](doc/ProductPerformance.md)
 for product matching, sources, formulas, unavailable columns, and partial-report errors.
 
+### Stock imports
+
+Employees can open **Stocuri → Importuri** to select a vendor group, create a shipment, or update its products, payments and receiving details. Each register can contain several selling companies. The editor calculates costs using the shipment's own packing measurements, transfer amounts and rates. A separate dossier indicator shows **De completat**, **În curs**, **De finalizat** or **Finalizat**. Employees can save drafts, confirm a delivered shipment when its receiving details and costs are complete, and reopen it for corrections.
+
+The standalone **ImportStocuriFromSheets** IntelliJ run configuration previews the `Importuri` tab of `S. Stocuri` against `emagLocal`. On each run it looks up the exact workbook name in Google Drive and the tab name in Google Sheets. The workbook must be the only non-trashed Drive file with that exact name visible to the configured service account. Production and testing can use the same name because the production account sees the original workbook and the testing account sees the developer’s copy.
+
+For a live Sheets import, the service account in `~/Secrets/googleServiceAccount.json` needs Viewer access to the workbook, with the Drive and Sheets APIs enabled. Apply the stock dossier migration to the target database before running the importer.
+
+```sh
+mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ImportStocuriFromSheets -Dexec.args="--db=emagLocal --missing-only --dry-run"
+```
+
+For the historical backfill, use one private JSON snapshot per register. Keep the same files for the local and VPS runs. Each file contains the exact workbook name (`spreadsheetName`), its original `spreadsheetId`, the numeric `Importuri` `tabId`, and a `snapshot` object with the unformatted value grids used by `StockImportSheetReader`. Its `imports` array starts with the label range (column 1), then whole shipment blocks from column 7, each with a one-based `firstColumn` and `rows`. The lookup grids are `products`, `cartons`, `transit` and `vat`. Keep Sheets dates as numeric serials, numeric cells as numbers and text identifiers as strings. Store the files outside Git.
+
+Preview all three historical registers, substituting the directory containing the private snapshots:
+
+```sh
+(
+set -e
+for group in S K Z; do
+    mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ImportStocuriFromSheets \
+        "-Dexec.args=--db=emagLocal --group=$group --spreadsheet-name='$group. Stocuri' --snapshot='/private/path/$group.json' --missing-only --dry-run"
+done
+)
+```
+
+Review the counts, skipped templates, warnings and reference collisions. Run the same command with `--apply` to insert missing shipments in one transaction per register. A repeat with `--missing-only` preserves employee edits and confirmations. Reference collisions block the register. App-created shipments and previously copied records absent from the source remain available. The original reconciliation mode (without `--missing-only`) updates eligible previously copied imports and can replace employee edits.
+
 ### Ads, offers, and reviews database tests
 
 The PostgreSQL migration and storage tests require `ADS_TEST_DB_URL` pointing to a disposable PostgreSQL database,
