@@ -173,7 +173,7 @@ The category worksheet supplies market volumes, stock counts, imports, withdrawa
 
 Employees can enter a verified finalized-sales count for a past or current month. An entry for the current month records the count to date. Later changes to finalized order quantities adjust that count. The eMAG total remains visible separately. Employees can enter a physical closing stock starting on the last day of the month. That count becomes the next month's opening stock. Clearing an entry restores the automatic calculation.
 
-After applying database migration 57, import a saved JSON snapshot for each group's workbook. Keep the private snapshots outside the repository. The envelope contains the vendor `group`, the original Google `spreadsheetId` and an array of `categories`. Each category supplies its numeric Google `sheetId`, original `title`, tab `position` and `source`. Use calendar months in `YYYY-MM` format, JSON numbers for quantities and the worksheet's signs for movements. For example:
+After applying database migration 58, import a saved JSON snapshot for each group's workbook. Keep the private snapshots outside the repository. The envelope contains the vendor `group`, the original Google `spreadsheetId` and an array of `categories`. Each category supplies its numeric Google `sheetId`, original `title`, tab `position` and `source`. Use calendar months in `YYYY-MM` format, JSON numbers for quantities and the worksheet's signs for movements. For example:
 
 ```json
 {

@@ -1,6 +1,7 @@
 package ro.sellfluence.db;
 
 import org.junit.jupiter.api.Test;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion58;
 
 import java.sql.DriverManager;
 import java.time.LocalDate;
@@ -66,6 +67,7 @@ class StockCategorySalesIntegrationTest {
                             (14,'A',60,60),(15,'A',60,60),(16,'A',60,60),(18,'A',60,60),(21,'A',1,1);
                         """);
             }
+            EmagMirrorDBVersion58.version58(db);
             var january = LocalDate.of(2026,1,1);
             var february = january.plusMonths(1);
             assertEquals(LocalDate.of(2025,11,15), StockCategorySales.firstOrderDate(db, "S"));

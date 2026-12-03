@@ -16,8 +16,15 @@ public final class StockCategorySales {
     /** Earliest observed order of any status for the group, or null if its history is empty. */
     public static @Nullable LocalDate firstOrderDate(Connection c, String group) throws SQLException {
         try (var s = c.prepareStatement("""
-                SELECT min(o.date)::date
-                FROM emag_order o JOIN vendor v ON v.id = o.vendor_id
+                SELECT min(first_order.date)::date
+                FROM vendor v
+                CROSS JOIN LATERAL (
+                    SELECT o.date
+                    FROM emag_order o
+                    WHERE o.vendor_id = v.id AND o.date IS NOT NULL
+                    ORDER BY o.date
+                    LIMIT 1
+                ) first_order
                 WHERE btrim(v.vendor_group) = ?
                 """)) {
             s.setString(1, group);
