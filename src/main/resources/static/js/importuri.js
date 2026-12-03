@@ -1,5 +1,6 @@
+import {GROUP_NAMES} from './stock-groups.js';
+
 const API = '/app/stocuri';
-const GROUP_NAMES = {J: 'Judios', K: 'Koppel', S: 'Sellfusion', Z: 'Zoopie'};
 const METHODS = ['AIR', 'RAIL', 'SEA', 'TRUCK'];
 const STATUS = ['Comandat', 'Expediat', 'In vama', 'Livrat'];
 const WORKFLOW_LABELS = {incomplete: 'De completat', in_progress: 'În curs', ready: 'De finalizat', finalized: 'Finalizat'};

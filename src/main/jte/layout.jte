@@ -19,6 +19,9 @@
     @if("Importuri".equals(pageTitle))
         <link rel="stylesheet" href="/importuri.css">
     @endif
+    @if("Categorii de stocuri".equals(pageTitle))
+        <link rel="stylesheet" href="/stocuri-categorii.css">
+    @endif
 </head>
 
 <body class="${userRole != null && !userRole.equals("nobody") ? "app-shell app-shell--with-nav" : "app-shell"}">
@@ -92,6 +95,7 @@
                 <h2 class="app-nav-heading">Stocuri</h2>
                 <ul class="app-nav-list">
                     <li><a class="app-nav-link" href="/private/importuri">Importuri</a></li>
+                    <li><a class="app-nav-link" href="/private/stocuri-categorii">Categorii</a></li>
                 </ul>
             </section>
             <details class="app-nav-group" data-nav-group="advertising">

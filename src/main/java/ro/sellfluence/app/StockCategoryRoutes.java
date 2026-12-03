@@ -1,0 +1,83 @@
+package ro.sellfluence.app;
+
+import io.javalin.http.Context;
+import io.javalin.router.JavalinDefaultRoutingApi;
+import ro.sellfluence.db.PassKey;
+import ro.sellfluence.db.StockCategoryTable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.sql.SQLException;
+import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+/** Employee web API, covered by Server's /app/* authentication. */
+final class StockCategoryRoutes {
+    private StockCategoryRoutes() {}
+    private static final Logger LOG = Logger.getLogger(StockCategoryRoutes.class.getName());
+    private static final String CATEGORY = "/app/stocuri/{group}/categories/{id}";
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
+
+    static void register(JavalinDefaultRoutingApi app, StockCategoryTable table) {
+        app.get("/app/stocuri/categories", ctx -> respond(ctx, table::list));
+        app.get(CATEGORY, ctx -> respond(ctx, () -> table.report(ctx.pathParam("group"), id(ctx),
+                ctx.queryParam("from"), ctx.queryParam("to"))));
+        app.put(CATEGORY + "/observations", ctx -> {
+            Object user = ctx.sessionAttribute("user");
+            if (!(user instanceof PassKey.User employee)
+                    || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
+                ctx.header("Cache-Control", "no-store").status(403).json(Map.of("error", "Este necesar un cont de angajat."));
+                return;
+            }
+            respond(ctx, () -> {
+                var contentType = ctx.contentType();
+                if (contentType == null || !contentType.split(";", 2)[0].strip().equalsIgnoreCase("application/json")) {
+                    throw new IllegalArgumentException("Trimiteți valorile în format JSON.");
+                }
+                StockCategoryTable.Measurement measurement;
+                try {
+                    measurement = JSON.readValue(ctx.body(), StockCategoryTable.Measurement.class);
+                } catch (JacksonException invalid) {
+                    throw new IllegalArgumentException("Datele de măsurare nu au un format valid.");
+                }
+                return Map.of("revision", table.measure(ctx.pathParam("group"), id(ctx), measurement, employee.username()));
+            });
+        });
+    }
+
+    private static int id(Context ctx) {
+        try {
+            return Integer.parseInt(ctx.pathParam("id"));
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("Identificator de categorie invalid.");
+        }
+    }
+
+    @FunctionalInterface
+    private interface Action {
+        Object run() throws SQLException;
+    }
+
+    private static void respond(Context ctx, Action action) {
+        ctx.header("Cache-Control", "no-store");
+        try {
+            ctx.contentType("application/json").result(JSON.writeValueAsString(action.run()));
+        } catch (StockCategoryTable.NotFound missing) {
+            ctx.status(404).json(Map.of("error", "Categoria sau produsul nu a fost găsit."));
+        } catch (StockCategoryTable.Conflict conflict) {
+            ctx.status(409).json(Map.of("error", "Valoarea a fost modificată între timp. Reîncarcă datele."));
+        } catch (IllegalArgumentException invalid) {
+            ctx.status(400).json(Map.of("error", invalid.getMessage()));
+        } catch (SQLException error) {
+            LOG.log(Level.SEVERE, "Database failure for stock categories", error);
+            ctx.status(500).json(Map.of("error", "Eroare la accesarea categoriilor de stocuri."));
+        }
+    }
+}
