@@ -4,6 +4,7 @@ import ro.sellfluence.api.ProductPerformanceData.CellProvenance;
 import ro.sellfluence.api.ProductPerformanceData.ReportPeriod;
 import ro.sellfluence.api.ProductPerformanceData.Response;
 import ro.sellfluence.api.ProductPerformanceData.Row;
+import ro.sellfluence.db.OffersTable.DailyProductOffer;
 import ro.sellfluence.db.ProductPerformanceHistoryTable.Observation;
 
 import java.math.BigDecimal;
@@ -19,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /** Adds labelled historical estimates without treating overlapping Last30 observations as daily data. */
 final class ProductPerformanceHistory {
@@ -28,8 +30,13 @@ final class ProductPerformanceHistory {
 
     private ProductPerformanceHistory() {}
 
-    static Response apply(Response nativeReport, List<Observation> history, Set<LocalDate> adsReportDates) {
+    static Response apply(Response nativeReport, List<Observation> history, Set<LocalDate> adsReportDates,
+                          List<DailyProductOffer> offers) {
         var rows = new ArrayList<Row>();
+        var daysWithoutListing = new TreeSet<LocalDate>();
+        for (var offer : offers) {
+            if (offer.matchingOffers() == 0) daysWithoutListing.add(offer.fetchDate());
+        }
         var adsKeys = nativeReport.groups().stream().filter(group -> !"overview".equals(group.key()))
                 .flatMap(group -> group.columns().stream()).map(ProductPerformanceData.Column::key).toList();
         for (var row : nativeReport.rows()) {
@@ -41,6 +48,9 @@ final class ProductPerformanceHistory {
                 continue;
             }
             var organic = select(history, "organic", period.endDate());
+            // An earlier estimate cannot establish a listing after a complete snapshot found none.
+            if (organic != null && !daysWithoutListing.subSet(organic.observationDate(), true,
+                    period.endDate(), true).isEmpty()) organic = null;
             fill(values, provenance, "stock", organic, false, period,
                     "Stock observed on the source date; not a period average.");
             fill(values, provenance, "salesPrice", organic, false, period,

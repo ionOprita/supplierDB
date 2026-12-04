@@ -110,7 +110,7 @@ Each metric without its own supporting data stays blank.
 
 | Metric | What the provisional row shows |
 |---|---|
-| Stock and Sales Price | Stock from the latest matching snapshot when the offer is unambiguous, and the mean of usable daily gross prices in the interval. |
+| Stock and Sales Price | The selected seller's stock in the latest captured snapshot, and the mean of its usable daily gross prices in the interval. |
 | Orders, Total Sales and legacy GMV | Each total uses its own contributing records inside the displayed dates. A recorded zero or negative amount is retained. |
 | Product Clicks, Perform. and Conv. | Blank. The rolling counters and classification cannot describe this interval. |
 | Reviews received and Average rating | Published reviews in the displayed dates through today's latest successful review fetch. Both cells stay blank until the collector fetches this PNK today. |
@@ -145,12 +145,16 @@ filled with invented observations. An interval with no eligible advertising snap
 Ads values, not invented zero activity. Within intervals containing Ads data, the category
 accumulators are combined to produce Total, and rates are derived after aggregation.
 
-Native Stock and **Sales Price (incl. VAT)** come from daily offers matched on vendor and the
-selected product's PNK (`doc_product_part_number_key`), with surrounding whitespace
-removed. Matching offers remain eligible when stock is zero or unknown, so running out of stock
-does not erase product history or its price observations. The latest eligible day in the period
-supplies Stock from `offers_offer.ext_stock`. Multiple matching offers on that day display
-“???”, and a missing stock field displays as “—”.
+An eMAG snapshot can contain listings from several seller accounts. For **Stock**, **Sales Price
+(incl. VAT)**, product **Clicks** and **Perform.**, the report matches the product PNK within the
+selected vendor's snapshot and requires the listing's full seller name to match the vendor name.
+Name matching ignores case and surrounding whitespace. SELLFUSION and SELLFUSION FBE each use
+their own listing.
+
+Stock is for display only. The latest captured snapshot in the period supplies the selected
+seller's `offers_offer.ext_stock`. A reported zero displays as **0**. An absent listing or
+missing quantity displays as **—**. Multiple matching listings are ambiguous. A withdrawal
+changes the displayed quantity independently of orders, revenue, price and advertising metrics.
 
 The stored `ext_sale_price` is converted to a gross price using the same offer's
 `offers_stock.vat_id`, joined on vendor, snapshot date and offer ID. The eMAG Romania
@@ -167,7 +171,7 @@ independently of advertising activity and order quantities. Missing prices or VA
 are omitted rather than counted as zero; valid zero prices are included. No available
 prices display “—”. If any eligible day in the interval has multiple matching offers, the
 price displays “???” instead of selecting or averaging an ambiguous value.
-Stock still uses the latest eligible day even when an earlier day makes the mean price
+Stock still uses the latest captured day even when an earlier day makes the mean price
 ambiguous. Prices are calculated from daily observations, never from other rows' averages.
 There is no separate Average price column. Offer-only periods can create rows without
 supplying advertising totals.
@@ -310,11 +314,9 @@ once that day has ended in Romania. For example, a 2–15 November row can use t
 counter and show **Estimated · captured 16 Nov**. The 14-day counter then represents approximately
 3–16 November. The row keeps its original dates for Orders, sales and advertising. The same rule
 applies to the rolling 30-day counter at month-end. A closing-day snapshot with missing or
-ambiguous product data does not trigger a next-day substitution. PNKs are
-trimmed before matching. Exactly one matching offer with `ext_stock <> 0` is preferred;
-if none have nonzero stock, exactly one matching offer of any stock is accepted.
-Multiple candidates display an ambiguity message instead of being summed or selected
-arbitrarily. Missing values display “—”; a measured zero displays “0”. Missing values
+ambiguous product data does not trigger a next-day substitution. The report uses the unique
+listing for that seller and trimmed PNK. Multiple matching listings display an ambiguity message.
+Missing values display “—”. A measured zero displays “0”. Missing values
 in the latest snapshot do not silently fall back to older observations.
 
 The Clicks tooltip and CSV include snapshot date, capture time and availability/reason.
@@ -354,9 +356,8 @@ based on eMAG's 30-day performance window, including when displayed on a 14-day 
 The reader first selects the exact closing-date snapshot for the selected vendor and trimmed PNK.
 When that vendor missed the close, the same next-day fallback applies to classification. The
 capture-date label identifies when eMAG actually reported the classification.
-It uses the same offer selection rule as Clicks: prefer one matching offer with `ext_stock <> 0`;
-otherwise accept one matching offer regardless of stock, including zero or unknown stock.
-Multiple effective candidates are ambiguous even if their labels agree. The selected offer
+Clicks and Perform. use the same seller and PNK. Multiple listings for that seller and product
+are ambiguous even if their labels agree. The selected offer
 is joined to its own `offers_stock` row on vendor, snapshot date and offer ID. The report uses
 one offer's classification. A unique out-of-stock product can therefore retain its historical classification.
 
@@ -419,7 +420,8 @@ gross-price mean described above. Historical performance remains a 30-day eMAG c
 even on a 14-day row.
 
 Available native overview values take precedence. Ambiguous native Clicks/performance are not
-overwritten by a historical estimate. Orders and Total Sales always use the native Order Table
+overwritten by a historical estimate. A complete snapshot showing no listing for the selected
+seller supersedes organic estimates from that date or earlier. Orders and Total Sales always use the native Order Table
 rules; source GMV and source conversion remain audit-only values. Product conversion, TACOS and
 Ads shares are recalculated from the final displayed inputs, with estimate provenance propagated.
 

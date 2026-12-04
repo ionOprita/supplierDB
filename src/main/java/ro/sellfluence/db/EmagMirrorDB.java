@@ -263,9 +263,10 @@ public class EmagMirrorDB implements ProductPerformanceSource {
                     UNION
                     SELECT emag_pnk FROM product WHERE product_code = ?
                 ), activity AS (
-                    SELECT MIN(fetch_date) AS activity_date
-                    FROM offers_offer
-                    WHERE vendor_id = ? AND regexp_replace(doc_product_part_number_key,
+                    SELECT MIN(o.fetch_date) AS activity_date
+                    FROM offers_offer AS o
+                    JOIN vendor AS v ON v.id = o.vendor_id
+                    WHERE %s AND o.vendor_id = ? AND regexp_replace(o.doc_product_part_number_key,
                         '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
                     UNION ALL
                     SELECT MIN(o.date)::date
@@ -275,7 +276,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
                       AND pio.part_number_key IN (SELECT pnk FROM requested_pnks)
                 )
                 SELECT MIN(activity_date) FROM activity
-                """)) {
+                """.formatted(OffersTable.REPORT_SELLER_MATCH))) {
             statement.setString(1, normalizedPnk);
             statement.setString(2, productCode);
             statement.setObject(3, vendorId);

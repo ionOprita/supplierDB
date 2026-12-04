@@ -262,7 +262,7 @@ public class API {
                 : source.getProductHotnessForDates(vendorId, metadata.pnk(), snapshotDates);
         var nativeReport = ProductPerformanceData.createNativeReport(metadata, periods, snapshots, offers, gmvByPeriod,
                 ordersByPeriod, visitsByDate, totalSalesByPeriod, hotnessByDate, missedCloseFallbackDates, reviews);
-        return ProductPerformanceHistory.apply(ProductPerformanceData.omitEmptyPreview(nativeReport), history, adsReportDates);
+        return ProductPerformanceHistory.apply(ProductPerformanceData.omitEmptyPreview(nativeReport), history, adsReportDates, offers);
     }
 
     record ProductForFrontend(String name, String id) {

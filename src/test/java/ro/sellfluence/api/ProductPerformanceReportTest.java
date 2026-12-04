@@ -157,6 +157,36 @@ class ProductPerformanceReportTest {
 
     @ParameterizedTest
     @EnumSource(ProductPerformanceData.Period.class)
+    void withdrawingStockChangesOnlyTheDisplayedQuantity(ProductPerformanceData.Period mode) throws Exception {
+        var close = mode == FOURTEEN_DAYS ? date("2026-11-15") : date("2026-10-31");
+        var source = new Source();
+        source.first = close;
+        source.latest = close;
+        source.ads = List.of(ad(close.toString(), 12));
+        var price = new BigDecimal("199.99");
+        source.offers = List.of(new DailyProductOffer(close, 1, 1835, price));
+
+        var before = novemberReport(source, mode).rows().getFirst();
+        assertEquals(1835, before.values().get("stock"));
+        assertEquals(price, before.values().get("salesPrice"));
+        assertEquals(mode == FOURTEEN_DAYS ? 44L : 99L, before.values().get("clicks"));
+        assertEquals(12L, before.values().get("total_clicks"));
+        assertEquals(7L, before.values().get("orders"));
+        assertEquals(source.netSales, before.values().get("totalSales"));
+        assertEquals("Super Hot", before.values().get("performance"));
+        assertNotNull(before.values().get("conversion"));
+        assertNotNull(before.values().get("total_clicks_share"));
+
+        source.offers = List.of(new DailyProductOffer(close, 1, 0, price));
+        var after = novemberReport(source, mode).rows().getFirst();
+        var expected = new LinkedHashMap<>(before.values());
+        expected.put("stock", 0);
+        assertEquals(expected, after.values());
+        assertEquals(before.cellProvenance(), after.cellProvenance());
+    }
+
+    @ParameterizedTest
+    @EnumSource(ProductPerformanceData.Period.class)
     void recordedOrdersThatSumToZeroKeepTheProvisionalRowWithBlankClicks(ProductPerformanceData.Period mode)
             throws Exception {
         var source = sourceWithoutPreviewMetrics();

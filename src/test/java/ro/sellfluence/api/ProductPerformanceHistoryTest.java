@@ -44,7 +44,7 @@ class ProductPerformanceHistoryTest {
                     "auto_sales", bd("3.50"), "auto_units", 5, "auto_salesCount", 2));
             var response = ProductPerformanceHistory.apply(nativeReport(period, List.of()), List.of(
                     observation("organic", "2026-05-15", Map.of("clicks", 17)),
-                    observation("ads", "2026-05-15", adsValues)), Set.of());
+                    observation("ads", "2026-05-15", adsValues)), Set.of(), List.of());
             var row = response.rows().getFirst();
             var values = row.values();
             var factor = bd(Integer.toString(days)).divide(bd("30"), PRECISION);
@@ -94,6 +94,27 @@ class ProductPerformanceHistoryTest {
             assertEquals("missing", rejected.visitsStatus());
             assertFalse(rejected.cellProvenance().containsKey("clicks"));
         }
+    }
+
+    @Test
+    void anObservedMissingSellerListingClearsEarlierOrganicEstimates() {
+        var period = period(14);
+        var nativeReport = nativeReport(period, List.of());
+        var history = List.of(observation("organic", "2026-05-15", Map.of(
+                "stock", 50, "clicks", 90, "salesPrice", bd("99"), "performance", "HOT")));
+        for (var missingDay : List.of(date("2026-05-15"), period.endDate())) {
+            var offers = List.of(new DailyProductOffer(missingDay, 0, null, null));
+            var row = ProductPerformanceHistory.apply(nativeReport, history, Set.of(), offers).rows().getFirst();
+            for (var key : List.of("stock", "clicks", "salesPrice", "performance", "conversion")) {
+                assertNull(row.values().get(key), key);
+                assertFalse(row.cellProvenance().containsKey(key), key);
+            }
+            assertNumber(row.values(), "orders", bd("2"));
+            assertNumber(row.values(), "totalSales", bd("100"));
+        }
+        var beforeObservation = List.of(new DailyProductOffer(date("2026-05-14"), 0, null, null));
+        var relisted = ProductPerformanceHistory.apply(nativeReport, history, Set.of(), beforeObservation).rows().getFirst();
+        assertNumber(relisted.values(), "stock", bd("50"));
     }
 
     @Test
@@ -356,7 +377,7 @@ class ProductPerformanceHistoryTest {
         assertFalse(report.errors().isEmpty());
         var result = ProductPerformanceHistory.apply(report, List.of(
                 observation("ads", "2026-05-15", historicalAds(99)),
-                observation("organic", "2026-05-15", Map.of("clicks", 300))), Set.of(period.endDate()));
+                observation("organic", "2026-05-15", Map.of("clicks", 300))), Set.of(period.endDate()), List.of());
         var row = result.rows().getFirst();
         assertEquals(report.errors(), result.errors());
         assertNumber(row.values(), "auto_clicks", bd("10"));
@@ -402,7 +423,7 @@ class ProductPerformanceHistoryTest {
         var period = period(14);
         var report = nativeReport(period, List.of());
         var result = ProductPerformanceHistory.apply(report,
-                List.of(observation("organic", "2026-05-15", Map.of("clicks", 1))), Set.of());
+                List.of(observation("organic", "2026-05-15", Map.of("clicks", 1))), Set.of(), List.of());
         assertNull(report.rows().getFirst().values().get("clicks"));
         assertTrue(report.rows().getFirst().cellProvenance().isEmpty());
         var json = new ObjectMapper().valueToTree(result).get("rows").get(0);
@@ -444,7 +465,7 @@ class ProductPerformanceHistoryTest {
     }
 
     private static Row apply(Response nativeReport, List<Observation> history, Set<LocalDate> dates) {
-        return ProductPerformanceHistory.apply(nativeReport, history, dates).rows().getFirst();
+        return ProductPerformanceHistory.apply(nativeReport, history, dates, List.of()).rows().getFirst();
     }
 
     private static Observation observation(String domain, String date, Map<String, Object> values) {

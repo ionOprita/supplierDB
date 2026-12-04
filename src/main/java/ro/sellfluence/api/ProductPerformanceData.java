@@ -48,7 +48,8 @@ public final class ProductPerformanceData {
     private static final List<ColumnGroup> GROUPS = List.of(
             new ColumnGroup("overview", "Product metrics", List.of(
                     column("period", "Period", "date"),
-                    column("stock", "Stock", "integer"),
+                    column("stock", "Stock", "integer",
+                            "Latest quantity reported for the selected seller account. Stock is shown for reference only."),
                     column("orders", "Orders", "integer",
                             "Ordered units in the selected eMAG account, using the same quantity rules as Order Table. "
                                     + "Returns are not subtracted from this number."),

@@ -8,6 +8,7 @@ import ro.sellfluence.emagdashboard.Offer;
 import ro.sellfluence.emagdashboard.Offers;
 import ro.sellfluence.emagdashboard.OffersData;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.ParameterizedType;
@@ -37,6 +38,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Uses only an explicitly supplied disposable PostgreSQL database and an isolated schema. */
 class OffersTableIntegrationTest {
+    private static final String FBE = "SELLFUSION FBE";
+    private static final String MAIN = "SELLFUSION";
     private static final LocalDate FIRST_DAY = LocalDate.of(2026, 9, 23);
     private static final LocalDate SECOND_DAY = FIRST_DAY.plusDays(1);
     private static final List<String> CHILD_TABLES = List.of(
@@ -63,11 +66,13 @@ class OffersTableIntegrationTest {
         schema = "offers_storage_test_" + UUID.randomUUID().toString().replace("-", "");
         execute("CREATE SCHEMA " + schema);
         db.setSchema(schema);
-        execute("CREATE TABLE vendor (id UUID PRIMARY KEY)");
+        execute("CREATE TABLE vendor (id UUID PRIMARY KEY, vendor_name TEXT NOT NULL)");
         applyMigration();
-        try (var statement = db.prepareStatement("INSERT INTO vendor (id) VALUES (?), (?)")) {
+        try (var statement = db.prepareStatement("INSERT INTO vendor (id, vendor_name) VALUES (?, ?), (?, ?)")) {
             statement.setObject(1, firstVendor);
-            statement.setObject(2, secondVendor);
+            statement.setString(2, FBE);
+            statement.setObject(3, secondVendor);
+            statement.setString(4, MAIN);
             statement.executeUpdate();
         }
         db.commit();
@@ -136,7 +141,7 @@ class OffersTableIntegrationTest {
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY,
                 snapshot(hotnessOffer("shared", "PNK-1", 2, "super_hot", "SUPER HOT")));
         OffersTable.storeSnapshot(db, secondVendor, FIRST_DAY,
-                snapshot(hotnessOffer("shared", "PNK-1", 3, "hot", "OTHER ACCOUNT")));
+                snapshot(withSeller(hotnessOffer("shared", "PNK-1", 3, "hot", "OTHER ACCOUNT"), MAIN)));
         var missingDay = SECOND_DAY.plusDays(1);
 
         var result = OffersTable.getProductHotnessForDates(db, firstVendor, "  PNK-1  ",
@@ -152,15 +157,15 @@ class OffersTableIntegrationTest {
     }
 
     @Test
-    void selectsHotnessFromTheSameUniqueOfferAsVisitsIncludingZeroAndUnknownStock() throws Exception {
+    void readsOwnHotnessRegardlessOfZeroUnknownOrNegativeStock() throws Exception {
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(
                 hotnessOffer("preferred", "PNK-1", 1, "super_hot", "SUPER HOT"),
-                hotnessOffer("old-zero", "PNK-1", 0, "cold", "COLD"),
-                hotnessOffer("unknown-stock", "PNK-1", null, "hot", "HOT"),
+                withSeller(hotnessOffer("old-zero", "PNK-1", 0, "cold", "COLD"), MAIN),
+                withSeller(hotnessOffer("unknown-stock", "PNK-1", null, "hot", "HOT"), null),
                 hotnessOffer("only-zero", "PNK-2", 0, null, "COLD"),
                 hotnessOffer("only-unknown", "PNK-3", null, "unfamiliar_type", null),
                 hotnessOffer("negative-stock", "PNK-4", -1, "new_type", "NEW CLASSIFICATION"),
-                hotnessOffer("zero-stock", "PNK-4", 0, "cold", "COLD")));
+                withSeller(hotnessOffer("zero-stock", "PNK-4", 0, "cold", "COLD"), MAIN)));
 
         assertEquals(new OffersTable.ProductHotness("available", "super_hot", "SUPER HOT", FIRST_DAY),
                 OffersTable.getProductHotnessForDates(db, firstVendor, "PNK-1", List.of(FIRST_DAY)).get(FIRST_DAY));
@@ -176,7 +181,7 @@ class OffersTableIntegrationTest {
     void keepsHotnessAmbiguousForMultipleEffectiveOffersEvenWhenClassificationsMatch() throws Exception {
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(
                 hotnessOffer("active-one", "PNK-1", 1, "hot", "HOT"),
-                hotnessOffer("active-two", "PNK-1", 2, "cold", "COLD"),
+                hotnessOffer("active-two", "PNK-1", 0, "cold", "COLD"),
                 hotnessOffer("zero-one", "PNK-2", 0, "hot", "HOT"),
                 hotnessOffer("zero-two", "PNK-2", 0, "hot", "HOT")));
 
@@ -192,9 +197,9 @@ class OffersTableIntegrationTest {
                 snapshot(hotnessOffer("preferred", "PNK-1", 1, "hot", "HOT")));
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY, snapshot(
                 offer("""
-                        {"id":"preferred", "docProductPartNumberKey":"PNK-1", "extStock":1}
+                        {"id":"preferred", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":1}
                         """),
-                hotnessOffer("old-zero", "PNK-1", 0, "cold", "COLD"),
+                withSeller(hotnessOffer("old-zero", "PNK-1", 0, "cold", "COLD"), MAIN),
                 hotnessOffer("blank", "PNK-2", 0, "  ", "\t"),
                 hotnessOffer("null", "PNK-3", null, null, null)));
 
@@ -216,7 +221,7 @@ class OffersTableIntegrationTest {
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY,
                 snapshot(visitsOffer("one", "PNK-1", 5, 5_000_000_000L, 0L)), secondFetch);
         OffersTable.storeSnapshot(db, secondVendor, SECOND_DAY,
-                snapshot(visitsOffer("one", "PNK-1", 5, 999L, 555L)), secondFetch);
+                snapshot(withSeller(visitsOffer("one", "PNK-1", 5, 999L, 555L), MAIN)), secondFetch);
         // A legacy/imported snapshot must not claim the new metric was fetched, even if it has values.
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY.plusDays(1),
                 snapshot(visitsOffer("one", "PNK-1", 5, 123L, 123L)));
@@ -240,7 +245,7 @@ class OffersTableIntegrationTest {
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY,
                 snapshot(visitsOffer("one", " PNK-1 ", 0, 5_000_000_000L, 0L)), firstFetch);
         OffersTable.storeSnapshot(db, secondVendor, FIRST_DAY,
-                snapshot(visitsOffer("one", "PNK-1", 1, 999L, 999L)), firstFetch);
+                snapshot(withSeller(visitsOffer("one", "PNK-1", 1, 999L, 999L), MAIN)), firstFetch);
         OffersTable.storeSnapshot(db, firstVendor, missingProductDay, snapshot(),
                 missingProductDay.atTime(22, 15).toInstant(ZoneOffset.UTC));
         OffersTable.storeSnapshot(db, firstVendor, importedDay,
@@ -280,10 +285,10 @@ class OffersTableIntegrationTest {
                 snapshot(visitsOffer("selected", "PNK-1", 5, 100L, 50L)), firstFetch);
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(
                 visitsOffer("selected", "PNK-1", 5, null, 0L),
-                visitsOffer("ignored", "PNK-1", 0, 999L, 999L)), finalFetch);
+                withSeller(visitsOffer("ignored", "PNK-1", 0, 999L, 999L), MAIN)), finalFetch);
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY, snapshot(
                 visitsOffer("one", "PNK-1", 1, 10L, 5L),
-                visitsOffer("two", "PNK-1", 2, 20L, 6L)),
+                visitsOffer("two", "PNK-1", 0, 20L, 6L)),
                 SECOND_DAY.atTime(22, 55).toInstant(ZoneOffset.UTC));
 
         var result = OffersTable.getProductVisitsForDates(db, firstVendor, "PNK-1", List.of(FIRST_DAY, SECOND_DAY));
@@ -293,6 +298,73 @@ class OffersTableIntegrationTest {
         assertNull(result.get(SECOND_DAY).visits14());
         assertNull(result.get(SECOND_DAY).visits30());
         assertEquals(SECOND_DAY, result.get(SECOND_DAY).snapshotDate());
+    }
+
+    @Test
+    void aWithdrawalChangesOnlyStockForTheSellersOwnListing() throws SQLException {
+        var fetchedAt = FIRST_DAY.atTime(22, 0).toInstant(ZoneOffset.UTC);
+        var fbe = offer("""
+                {"id":"fbe","sellerName":"  Sellfusion FBE  ","docProductPartNumberKey":"TRIMMER-2",
+                 "extStock":1835,"extSalePrice":100,"productPerformanceVisitsLast14":30,
+                 "productPerformanceVisits":70,"offerStock":{"vatId":9,"hotnessName":"HOT"}}
+                """);
+        var merchant = offer("""
+                {"id":"merchant","sellerName":"SELLFUSION","docProductPartNumberKey":"TRIMMER-2",
+                 "extStock":0,"extSalePrice":50,"productPerformanceVisitsLast14":0,
+                 "productPerformanceVisits":0,"offerStock":{"vatId":5,"hotnessName":"COLD"}}
+                """);
+        for (var vendor : List.of(firstVendor, secondVendor)) {
+            OffersTable.storeSnapshot(db, vendor, FIRST_DAY, snapshot(fbe, merchant), fetchedAt);
+        }
+
+        assertSellerMetrics(firstVendor, 1835, "121.00", 30, 70, "HOT", fetchedAt);
+        assertSellerMetrics(secondVendor, 0, "50.00", 0, 0, "COLD", fetchedAt);
+        execute("UPDATE offers_offer SET ext_stock = 0 WHERE offer_id = 'fbe'");
+        assertSellerMetrics(firstVendor, 0, "121.00", 30, 70, "HOT", fetchedAt);
+        assertSellerMetrics(secondVendor, 0, "50.00", 0, 0, "COLD", fetchedAt);
+    }
+
+    private void assertSellerMetrics(UUID vendor, int stock, String grossPrice, long visits14, long visits30,
+                                     String hotness, Instant fetchedAt) throws SQLException {
+        var pnk = "TRIMMER-2";
+        assertEquals(List.of(new OffersTable.DailyProductOffer(FIRST_DAY, 1, stock, new BigDecimal(grossPrice))),
+                OffersTable.getDailyProductOffers(db, vendor, pnk, FIRST_DAY, FIRST_DAY));
+        assertEquals(new OffersTable.ProductVisits("available", visits14, visits30, FIRST_DAY,
+                        fetchedAt.atOffset(ZoneOffset.UTC), false),
+                OffersTable.getProductVisitsForDates(db, vendor, pnk, List.of(FIRST_DAY)).get(FIRST_DAY));
+        assertEquals(new OffersTable.ProductHotness("available", null, hotness, FIRST_DAY),
+                OffersTable.getProductHotnessForDates(db, vendor, pnk, List.of(FIRST_DAY)).get(FIRST_DAY));
+    }
+
+    @Test
+    void capturesWithOnlyAForeignOrUnnamedSellerLeaveOfferMetricsMissing() throws SQLException {
+        var previous = FIRST_DAY.minusDays(1);
+        var thirdDay = SECOND_DAY.plusDays(1);
+        var dates = List.of(FIRST_DAY, SECOND_DAY, thirdDay);
+        var onlyOffer = offer("""
+                {"id":"one","sellerName":"SELLFUSION FBE","docProductPartNumberKey":"TRIMMER-2",
+                 "extStock":12,"extSalePrice":100,"productPerformanceVisitsLast14":40,
+                 "productPerformanceVisits":90,"offerStock":{"vatId":5,"hotnessName":"HOT"}}
+                """);
+        OffersTable.storeSnapshot(db, firstVendor, previous, snapshot(onlyOffer));
+        OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(withSeller(onlyOffer, MAIN)),
+                FIRST_DAY.atStartOfDay().toInstant(ZoneOffset.UTC));
+        OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY, snapshot(withSeller(onlyOffer, null)),
+                SECOND_DAY.atStartOfDay().toInstant(ZoneOffset.UTC));
+        OffersTable.storeSnapshot(db, firstVendor, thirdDay, snapshot(withSeller(onlyOffer, " ")),
+                thirdDay.atStartOfDay().toInstant(ZoneOffset.UTC));
+
+        var offers = OffersTable.getDailyProductOffers(db, firstVendor, "TRIMMER-2", previous, thirdDay);
+        assertEquals(new OffersTable.DailyProductOffer(previous, 1, 12, new BigDecimal("100.00")), offers.getFirst());
+        assertEquals(dates.stream().map(day -> new OffersTable.DailyProductOffer(day, 0, null, null)).toList(),
+                offers.subList(1, offers.size()));
+        var visits = OffersTable.getProductVisitsForDates(db, firstVendor, "TRIMMER-2", dates);
+        var hotness = OffersTable.getProductHotnessForDates(db, firstVendor, "TRIMMER-2", dates);
+        for (var day : dates) {
+            assertEquals(new OffersTable.ProductVisits("missing", null, null, day,
+                    day.atStartOfDay().atOffset(ZoneOffset.UTC), false), visits.get(day));
+            assertEquals(new OffersTable.ProductHotness("missing", null, null, day), hotness.get(day));
+        }
     }
 
     @Test
@@ -316,7 +388,10 @@ class OffersTableIntegrationTest {
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY,
                 snapshot(visitsOffer("one", " PNK-1 ", 0, null, null)));
         OffersTable.storeSnapshot(db, secondVendor, LocalDate.of(2026, 1, 1),
-                snapshot(visitsOffer("one", "PNK-1", 1, null, null)));
+                snapshot(withSeller(visitsOffer("one", "PNK-1", 1, null, null), MAIN)));
+        OffersTable.storeSnapshot(db, firstVendor, LocalDate.of(2025, 10, 1), snapshot(
+                withSeller(visitsOffer("other-seller", "PNK-1", 10, null, null), MAIN),
+                withSeller(visitsOffer("no-seller", "PNK-1", 20, null, null), null)));
 
         assertEquals(LocalDate.of(2026, 7, 1), EmagMirrorDB.getFirstProductPerformanceActivity(
                 db, firstVendor, "SKU-1", " PNK-1 ").orElseThrow());
@@ -430,49 +505,49 @@ class OffersTableIntegrationTest {
     }
 
     @Test
-    void readsGrossDailyPricesAndKeepsTheExistingNonzeroStockSelection() throws Exception {
+    void readsGrossDailyPricesForTheSelectedSeller() throws Exception {
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(
                 offer("""
-                        {"id":"selected", "docProductPartNumberKey":" PNK-1 ", "extStock":7,
+                        {"id":"selected", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":" PNK-1 ", "extStock":7,
                          "stock2p":99, "extSalePrice":165.28, "offerStock":{"vatId":9}}
                         """),
                 offer("""
-                        {"id":"zero", "docProductPartNumberKey":"PNK-1", "extStock":0,
+                        {"id":"zero", "sellerName":"SELLFUSION", "docProductPartNumberKey":"PNK-1", "extStock":0,
                          "extSalePrice":999, "offerStock":{"vatId":9}}
                         """),
                 offer("""
-                        {"id":"other", "docProductPartNumberKey":"PNK-2", "extStock":75,
+                        {"id":"other", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-2", "extStock":75,
                          "extSalePrice":5}
                         """)));
         OffersTable.storeSnapshot(db, secondVendor, FIRST_DAY, snapshot(offer("""
-                {"id":"selected", "docProductPartNumberKey":"PNK-1", "extStock":999,
+                {"id":"selected", "sellerName":"SELLFUSION", "docProductPartNumberKey":"PNK-1", "extStock":999,
                  "extSalePrice":100, "offerStock":{"vatId":10}}
                 """)));
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY, snapshot(
                 offer("""
-                        {"id":"first", "docProductPartNumberKey":"PNK-1", "extStock":2,
+                        {"id":"first", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":2,
                          "extSalePrice":20, "offerStock":{"vatId":5}}
                         """),
                 offer("""
-                        {"id":"second", "docProductPartNumberKey":"PNK-1", "extStock":3,
+                        {"id":"second", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":3,
                          "extSalePrice":21, "offerStock":{"vatId":10}}
                         """)));
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY.plusDays(1), snapshot());
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY.plusDays(2), snapshot(offer("""
-                {"id":"only-zero", "docProductPartNumberKey":"PNK-1", "extStock":0,
+                {"id":"only-zero", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":0,
                  "extSalePrice":100, "offerStock":{"vatId":9}}
                 """)));
 
         var days = OffersTable.getDailyProductOffers(db, firstVendor, " PNK-1 ",
                 FIRST_DAY, SECOND_DAY.plusDays(2));
-        assertEquals(3, days.size(), "Only empty snapshots are excluded; an observed zero stock remains available");
+        assertEquals(4, days.size());
         assertEquals(new OffersTable.DailyProductOffer(FIRST_DAY, 1, 7,
                 new BigDecimal("199.99")), days.getFirst());
-        assertEquals(2, days.get(1).matchingOffers());
-        assertEquals(3, days.get(1).stock());
-        assertNull(days.get(1).salesPrice(), "Different eligible offers must not mix prices and VAT rates");
+        assertEquals(new OffersTable.DailyProductOffer(SECOND_DAY, 2, null, null), days.get(1),
+                "Two listings from the same seller leave the quantity and gross price ambiguous");
+        assertEquals(new OffersTable.DailyProductOffer(SECOND_DAY.plusDays(1), 0, null, null), days.get(2));
         assertEquals(new OffersTable.DailyProductOffer(SECOND_DAY.plusDays(2), 1, 0,
-                new BigDecimal("121.00")), days.get(2));
+                new BigDecimal("121.00")), days.get(3));
         assertEquals(List.of(), OffersTable.getDailyProductOffers(db, firstVendor, " ", FIRST_DAY,
                 SECOND_DAY.plusDays(1)));
         assertEquals(new OffersTable.DailyProductOffer(FIRST_DAY, 1, 999, new BigDecimal("111.00")),
@@ -482,16 +557,16 @@ class OffersTableIntegrationTest {
     @Test
     void keepsSoleUnknownStockOfferAndMarksMultipleZeroStockOffersAmbiguous() throws SQLException {
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(offer("""
-                {"id":"unknown", "docProductPartNumberKey":"PNK-1", "extStock":null,
+                {"id":"unknown", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":null,
                  "extSalePrice":100, "offerStock":{"vatId":9}}
                 """)));
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY, snapshot(
                 offer("""
-                        {"id":"zero-one", "docProductPartNumberKey":"PNK-1", "extStock":0,
+                        {"id":"zero-one", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":0,
                          "extSalePrice":100, "offerStock":{"vatId":9}}
                         """),
                 offer("""
-                        {"id":"zero-two", "docProductPartNumberKey":"PNK-1", "extStock":0,
+                        {"id":"zero-two", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":0,
                          "extSalePrice":200, "offerStock":{"vatId":10}}
                         """)));
 
@@ -510,7 +585,7 @@ class OffersTableIntegrationTest {
         OffersTable.storeSnapshot(db, firstVendor, SECOND_DAY,
                 snapshot(pricedOffer("shared", "PNK-1", "100", 10)));
         OffersTable.storeSnapshot(db, secondVendor, FIRST_DAY,
-                snapshot(pricedOffer("shared", "PNK-1", "100", 5)));
+                snapshot(withSeller(pricedOffer("shared", "PNK-1", "100", 5), MAIN)));
 
         assertEquals(List.of(
                         new OffersTable.DailyProductOffer(FIRST_DAY, 1, 1, new BigDecimal("121.00")),
@@ -528,11 +603,11 @@ class OffersTableIntegrationTest {
     void keepsUnknownVatAndMissingPricesUnavailableWithoutDiscardingStockOrNetPrecision() throws SQLException {
         var unknownVat = pricedOffer("same", "PNK-1", "100", 1);
         var missingVat = offer("""
-                {"id":"same", "docProductPartNumberKey":"PNK-1", "extStock":1,
+                {"id":"same", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":1,
                  "extSalePrice":100, "offerStock":{}}
                 """);
         var missingChild = offer("""
-                {"id":"same", "docProductPartNumberKey":"PNK-1", "extStock":1, "extSalePrice":100}
+                {"id":"same", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1", "extStock":1, "extSalePrice":100}
                 """);
         var missingPrice = pricedOffer("same", "PNK-1", null, 9);
         var zeroPrice = pricedOffer("same", "PNK-1", "0", 9);
@@ -716,16 +791,22 @@ class OffersTableIntegrationTest {
         return JSON.readValue(json, Offer.class);
     }
 
+    private static Offer withSeller(Offer offer, String sellerName) {
+        ObjectNode fields = JSON.valueToTree(offer);
+        fields.put("sellerName", sellerName);
+        return JSON.treeToValue(fields, Offer.class);
+    }
+
     private static Offer pricedOffer(String id, String pnk, String netPrice, int vatId) {
         return offer("""
-                {"id":"%s", "docProductPartNumberKey":"%s", "extStock":1,
+                {"id":"%s", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"%s", "extStock":1,
                  "extSalePrice":%s, "offerStock":{"vatId":%d}}
                 """.formatted(id, pnk, netPrice, vatId));
     }
 
     private static Offer visitsOffer(String id, String pnk, Integer stock, Long visits30, Long visits14) {
         return offer("""
-                {"id":"%s", "docProductPartNumberKey":"%s", "extStock":%s,
+                {"id":"%s", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"%s", "extStock":%s,
                  "productPerformanceVisits":%s, "productPerformanceVisitsLast14":%s}
                 """.formatted(id, pnk, stock, visits30, visits14));
     }
@@ -736,6 +817,7 @@ class OffersTableIntegrationTest {
         details.put("hotnessName", name);
         var fields = new HashMap<String, Object>();
         fields.put("id", id);
+        fields.put("sellerName", FBE);
         fields.put("docProductPartNumberKey", pnk);
         fields.put("extStock", stock);
         fields.put("offerStock", details);
