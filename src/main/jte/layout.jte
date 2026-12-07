@@ -83,6 +83,15 @@
                 </ul>
             </section>
             <section class="app-nav-group">
+                <h2 class="app-nav-heading">Profit calculator</h2>
+                <ul class="app-nav-list">
+                    <li><a class="app-nav-link" href="/private/profit-exposure">Calc. Expunere &amp; Profit</a></li>
+                    <li><a class="app-nav-link" href="/private/profit-by-category">By Category</a></li>
+                    <li><a class="app-nav-link" href="/private/profit-fbe-tariffs">FBE Tariffs</a></li>
+                    <li><a class="app-nav-link" href="/private/profit-date-calcul">Date Calcul</a></li>
+                </ul>
+            </section>
+            <section class="app-nav-group">
                 <h2 class="app-nav-heading">Stocuri</h2>
                 <ul class="app-nav-list">
                     <li><a class="app-nav-link" href="/private/importuri">Importuri</a></li>

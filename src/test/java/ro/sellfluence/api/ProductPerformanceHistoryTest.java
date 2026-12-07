@@ -9,6 +9,7 @@ import ro.sellfluence.db.OffersTable.DailyProductOffer;
 import ro.sellfluence.db.OffersTable.ProductHotness;
 import ro.sellfluence.db.OffersTable.ProductVisits;
 import ro.sellfluence.db.ProductPerformanceHistoryTable.Observation;
+import ro.sellfluence.db.ProductPerformanceSource.ReviewDay;
 import ro.sellfluence.db.ProductPerformanceSource.ReviewHistory;
 import ro.sellfluence.db.ProductPerformanceTable.DailyAdset;
 import ro.sellfluence.db.ProductPerformanceTable.Primitives;
@@ -16,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
@@ -441,6 +443,39 @@ class ProductPerformanceHistoryTest {
         assertTrue(json.get("cellProvenance").get("conversion").get("method").asString()
                 .contains("orders / clicks"));
         assertThrows(UnsupportedOperationException.class, () -> result.rows().getFirst().cellProvenance().clear());
+    }
+
+    @Test
+    void nativeReviewValuesAndMissingRatingsSurviveHistoryOverlay() {
+        for (int days : List.of(14, 30)) {
+            var period = period(days);
+            var historical = List.of(
+                    observation("reviews", "2026-05-15", Map.of("reviews", 120)),
+                    observation("rating", "2026-05-15", Map.of("rating", bd("4.6"))));
+            var fetchTime = Instant.parse("2026-05-18T08:00:00Z");
+            var rated = new ReviewHistory(fetchTime, Map.of(date("2026-05-15"), new ReviewDay(2, 6, 2)));
+            var ratedRow = apply(nativeReviewsReport(period, rated), historical, Set.of());
+            assertEquals(2L, ratedRow.values().get("reviews"));
+            assertNumber(ratedRow.values(), "rating", bd("3"));
+
+            var unrated = new ReviewHistory(fetchTime, Map.of(date("2026-05-15"), new ReviewDay(1, 0, 0)));
+            var unratedRow = apply(nativeReviewsReport(period, unrated), historical, Set.of());
+            assertEquals(1L, unratedRow.values().get("reviews"));
+            assertNull(unratedRow.values().get("rating"));
+
+            var empty = apply(nativeReviewsReport(period, new ReviewHistory(fetchTime, Map.of())), historical, Set.of());
+            assertEquals(0L, empty.values().get("reviews"));
+            assertNull(empty.values().get("rating"));
+            for (var row : List.of(ratedRow, unratedRow, empty)) {
+                assertFalse(row.cellProvenance().containsKey("reviews"));
+                assertFalse(row.cellProvenance().containsKey("rating"));
+            }
+        }
+    }
+
+    private static Response nativeReviewsReport(ReportPeriod period, ReviewHistory reviews) {
+        return ProductPerformanceData.createNativeReport(PRODUCT, List.of(period), List.of(), List.of(),
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Set.of(), reviews);
     }
 
     private static ReportPeriod period(int days) {

@@ -35,15 +35,27 @@ public final class StockCategoryReport {
                            BigDecimal manualSales) {}
     private static final Movement EMPTY = new Movement(null, null, null, null, null);
 
+    public record QuantityOverride(Long units, String author, String timestamp) {
+        static final QuantityOverride NONE = new QuantityOverride(null, null, null);
+
+        BigDecimal effective(BigDecimal fromSheet) {
+            return units == null ? fromSheet : BigDecimal.valueOf(units);
+        }
+    }
+
     public record Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
-                              String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement) {}
-    private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null);
+                              String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement,
+                              QuantityOverride importPlan, QuantityOverride stockOffset) {}
+    private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null,
+            QuantityOverride.NONE, QuantityOverride.NONE);
     public record Month(String month, BigDecimal marketUnits) {}
     public record Point(String month, Long actualSales, BigDecimal projectedSales, BigDecimal manualSales,
                         String salesBasis, BigDecimal imports, BigDecimal withdrawals, BigDecimal offset,
                         BigDecimal openingStock, BigDecimal calculatedClosingStock, BigDecimal stockEom, String stockBasis,
                         Long observedSales, Long observedClosingStock, long observationRevision, String observedBy,
-                        String observedAt, String observationSalesDate, BigDecimal effectiveSales) {}
+                        String observedAt, String observationSalesDate, BigDecimal effectiveSales,
+                        BigDecimal sheetImports, Long plannedImports, String plannedBy, String plannedAt,
+                        BigDecimal sheetOffset, Long offsetOverride, String offsetBy, String offsetAt) {}
     public record Product(String name, String company, String pnk, boolean withdrawn, List<Point> months) {}
     public record Report(String group, int id, String title, String firstMonth, String lastMonth, String from,
                          String to, String asOf, String coverageStart, List<Month> months, List<Product> products) {}
@@ -128,10 +140,16 @@ public final class StockCategoryReport {
             var physicalOpening = m.isAfter(current) ? null : movement.openingStock();
             if (priorObservedStock != null) physicalOpening = BigDecimal.valueOf(priorObservedStock);
             BigDecimal opening = physicalOpening != null ? physicalOpening : closing;
+            BigDecimal sheetImports = zero(movement.imports());
+            var plan = obs.importPlan();
+            var adjustment = obs.stockOffset();
+            BigDecimal imports = plan.effective(sheetImports);
+            BigDecimal sheetOffset = zero(movement.offset());
+            BigDecimal offset = adjustment.effective(sheetOffset);
             BigDecimal calculated = null;
             if (opening != null && demand.units() != null) {
-                calculated = opening.add(zero(movement.imports())).add(zero(movement.withdrawals()))
-                        .add(zero(movement.offset())).subtract(demand.units());
+                calculated = opening.add(imports).add(zero(movement.withdrawals()))
+                        .add(offset).subtract(demand.units());
             }
             var next = m.plusMonths(1);
             var nextOpening = next.isAfter(current) ? null : product.months().getOrDefault(next.toString(), EMPTY).openingStock();
@@ -148,10 +166,12 @@ public final class StockCategoryReport {
             }
             if (!m.isBefore(from)) {
                 points.add(new Point(key, actual, m.isBefore(current) ? null : demand.units(), movement.manualSales(),
-                        demand.basis(), zero(movement.imports()), zero(movement.withdrawals()), zero(movement.offset()),
+                        demand.basis(), imports, zero(movement.withdrawals()), offset,
                         physicalOpening, calculated, closing, basis, obs.observedSales(), obs.observedClosingStock(),
                         obs.revision(), obs.observedBy(), obs.observedAt(),
-                        obs.salesMeasuredOn() == null ? null : obs.salesMeasuredOn().toString(), effective));
+                        obs.salesMeasuredOn() == null ? null : obs.salesMeasuredOn().toString(), effective,
+                        sheetImports, plan.units(), plan.author(), plan.timestamp(),
+                        sheetOffset, adjustment.units(), adjustment.author(), adjustment.timestamp()));
             }
         }
         return new Product(product.name(), product.company(), product.pnk(), product.withdrawn(), points);

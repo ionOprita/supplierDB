@@ -127,6 +127,7 @@ class ProductPerformanceReportTest {
         assertNull(preview.values().get("total_clicks_share"));
         assertEquals(1, source.visitsReads);
         assertEquals(1, source.hotnessReads);
+        assertEquals(1, source.reviewReads);
         assertEquals(1, source.gmvReads);
         assertEquals(1, source.netSalesReads);
     }
@@ -497,6 +498,7 @@ class ProductPerformanceReportTest {
         assertEquals(0, source.netSalesReads);
         assertEquals(0, source.visitsReads);
         assertEquals(0, source.hotnessReads);
+        assertEquals(1, source.reviewReads);
         source.ads = List.of(ad("2026-09-10", 3));
         var response = API.buildProductPerformance(source, PRODUCT, VENDOR, "CODE", THIRTY_DAYS, clock);
         assertEquals(2, response.rows().size());
@@ -534,7 +536,7 @@ class ProductPerformanceReportTest {
     }
 
     @Test
-    void explicitBlanksWithSourceMetadataDoNotCreateActivityOrTriggerMetricReads() throws Exception {
+    void explicitBlanksWithSourceMetadataDoNotCreateActivityOrTriggerPeriodReads() throws Exception {
         var source = new Source();
         source.history = List.of(emptyHistory("2023-12-29", "rating", "rating"),
                 emptyHistory("2026-10-30", "organic", "clicks"),
@@ -548,6 +550,7 @@ class ProductPerformanceReportTest {
         assertEquals(0, source.netSalesReads);
         assertEquals(0, source.visitsReads);
         assertEquals(0, source.hotnessReads);
+        assertEquals(1, source.reviewReads);
     }
 
     @Test
@@ -600,7 +603,11 @@ class ProductPerformanceReportTest {
         var source = new Source();
         source.expectedPnk = null;
         source.singleSalesPeriodStart = date("2026-10-02");
-        source.history = List.of(history("2026-10-30", "80"));
+        source.history = List.of(history("2026-10-30", "80"),
+                new Observation(VENDOR, "CODE", null, date("2026-10-30"), "reviews", Map.of("reviews", 120),
+                        "source", 2, "Nr. Rew. Fam./W.", "F4:F4"),
+                new Observation(VENDOR, "CODE", null, date("2026-10-30"), "rating", Map.of("rating", new BigDecimal("4.6")),
+                        "source", 3, "Rating Fam./W.", "F4:F4"));
         var metadata = new ProductPerformanceData.Product("Product", "Product", null, null);
         var response = API.buildProductPerformance(source, metadata, VENDOR, "CODE", THIRTY_DAYS,
                 Clock.fixed(Instant.parse("2026-11-06T10:00:00Z"), ZoneOffset.UTC));
@@ -609,6 +616,37 @@ class ProductPerformanceReportTest {
         assertNull(response.rows().getFirst().values().get("orders"));
         assertNull(source.netSalesPeriods);
         assertNull(response.rows().getFirst().values().get("totalSales"));
+        assertEquals(0, source.reviewReads);
+        var row = response.rows().getFirst();
+        assertNull(row.values().get("reviews"));
+        assertNull(row.values().get("rating"));
+        assertNull(row.values().get("lifetimeReviews"));
+        assertFalse(row.cellProvenance().containsKey("reviews"));
+        assertFalse(row.cellProvenance().containsKey("rating"));
+    }
+
+    @Test
+    void nativeReviewsAreReadOnceThroughTodayAndRemainAvailableWithoutAds() throws Exception {
+        var source = sourceWithoutPreviewMetrics();
+        source.first = date("2026-11-02");
+        source.reviews = new ReviewHistory(Instant.parse("2026-11-16T08:00:00Z"), Map.of(
+                date("2026-11-02"), new ReviewDay(1, 5, 1),
+                date("2026-11-15"), new ReviewDay(1, 1, 1),
+                date("2026-12-30"), new ReviewDay(1, 1, 1)));
+        var response = API.buildProductPerformance(source, PRODUCT, VENDOR, "CODE", FOURTEEN_DAYS,
+                Clock.fixed(Instant.parse("2026-11-16T10:00:00Z"), ZoneOffset.UTC));
+        assertEquals(1, source.reviewReads);
+        assertNull(source.reviewFrom);
+        assertEquals(date("2026-11-16"), source.reviewTo);
+        assertEquals(1, response.rows().size());
+        var row = response.rows().getFirst();
+        assertEquals(date("2026-11-02"), row.period().startDate());
+        assertEquals(date("2026-11-15"), row.period().endDate());
+        assertEquals(2L, row.values().get("reviews"));
+        assertEquals(0, new BigDecimal("3").compareTo((BigDecimal) row.values().get("rating")));
+        assertNull(row.values().get("total_clicks"));
+        assertFalse(row.cellProvenance().containsKey("reviews"));
+        assertFalse(row.cellProvenance().containsKey("rating"));
     }
 
     @Test
@@ -768,10 +806,14 @@ class ProductPerformanceReportTest {
         ReviewHistory reviews = ReviewHistory.empty();
         Map<LocalDate, LocalDate> gmvPeriods, netSalesPeriods;
         Collection<LocalDate> visitsDates, hotnessDates;
-        int visitsReads, hotnessReads, gmvReads, netSalesReads;
+        int visitsReads, hotnessReads, gmvReads, netSalesReads, reviewReads;
+        LocalDate reviewFrom, reviewTo;
 
         public ReviewHistory getProductPerformanceReviews(String pnk, LocalDate from, LocalDate to) {
-            assertEquals("PNK", pnk);
+            assertEquals(expectedPnk, pnk);
+            reviewReads++;
+            reviewFrom = from;
+            reviewTo = to;
             var selected = reviews.days().entrySet().stream()
                     .filter(entry -> from == null || !entry.getKey().isBefore(from))
                     .filter(entry -> !entry.getKey().isAfter(to))

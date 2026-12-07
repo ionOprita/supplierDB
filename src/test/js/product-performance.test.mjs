@@ -495,6 +495,21 @@ function report(clicks, date = '2026-09-07', errors = [], windowDays = 14) {
   };
 }
 
+function reviewReport(reviews, errors = [], windowDays = 14) {
+  const data = report(5, reviews[0][0], errors);
+  data.groups[0].columns.push(
+    {key: 'reviews', label: 'Reviews received', type: 'integer'},
+    {key: 'rating', label: 'Average rating', type: 'decimal'});
+  data.rows = reviews.map(([startDate, count, rating]) => {
+    const end = new Date(`${startDate}T00:00:00Z`);
+    end.setUTCDate(end.getUTCDate() + windowDays - 1);
+    return performanceRow(startDate, {
+      reviews: count, rating, auto_clicks: 5, total_clicks: errors.length ? null : 5
+    }, {period: {startDate, endDate: end.toISOString().slice(0, 10), windowDays, provisional: false}});
+  });
+  return data;
+}
+
 async function openPage(t, period, requestedProductCode = productCode) {
   const template = await readFile(new URL('../../main/jte/product-performance.jte', import.meta.url), 'utf8');
   const elements = new Map([...template.matchAll(/<([a-z]+)[^>]*\bid="([^"]+)"[^>]*>/g)]
@@ -620,6 +635,56 @@ test('CSV downloads align flat grouped headers with the displayed formatted cell
   assert.equal(page.downloads[0].blob.type, 'text/csv;charset=utf-8;');
   assert.deepEqual(page.revokedUrls, [page.downloads[0].url]);
   assert.equal(document.body.children.length, 0, 'Temporary download anchor is removed');
+});
+
+test('review cells and CSV distinguish counts, unrated periods, and unavailable fetch data', async t => {
+  const page = await openPage(t);
+  await page.respond(0, reviewReport([
+    ['2026-09-07', 3, 4.6666666667],
+    ['2026-09-21', 0, null],
+    ['2026-10-05', null, null],
+    ['2026-10-19', 2, null]
+  ], [classificationError]));
+  const cells = page.byId('Body').children.map(row => row.cells.slice(1, 3).map(cell => cell.textContent));
+  assert.deepEqual(cells, [['3', '4.67'], ['0', '—'], ['—', '—'], ['2', '—']]);
+  assert.equal(page.byId('Errors').hidden, false);
+  assert.equal(page.byId('Body').children[0].cells[4].textContent, '—');
+  page.byId('DownloadCsv').click();
+  assert.equal(withoutMetadata(await page.csv()), '\uFEFFPeriod,Reviews received,Average rating,Auto - Clicks,Total - Clicks\r\n'
+    + '07 Sept 2026 - 20 Sept 2026,3,4.67,5,—\r\n'
+    + '21 Sept 2026 - 04 Oct 2026,0,—,5,—\r\n'
+    + '05 Oct 2026 - 18 Oct 2026,—,—,5,—\r\n'
+    + '19 Oct 2026 - 01 Nov 2026,2,—,5,—');
+});
+
+test('review metrics refresh for 14/30-day and product changes while ignoring stale responses', async t => {
+  const page = await openPage(t);
+  await page.respond(0, reviewReport([['2026-09-07', 3, 4]]));
+  const reviewCells = () => page.byId('Body').children[0].cells.slice(1, 3).map(cell => cell.textContent);
+  assert.deepEqual(reviewCells(), ['3', '4.00']);
+
+  page.periodSelect().value = '30days';
+  page.periodSelect().dispatch('change');
+  assert.equal(page.requests[1].url.searchParams.get('period'), '30days');
+  assert.equal(page.byId('Body').textContent, '');
+  await page.respond(1, reviewReport([['2026-09-01', 12, 4.75]], [], 30));
+  assert.deepEqual(reviewCells(), ['12', '4.75']);
+  page.byId('DownloadCsv').click();
+  assert.equal(withoutMetadata(await page.csv()), '\uFEFFPeriod,Reviews received,Average rating,Auto - Clicks,Total - Clicks\r\n'
+    + '01 Sept 2026 - 30 Sept 2026,12,4.75,5,5');
+  const csv = parseCsv(await page.csv());
+  assert.equal(csv[1][csv[0].indexOf('Window days')], '30');
+
+  page.periodSelect().value = '14days';
+  page.periodSelect().dispatch('change');
+  page.byId('ProductSelect').value = 'OTHER';
+  page.byId('ProductSelect').dispatch('change');
+  assert.equal(page.requests[3].url.searchParams.get('productCode'), 'OTHER');
+  assert.equal(page.requests[3].url.searchParams.get('period'), '14days');
+  assert.equal(page.byId('Body').textContent, '');
+  await page.respond(3, reviewReport([['2026-09-07', 0, null]]));
+  await page.respond(2, reviewReport([['2026-09-07', 999, 1]]));
+  assert.deepEqual(reviewCells(), ['0', '—']);
 });
 
 test('Clicks renders without advertising data or a separate widget/request and preserves zero', async t => {

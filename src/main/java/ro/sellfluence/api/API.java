@@ -161,6 +161,74 @@ public class API {
         return ProductPerformanceOptions.create(mirrorDB.getAllVendors(), mirrorDB.readProducts());
     }
 
+    public ProfitCalculatorOptions.Response getProfitCalculatorOptions() throws SQLException {
+        return ProfitCalculatorOptions.create(mirrorDB.readVendorGroupCategories());
+    }
+
+    public ProfitCalculatorCategory.Response getProfitCalculatorCategory(String vendorGroup, String category)
+            throws SQLException {
+        return getProfitCalculatorCategory(vendorGroup, category, Clock.systemUTC());
+    }
+
+    ProfitCalculatorCategory.Response getProfitCalculatorCategory(String vendorGroup, String category, Clock clock)
+            throws SQLException {
+        var previousMonth = profitCalculatorPreviousMonth(clock);
+        var data = mirrorDB.readProfitCalculatorCategoryData(vendorGroup, category, previousMonth);
+        return ProfitCalculatorCategory.create(vendorGroup, category, data);
+    }
+
+    public ProfitCalculatorCategory.Response previewProfitCalculatorCategory(ProfitCalculatorOverrides.Request request)
+            throws SQLException {
+        return previewProfitCalculatorCategory(request, Clock.systemUTC());
+    }
+
+    ProfitCalculatorCategory.Response previewProfitCalculatorCategory(
+            ProfitCalculatorOverrides.Request request, Clock clock) throws SQLException {
+        var previousMonth = profitCalculatorPreviousMonth(clock);
+        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), previousMonth);
+        return ProfitCalculatorCategory.preview(request.vendorGroup(), request.category(), data, request.changes());
+    }
+
+    static YearMonth profitCalculatorPreviousMonth(Clock clock) {
+        return YearMonth.from(overviewDate(clock)).minusMonths(1);
+    }
+
+    public void saveProfitCalculatorOverrides(ProfitCalculatorOverrides.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorOverrides(request.changes());
+    }
+
+    public ProfitCalculatorFbeTariffs.Response getProfitCalculatorFbeTariffs() throws SQLException {
+        return new ProfitCalculatorFbeTariffs.Response(mirrorDB.readProfitCalculatorFbeTariffs());
+    }
+
+    public void saveProfitCalculatorFbeTariffs(ProfitCalculatorFbeTariffs.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorFbeTariffs(request.changes());
+    }
+
+    public ProfitCalculatorSettings.Response getProfitCalculatorSettings(String vendorGroup) throws SQLException {
+        return getProfitCalculatorSettings(vendorGroup, Clock.systemUTC());
+    }
+
+    public ProfitCalculatorSettings.Response getProfitCalculatorSettings(String vendorGroup, Clock clock) throws SQLException {
+        var group = ProfitCalculatorSettings.requireGroup(vendorGroup);
+        var previousMonth = profitCalculatorPreviousMonth(clock);
+        return ProfitCalculatorSettings.create(group, previousMonth, mirrorDB.readProfitCalculatorSettings(group, previousMonth));
+    }
+
+    public void saveProfitCalculatorSettings(ProfitCalculatorSettings.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorSettings(request.change());
+    }
+
+    public ProfitCalculatorSharedSettings.Response getProfitCalculatorSharedSettings() throws SQLException {
+        var settings = mirrorDB.readProfitCalculatorSharedSettings();
+        var rate = settings.turnoverTaxVatRate();
+        return new ProfitCalculatorSharedSettings.Response(settings.revision(), rate == null ? null : rate.toPlainString());
+    }
+
+    public void saveProfitCalculatorSharedSettings(ProfitCalculatorSharedSettings.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorSharedSettings(request.expectedRevision(), request.turnoverTaxVatRate());
+    }
+
     /** Retained compatibility endpoint for the most recent rolling observation. */
     public Optional<ProductVisits> getProductVisits(UUID vendorId, String productCode)
             throws SQLException {

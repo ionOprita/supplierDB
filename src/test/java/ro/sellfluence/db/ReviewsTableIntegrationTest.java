@@ -95,7 +95,8 @@ class ReviewsTableIntegrationTest {
     void reviewDaysUsePublicationInRomaniaAndCountRetainedVariantReviewsOnce() throws Exception {
         var day = LocalDate.of(2026, 9, 20);
         var first = publishedReview(1, PNK, "2026-09-19T21:00:00Z", 4);
-        var last = publishedReview(2, PNK, "2026-09-21T00:30:00+14:00", 5);
+        var last = copyRecord(publishedReview(2, PNK, "2026-09-21T00:30:00+14:00", 5),
+                Map.of("isActive", false, "deleted", "2026-09-24T11:00:00+03:00"));
         var nextDay = publishedReview(3, PNK, "2026-09-20T21:00:00Z", 1);
         var invalidDate = publishedReview(4, PNK, "2026-09-20T25:00:00Z", 2);
         var missingStars = publishedReview(5, PNK, "2026-09-20T12:00:00+03:00", null);
@@ -107,8 +108,10 @@ class ReviewsTableIntegrationTest {
                 response(first, last, nextDay, invalidDate, missingStars, invalidStars, noPublication, future, otherVariant));
         ReviewsTable.storeReviews(db, "OTHER", FIRST_FETCH, response(otherVariant));
         // A repeated fetch updates one review. Others are retained, including their original publication dates.
-        ReviewsTable.storeReviews(db, PNK, SECOND_FETCH, response(first));
-        var expected = new ProductPerformanceSource.ReviewDay(4, 9, 2);
+        var updated = copyRecord(first, Map.of("rating", 3));
+        ReviewsTable.storeReviews(db, PNK, SECOND_FETCH, response(updated));
+        assertTrue(count("SELECT count(*) FROM review_user") > count("SELECT count(*) FROM review"));
+        var expected = new ProductPerformanceSource.ReviewDay(4, 8, 2);
         var bounded = ReviewsTable.readPublishedReviewDays(db, " " + PNK + " ", day, day);
         assertEquals(SECOND_FETCH, bounded.lastSuccessfulFetchAt());
         assertEquals(Map.of(day, expected), bounded.days());
@@ -128,6 +131,8 @@ class ReviewsTableIntegrationTest {
         assertEquals(day, fetched.lastSuccessfulFetchDate());
         assertEquals(Map.of(), fetched.days());
         assertEquals(noFetch, ReviewsTable.readPublishedReviewDays(db, null, null, day));
+        assertEquals(noFetch, ReviewsTable.readPublishedReviewDays(db, " \t\n", null, day));
+        assertEquals(noFetch, ReviewsTable.readPublishedReviewDays(db, "OTHER-PNK", null, day));
     }
 
     private static Review publishedReview(long id, String pnk, String published, Integer rating)
@@ -518,6 +523,23 @@ class ReviewsTableIntegrationTest {
         assertResult(ReviewsTable.storeReviews(db, PNK, THIRD_FETCH, response()), 0, 0, 0, 1);
         assertEquals(1, count("SELECT total_count FROM review_fetch WHERE pnk = 'PNK-2'"));
         assertEquals(SECOND_FETCH, instant("SELECT last_fetched_at FROM review WHERE pnk = 'PNK-2'"));
+    }
+
+    @Test
+    void reviewDaysUseTheExactTrimmedPnkEvenWhenVariantsShareAReviewId() throws Exception {
+        var day = LocalDate.of(2026, 9, 24);
+        var first = publishedReview(11, PNK, null, null);
+        var second = publishedReview(11, "PNK-2", "2026-09-24T00:30:00+03:00", 5);
+        ReviewsTable.storeReviews(db, PNK, FIRST_FETCH, response(first));
+        ReviewsTable.storeReviews(db, "PNK-2", FIRST_FETCH, response(second));
+
+        assertEquals(new ProductPerformanceSource.ReviewHistory(FIRST_FETCH, Map.of()),
+                ReviewsTable.readPublishedReviewDays(db, " \t" + PNK + "\r\n ", null, day));
+        assertEquals(new ProductPerformanceSource.ReviewHistory(FIRST_FETCH,
+                        Map.of(day, new ProductPerformanceSource.ReviewDay(1, 5, 1))),
+                ReviewsTable.readPublishedReviewDays(db, "PNK-2", null, day));
+        assertEquals(ProductPerformanceSource.ReviewHistory.empty(),
+                ReviewsTable.readPublishedReviewDays(db, "pnk-1", null, day));
     }
 
     @Test

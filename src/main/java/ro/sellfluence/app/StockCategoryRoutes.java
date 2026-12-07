@@ -29,26 +29,34 @@ final class StockCategoryRoutes {
         app.get("/app/stocuri/categories", ctx -> respond(ctx, table::list));
         app.get(CATEGORY, ctx -> respond(ctx, () -> table.report(ctx.pathParam("group"), id(ctx),
                 ctx.queryParam("from"), ctx.queryParam("to"))));
-        app.put(CATEGORY + "/observations", ctx -> {
-            Object user = ctx.sessionAttribute("user");
-            if (!(user instanceof PassKey.User employee)
-                    || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
-                ctx.header("Cache-Control", "no-store").status(403).json(Map.of("error", "Este necesar un cont de angajat."));
-                return;
+        app.put(CATEGORY + "/observations", ctx -> edit(ctx, StockCategoryTable.Measurement.class, table::measure));
+        app.put(CATEGORY + "/planned-imports", ctx -> edit(ctx, StockCategoryTable.ImportPlan.class, table::planImports));
+        app.put(CATEGORY + "/offset", ctx -> edit(ctx, StockCategoryTable.Offset.class, table::adjustOffset));
+    }
+
+    @FunctionalInterface
+    private interface Edit<T> {
+        long save(String group, int id, T body, String actor) throws SQLException;
+    }
+
+    private static <T> void edit(Context ctx, Class<T> type, Edit<T> action) {
+        Object user = ctx.sessionAttribute("user");
+        if (!(user instanceof PassKey.User employee)
+                || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
+            ctx.header("Cache-Control", "no-store").status(403).json(Map.of("error", "Este necesar un cont de angajat."));
+            return;
+        }
+        respond(ctx, () -> {
+            var contentType = ctx.contentType();
+            if (contentType == null || !contentType.split(";", 2)[0].strip().equalsIgnoreCase("application/json"))
+                throw new IllegalArgumentException("Trimiteți valorile în format JSON.");
+            T input;
+            try {
+                input = JSON.readValue(ctx.body(), type);
+            } catch (JacksonException invalid) {
+                throw new IllegalArgumentException("Valorile trimise nu au un format valid.");
             }
-            respond(ctx, () -> {
-                var contentType = ctx.contentType();
-                if (contentType == null || !contentType.split(";", 2)[0].strip().equalsIgnoreCase("application/json")) {
-                    throw new IllegalArgumentException("Trimiteți valorile în format JSON.");
-                }
-                StockCategoryTable.Measurement measurement;
-                try {
-                    measurement = JSON.readValue(ctx.body(), StockCategoryTable.Measurement.class);
-                } catch (JacksonException invalid) {
-                    throw new IllegalArgumentException("Datele de măsurare nu au un format valid.");
-                }
-                return Map.of("revision", table.measure(ctx.pathParam("group"), id(ctx), measurement, employee.username()));
-            });
+            return Map.of("revision", action.save(ctx.pathParam("group"), id(ctx), input, employee.username()));
         });
     }
 

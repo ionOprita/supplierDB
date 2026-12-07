@@ -5,6 +5,8 @@ import ro.sellfluence.db.AdsCampaignTable.AdsAdsetKey;
 import ro.sellfluence.db.ProductPerformanceTable.DailyAdset;
 import ro.sellfluence.db.ProductPerformanceTable.Primitives;
 import ro.sellfluence.db.OffersTable.DailyProductOffer;
+import ro.sellfluence.db.ProductPerformanceSource.ReviewDay;
+import ro.sellfluence.db.ProductPerformanceSource.ReviewHistory;
 import ro.sellfluence.db.OffersTable.ProductHotness;
 import ro.sellfluence.db.OffersTable.ProductVisits;
 import ro.sellfluence.api.ProductPerformanceData.ReportPeriod;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -834,6 +837,85 @@ class ProductPerformanceDataTest {
         assertTrue(response.rows().isEmpty());
         assertTrue(response.errors().isEmpty());
         assertFalse(response.mock());
+    }
+
+    @Test
+    void reviewWindowsIncludeBothBoundariesAndSerializeNumbers() {
+        for (var days : List.of(14, 30)) {
+            var period = window("2026-11-15", days, false);
+            var history = new ReviewHistory(Instant.parse("2026-11-17T08:00:00Z"), Map.of(
+                    period.startDate(), new ReviewDay(1, 5, 1),
+                    period.endDate(), new ReviewDay(1, 1, 1),
+                    period.startDate().minusDays(1), new ReviewDay(1, 2, 1),
+                    period.endDate().plusDays(1), new ReviewDay(1, 2, 1)));
+            var response = reviewReport(List.of(period), List.of(), history);
+            var values = response.rows().getFirst().values();
+            assertEquals(2L, values.get("reviews"));
+            assertNumber(values, "rating", "3");
+            assertNull(values.get("total_clicks"), "Reviews are available without Ads");
+            var json = new ObjectMapper().valueToTree(response).get("rows").get(0).get("values");
+            assertTrue(json.get("reviews").isIntegralNumber());
+            assertEquals(2L, json.get("reviews").asLong());
+            assertTrue(json.get("rating").isNumber());
+            assertEquals(0, BigDecimal.valueOf(3).compareTo(json.get("rating").decimalValue()));
+            assertEquals(3L, json.get("lifetimeReviews").get("count").asLong());
+        }
+    }
+
+    @Test
+    void reviewWindowsRespectYearAndLeapDayBoundaries() {
+        var history = new ReviewHistory(Instant.parse("2024-03-02T08:00:00Z"), Map.of(
+                LocalDate.parse("2023-12-31"), new ReviewDay(1, 1, 1),
+                LocalDate.parse("2024-01-01"), new ReviewDay(1, 2, 1),
+                LocalDate.parse("2024-02-29"), new ReviewDay(1, 3, 1),
+                LocalDate.parse("2024-03-01"), new ReviewDay(1, 4, 1)));
+        for (var days : List.of(14, 30)) {
+            var rows = reviewReport(List.of(window("2023-12-31", days, false),
+                    window("2024-01-01", days, false), window("2024-02-29", days, false),
+                    window("2024-03-01", days, false)), List.of(), history).rows();
+            assertEquals(List.of(1L, 2L, 1L, 2L), rows.stream().map(row -> row.values().get("reviews")).toList());
+            assertNumber(rows.get(0).values(), "rating", "1");
+            assertNumber(rows.get(1).values(), "rating", "1.5");
+            assertNumber(rows.get(2).values(), "rating", "3");
+            assertNumber(rows.get(3).values(), "rating", "3.5");
+        }
+    }
+
+    @Test
+    void countsUnratedReviewsAndPreservesAveragePrecision() {
+        var history = new ReviewHistory(Instant.parse("2026-11-16T08:00:00Z"), Map.of(
+                LocalDate.parse("2026-11-08"), new ReviewDay(1, 4, 1),
+                LocalDate.parse("2026-11-09"), new ReviewDay(1, 5, 1),
+                LocalDate.parse("2026-11-10"), new ReviewDay(1, 5, 1),
+                LocalDate.parse("2026-11-11"), new ReviewDay(1, 0, 0)));
+        var values = reviewReport(List.of(window("2026-11-15", 14, false)), List.of(), history)
+                .rows().getFirst().values();
+        assertEquals(4L, values.get("reviews"));
+        assertNumber(values, "rating", fraction(14, 3));
+    }
+
+    @Test
+    void reviewsRemainAvailableWithAdvertisingErrorsAndDoNotChangeExplicitPeriods() {
+        var history = new ReviewHistory(Instant.parse("2026-12-09T08:00:00Z"), Map.of(
+                LocalDate.parse("2026-11-08"), new ReviewDay(1, 5, 1),
+                LocalDate.parse("2026-12-08"), new ReviewDay(1, 1, 1)));
+        for (var days : List.of(14, 30)) {
+            var ads = List.of(snapshot("2026-11-08", "unsupported", List.of(), metrics(1, 1, "1", "1", 1, 1)));
+            var response = reviewReport(List.of(window("2026-11-15", days, false)), ads, history);
+            assertEquals(1, response.rows().size());
+            assertEquals("UNKNOWN_TARGETING", response.errors().getFirst().code());
+            var values = response.rows().getFirst().values();
+            assertEquals(1L, values.get("reviews"));
+            assertNumber(values, "rating", "5");
+            assertNull(values.get("total_sales"));
+            assertTrue(reviewReport(List.of(), ads, history).rows().isEmpty());
+        }
+    }
+
+    private static ProductPerformanceData.Response reviewReport(List<ReportPeriod> periods,
+            List<DailyAdset> ads, ReviewHistory history) {
+        return ProductPerformanceData.createNativeReport(PRODUCT, periods, ads, List.of(), Map.of(), Map.of(),
+                Map.of(), Map.of(), Map.of(), Set.of(), history);
     }
 
     /** Explicit interval fixture for the unchanged advertising formula/classification tests above. */

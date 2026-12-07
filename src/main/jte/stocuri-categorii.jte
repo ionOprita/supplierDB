@@ -12,22 +12,34 @@
                 <select id="scCategory" disabled></select>
             </label>
             <div class="sc-period">
-                <label for="scMonth">Luna analizată</label>
+                <label for="scMonth">Prima lună afișată</label>
                 <div>
                     <button id="scPrevious" type="button" aria-label="Luna precedentă" disabled>‹</button>
                     <input type="month" id="scMonth" disabled>
                     <button id="scNext" type="button" aria-label="Luna următoare" disabled>›</button>
                 </div>
             </div>
+            <label for="scView">Vizualizare
+                <select id="scView" disabled>
+                    <option value="summary">Sinteză lunară</option>
+                    <option value="sheet">Detalii ca în foaie</option>
+                </select>
+            </label>
         </div>
         <div id="scNotice" role="status" aria-live="polite"></div>
         <button id="scRetry" type="button" hidden>Reîncearcă</button>
         <section id="scReport" hidden aria-labelledby="scHeading">
             <header class="sc-report-heading">
                 <h2 id="scHeading"></h2>
+                <span id="scRange"></span>
                 <small>Cantități în bucăți</small>
             </header>
-            <dl class="sc-metrics" id="scMetrics"></dl>
+            <ul class="sc-legend" aria-label="Legenda culorilor">
+                <li class="sc-legend-import">Intrare din import</li>
+                <li class="sc-legend-low">Stoc redus · cel mult <span id="scLowDays"></span> de zile la ritmul vânzărilor din lună</li>
+                <li class="sc-legend-depleted">Stoc epuizat sau deficit</li>
+            </ul>
+            <p class="sc-help">Alege <strong>Import</strong> pentru intrări planificate, <strong>Corecție</strong> pentru diferențe de stoc eMAG sau <strong>Valori reale</strong> pentru vânzări verificate și inventar. Dosarele de transport se editează în <a id="scImportRegister" href="/private/importuri">registrul Importuri</a>.</p>
             <p id="scCoverage" hidden></p>
             <div id="scProducts"></div>
         </section>
@@ -48,6 +60,42 @@
                     <button type="button" id="scCancelObservation">Închide</button>
                     <button type="button" id="scClearObservation" hidden>Șterge valorile reale</button>
                     <button type="button" id="scReloadObservation" hidden>Reîncarcă valorile salvate</button>
+                </div>
+            </form>
+        </dialog>
+        <dialog id="scImportDialog" aria-labelledby="scImportTitle">
+            <form id="scImportForm">
+                <h2 id="scImportTitle">Planifică intrarea în stoc</h2>
+                <p id="scImportContext"></p>
+                <label for="scImportQty">Cantitate totală în luna sosirii (buc.)</label>
+                <input id="scImportQty" type="number" step="1" min="0" required aria-describedby="scImportSource scImportHelp">
+                <small id="scImportSource"></small>
+                <small id="scImportHelp">Această cantitate înlocuiește intrarea din foaie pentru produsul și luna alese. Introdu 0 dacă nu mai sosește marfă.</small>
+                <p id="scImportMessage" role="status" aria-live="polite"></p>
+                <div class="sc-dialog-actions">
+                    <button id="scImportSave" type="submit" class="primary-action">Salvează</button>
+                    <button type="button" id="scImportCancel">Închide</button>
+                    <button type="button" id="scImportReset" hidden>Revino la cantitatea din foaie</button>
+                    <button type="button" id="scImportReload" hidden>Reîncarcă valorile salvate</button>
+                </div>
+            </form>
+        </dialog>
+        <dialog id="scOffsetDialog" aria-labelledby="scOffsetTitle">
+            <form id="scOffsetForm">
+                <h2 id="scOffsetTitle">Corecție de stoc eMAG</h2>
+                <p id="scOffsetContext"></p>
+                <label for="scOffsetQty">Corecția totală a lunii (± buc.)</label>
+                <input id="scOffsetQty" type="number" step="1" required aria-describedby="scOffsetSource scOffsetHelp">
+                <small id="scOffsetSource"></small>
+                <small id="scOffsetHelp">Scade produsele deteriorate sau mutate în alt depozit. Include doar cantitățile care lipsesc din Retrageri. Dacă ai deja −2 bucăți și mai lipsesc 3, introdu −5. Pentru un surplus la inventar, mărește corecția.</small>
+                <p id="scOffsetPreview" aria-live="polite"></p>
+                <small id="scOffsetInventory"></small>
+                <p id="scOffsetMessage" role="status" aria-live="polite"></p>
+                <div class="sc-dialog-actions">
+                    <button id="scOffsetSave" type="submit" class="primary-action">Salvează</button>
+                    <button type="button" id="scOffsetCancel">Închide</button>
+                    <button type="button" id="scOffsetReset" hidden>Revino la corecția din foaie</button>
+                    <button type="button" id="scOffsetReload" hidden>Reîncarcă valorile salvate</button>
                 </div>
             </form>
         </dialog>

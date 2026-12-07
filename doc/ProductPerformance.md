@@ -344,10 +344,16 @@ Page loads use stored observations; no schema migration or new conversion collec
 
 ## Product reviews
 
+The report reads stored reviews for the exact trimmed PNK after the vendor/product membership
+check. It reads review history once per request. Retained reviews still count after they stop
+appearing in subsequent fetches. Comments and other review child records do not contribute.
+
 For 14-day and 30-day rows, **Reviews received** counts individual public reviews of the
 selected PNK whose publication timestamp falls within the row's inclusive Romanian calendar dates.
 **Average rating** is the sum of valid individual ratings (1–5 stars) divided by the number of
 those ratings. A published review with a missing or invalid rating still counts as a review.
+Publication timestamps are converted to Romanian time. Reviews need a valid publication timestamp
+at or before the latest successful fetch. Overlapping rows can count the same publication.
 
 **Lifetime reviews** shows the running count and average rating together through the row's
 end date, including reviews published before the displayed period. Each review contributes
@@ -437,16 +443,19 @@ an unknown product/vendor pairing returns HTTP 404, and database failures return
 Unit tests cover weighted formulas, numeric/null serialization, classification errors,
 14/30-day closing boundaries and period-to-date rows, daily mean gross prices, signed units, net sales, gross GMV and independence from advertising errors,
 product conversion without Ads, missing/zero Clicks, zero units and unclamped percentages,
-unavailable columns, and empty inputs. PostgreSQL integration tests
+review publication dates, weighted period and lifetime averages, fetch coverage, unavailable columns,
+and empty inputs. PostgreSQL integration tests
 cover joins, active filters, product attribution, vendor isolation, classification,
 event-dated unit and revenue reconciliation, exact selected-account isolation, VAT conversion,
 same-order-ID cross-account separation, exact-day visits/ambiguity/live provenance and snapshot isolation,
 exact-day hotness with zero/unknown stock and legacy observations without visits provenance,
-and dashboard quantities without join multiplication. API orchestration tests check identical bounds for
-all sources and rows without Ads. Leap-year, overlapping-window and Romanian midnight cases are covered.
+dashboard quantities without join multiplication, and exact-PNK review reads with retained reviews
+and successful empty fetches. API orchestration tests check source date bounds and rows without Ads.
+Leap-year, overlapping-window and Romanian midnight cases are covered.
 Browser-script tests cover real period requests, stale responses, error details,
 selectors, Ordered units and Total Sales formatting and refreshes, VAT descriptions, conversion percentages,
-performance observation tooltips and safe text rendering, CSV alignment, and row visibility.
+performance observation tooltips and safe text rendering, lifetime review formatting and fetch details,
+CSV alignment, and row visibility.
 
 Run `mvn test` and `node --test src/test/js/product-performance.test.mjs`. PostgreSQL
 tests require `ADS_TEST_DB_URL` pointing to a disposable database, optionally with
