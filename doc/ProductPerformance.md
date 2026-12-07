@@ -3,8 +3,8 @@
 Historical spreadsheet observations are imported separately through the explicit dry-run/apply
 workflow documented in [ProductPerformanceHistory.md](ProductPerformanceHistory.md). Weekly
 source entries represent rolling 30-day observations, not weekly increments. Their original
-dates, missing values, source ranges and immutable raw revisions are retained; native orders
-remain the source for Orders and Total Sales. The historical average-price sheet is not an input.
+dates, missing values, source ranges and immutable raw revisions are retained. Ordered units
+and Total Sales come from dated eMAG sales events.
 
 `/app/productPerformance?vendorId=…&productCode=…&period=14days` returns database-backed
 product and advertising performance for one vendor/product. `period` accepts `14days` (the default)
@@ -14,10 +14,8 @@ definitions, rows and an `errors` list; `mock` is always false. Vendor/product m
 checked before querying report sources.
 
 Public reviews belong to the selected product variant (PNK). Vendors selling the same PNK see
-the same reviews. Account-specific sources use the exact selected vendor UUID. Orders, net Total Sales,
-and the compatibility gross GMV field are filtered by the selling account before selecting
-order snapshots or pairing finalized/storno states. Main and FBE accounts are not implicitly
-combined by company name. Other pages retain their existing global Orders/GMV calculations.
+the same reviews. Ordered units, Total Sales and the compatibility gross GMV field use the exact
+selected vendor UUID. Main and FBE accounts can share a company name and still have separate figures.
 
 ## Sources and product attribution
 
@@ -64,7 +62,7 @@ product values are read, and `ads_search_phrase` is not used at all.
 
 ## Periods and formulas
 
-Orders, sales and advertising metrics are calculated directly for each row's explicit inclusive
+Ordered units, sales and advertising metrics are calculated directly for each row's explicit inclusive
 start/end dates. Clicks and Perform. use the closing-date rolling counter and classification
 when available. A missed closing-day snapshot can use the following day's stored observation
 as a labelled estimate.
@@ -82,11 +80,11 @@ as a labelled estimate.
   The next morning starts a new interval and the completed month uses its usual 30-day window.
 
 Rows begin at the earliest known eligible Ads, matching offer (including zero stock),
-status 4/5 order activity, or imported Organic/Ads observation in the selected account.
+dated finalization or storno, or imported Organic/Ads observation in the selected account.
 A dated review for the selected PNK can also establish the start of the report.
 Orders from another account cannot extend
 the report history. Rows exist without Ads and without visits captures, preserving
-historical Orders/GMV. No activity means no rows. Rows are sorted oldest to newest.
+historical sales figures. No activity means no rows. Rows are sorted oldest to newest.
 “Closed” refers to elapsed dates: later corrections/imports can still change the underlying data.
 
 Each row exposes `period: {startDate, endDate, windowDays, provisional}`, `values`,
@@ -101,9 +99,9 @@ Switching modes requests new aggregates rather than relabelling rows.
 
 ### Available data in the provisional row
 
-The current row appears only when the selected product and account have an observed numeric
-value within its dates. A measured zero qualifies, including zero stock, a zero order quantity
-or a sale whose adjustments bring the amount to zero. A positive count of reviews published
+The current row appears when the selected product and account have an observed metric or a
+dated sales event within its dates. An event with an incomplete amount qualifies, as does a
+measured zero, including zero stock or a sale whose adjustments bring the amount to zero. A positive count of reviews published
 in the current interval can create the row. A zero review count, lifetime total, vendor-wide
 snapshot or empty sum alone leaves it hidden.
 Each metric without its own supporting data stays blank.
@@ -111,7 +109,7 @@ Each metric without its own supporting data stays blank.
 | Metric | What the provisional row shows |
 |---|---|
 | Stock and Sales Price | The selected seller's stock in the latest captured snapshot, and the mean of its usable daily gross prices in the interval. |
-| Orders, Total Sales and legacy GMV | Each total uses its own contributing records inside the displayed dates. A recorded zero or negative amount is retained. |
+| Ordered units, Total Sales and legacy GMV | Each total uses its own contributing records inside the displayed dates. A recorded zero or negative amount is retained. |
 | Product Clicks, Perform. and Conv. | Blank. The rolling counters and classification cannot describe this interval. |
 | Reviews received and Average rating | Published reviews in the displayed dates through today's latest successful review fetch. Both cells stay blank until the collector fetches this PNK today. |
 | Lifetime reviews | The running count and average rating through today's latest successful review fetch. |
@@ -130,7 +128,11 @@ focus opens it, tapping toggles it, and Escape or an outside click dismisses it.
 the viewport and uses the selected light/dark theme. It remains available during loading, errors,
 empty reports and when older rows are hidden. Cell source details and CSV provenance remain intact.
 
-“Download CSV” exports the displayed rows and values, including their numeric formatting.
+The **Columns** menu controls which metrics appear in the table. Resize individual headers by
+dragging their edge or using the keyboard. Only Period stays pinned during horizontal scrolling.
+The browser remembers column visibility and widths. **Reset columns** restores the defaults.
+
+“Download CSV” exports every metric for the displayed rows, including columns hidden on screen.
 Check “Show everything” to include the full history for the selected product and period mode.
 The CSV has one flat header row, with advertising labels qualified by their group (for
 example, “Total - Clicks”). The filename identifies the vendor, product code, report
@@ -176,59 +178,30 @@ ambiguous. Prices are calculated from daily observations, never from other rows'
 There is no separate Average price column. Offer-only periods can create rows without
 supplying advertising totals.
 
-Orders appears immediately after Stock, before Total Sales, in the table and CSV. It is the
-number of **ordered product units**, using the same selection as Order Table, rather
-than the number of distinct orders or advertising-attributed sales. For example, two
-orders containing three and two units contribute five. Returning two units does not
-reduce that Orders value; returned units are reported separately on the dashboard.
+### Ordered units and Total Sales
 
-For each displayed interval, order snapshots are first
-filtered by the exact selected account and their order date to that period. Within each order ID and product PNK,
-status 4 contributes `product_in_order.quantity`; if no status 4 snapshot exists in
-that period, status 5 contributes `initial_qty`. Other statuses do not contribute.
-The latest surrogate ID breaks ties within one status. This preserves Order Table's
-quantity rules while restricting the candidate snapshots to the selected selling account.
-Another account's matching order ID cannot replace or contribute a snapshot.
-No catalog or retracted-product filter is added to the quantity query.
-Zero and signed source quantities are retained. Interval totals are calculated directly,
-not by summing other report rows, because a snapshot can be selected differently for each
-period. A closed period with no contributing order quantities has zero Orders.
-The provisional period shows Orders only if a qualifying quantity was observed.
-Orders-only periods can create rows, and advertising errors do not hide Orders.
+A finalized sale contributes its original product units on the eMAG finalization date.
+A storno contributes the signed change on its own posting date in Romania. For example,
+three units finalized on Wednesday and one storned on Friday contribute +3 on Wednesday
+and −1 on Friday. A reversal can produce a negative period or offset sales made that day.
+Both metrics use the selected selling account and product.
 
-The overview dashboard uses the same ordered-unit selection once for the selected
-month (through today in the current month), then groups the selected snapshots by
-order date and selling-account company. Returns sums product quantities in finalized
-return requests by request date, counting each returned item once. Its existing
-company-resolution rules remain in effect; unresolved quantities are shown in the
-unassigned-units notice. Both charts therefore show units, rather than transaction or
-return-request counts. Their company attribution follows the selling account, while
-Order Table's visible product labels follow the product catalog.
+**Total Sales (excl. VAT)** uses the signed, cent-precision merchandise amounts on those
+same dates. Seller-funded voucher discounts reduce revenue. eMAG-funded discounts are
+included in seller revenue through the product price or, when reconciling customer invoices,
+by adding the eMAG-funded portion back to the customer invoice total. A partial storno
+reverses the merchandise and applicable seller discount for the affected units. The table
+and CSV show two decimals. A period containing an event whose amount cannot be reconstructed
+shows a dash with a source explanation for that metric. A known zero remains zero.
 
-**Total Sales (excl. VAT)** replaces the displayed GMV column. It uses the existing product
-GMV allocation with the selected internal product code, but supplies net inputs:
-`product_in_order.sale_price` without adding VAT, and the sum of seller-funded
-`voucher_split.value` without `vat_value`. Each line retains its own source amount;
-we never divide aggregate GMV by a single VAT rate. Net unit prices retain their source
-precision until the period total is rounded to two decimals with HALF_EVEN.
+For Trimmer 2.0 on SELLFUSION FBE, 21 September through 4 October 2026 inclusive,
+79 finalized units and seven storned units give **72 Ordered units**. Customer invoices and
+credit notes net to 10,576.58 RON excluding VAT. Adding 728.62 RON in eMAG-funded vouchers
+gives **11,305.20 RON Total Sales**.
 
-Each row uses its displayed interval, with both dates
-inclusive, even when advertising snapshots cover only part of that period. The product's
-order history for the selected account is loaded once per amount basis, retaining finalized and storno snapshots outside
-the requested periods so matching orders are calculated correctly. Both bases preserve
-the same storno deductions and seller voucher allocation, with period
-membership determined by order dates rather than modification timestamps. Each period is
-computed directly; totals are not assembled from other displayed rows. Net Total Sales,
-gross GMV and Ads all refer to the selected account. The existing global product-period
-methods remain available to other consumers with their original scope.
-
-The API adds numeric `totalSales` and retains the legacy numeric `gmv` with its original
-VAT-inclusive meaning for compatibility; both now use the selected account. Only `totalSales` is included in the displayed
-columns and CSV. Both values retain two decimal places. Total Sales displays whole
-numbers using the existing integer formatter, including zero and negative values. Closed
-periods with no contributing orders produce zero. The provisional row leaves each amount
-blank when it lacks a contributing line. Qualifying order history can create rows without Ads, and advertising
-classification errors do not hide a row's Total Sales or legacy GMV.
+The API fields are `orders` and `totalSales`. The legacy `gmv` field retains its
+VAT-inclusive, order-date calculation. Closed rows with a known product and no events show
+zero units and zero net sales. Provisional rows leave unobserved metrics blank.
 
 ### VAT labels and advertising source limits
 
@@ -312,7 +285,7 @@ For closed rows, the exact closing date's last successful live vendor snapshot s
 If that vendor has no snapshot on the closing date, the report also checks the next calendar day
 once that day has ended in Romania. For example, a 2–15 November row can use the 16 November
 counter and show **Estimated · captured 16 Nov**. The 14-day counter then represents approximately
-3–16 November. The row keeps its original dates for Orders, sales and advertising. The same rule
+3–16 November. The row keeps its original dates for Ordered units, sales and advertising. The same rule
 applies to the rolling 30-day counter at month-end. A closing-day snapshot with missing or
 ambiguous product data does not trigger a next-day substitution. The report uses the unique
 listing for that seller and trimmed PNK. Multiple matching listings display an ambiguity message.
@@ -332,17 +305,15 @@ missed days are documented in [Task history](TaskHistory.md).
 
 ## Product conversion and performance classification
 
-On closed rows, **Product metrics → Conv.** is calculated as **Orders / Clicks**, displayed as a percentage.
-Orders means the ordered product units defined above, not distinct orders and not Ads sales
-counts. Both inputs belong to the selected account/product and the same displayed 14-day or
+On closed rows, **Product metrics → Conv.** is calculated as **Ordered units / Clicks**, displayed as a percentage.
+The unit count includes reversals posted in the period. Both inputs belong to the selected account/product and the same displayed 14-day or
 30-day row. For example, 25 units divided by 1,000 Clicks is stored in the response as `0.025`
 and displayed as `2.50%`. The calculation uses `BigDecimal` with `DECIMAL128`; percentages
 are formatted only for display/export, not rounded or multiplied by 100 in the API value.
 
-The numerator preserves the existing Order Table quantity rules, including signed quantities
-and no deduction for returns. Conversion remains available without any Ads observations or
-when advertising classification errors affect Ads columns. A known zero Orders value divided
-by positive Clicks produces 0%; missing Orders, missing/ambiguous Clicks, or Clicks at or below
+The numerator can be negative in a period with more storned units than finalized units. Conversion remains available without any Ads observations or
+when advertising classification errors affect Ads columns. A known zero unit count divided
+by positive Clicks produces 0%. Missing units, missing/ambiguous Clicks, or Clicks at or below
 zero produce null (`—`). Values above 100% are not capped. The formula uses the existing raw
 rolling Clicks counter, so its calendar alignment shares that counter's unverified eMAG cutoff.
 Conversion and Total Ads click share carry the capture-date label when they use next-day Clicks.
@@ -421,8 +392,7 @@ even on a 14-day row.
 
 Available native overview values take precedence. Ambiguous native Clicks/performance are not
 overwritten by a historical estimate. A complete snapshot showing no listing for the selected
-seller supersedes organic estimates from that date or earlier. Orders and Total Sales always use the native Order Table
-rules; source GMV and source conversion remain audit-only values. Product conversion, TACOS and
+seller supersedes organic estimates from that date or earlier. Ordered units and Total Sales always use native sales events; source GMV and source conversion remain audit-only values. Product conversion, TACOS and
 Ads shares are recalculated from the final displayed inputs, with estimate provenance propagated.
 
 Ads uses the saved native campaign-report dates for the selected account to assess daily coverage.
@@ -446,7 +416,7 @@ their dedicated observation metadata to `estimated` without inventing a timestam
 
 ## Supported columns and errors
 
-The current sources support all 73 advertising columns, plus Orders, Total Sales, Stock, Sales Price
+The current sources support all 73 advertising columns, plus Ordered units, Total Sales, Stock, Sales Price
 and raw rolling Clicks, calculated product conversion and observed performance classification
 where the required inputs exist. Dated public reviews supply period and lifetime counts and
 average ratings.
@@ -465,17 +435,17 @@ an unknown product/vendor pairing returns HTTP 404, and database failures return
 ## Validation
 
 Unit tests cover weighted formulas, numeric/null serialization, classification errors,
-14/30-day closing boundaries and period-to-date rows, daily mean gross prices, Orders/net sales/gross GMV alignment and independence from advertising errors,
+14/30-day closing boundaries and period-to-date rows, daily mean gross prices, signed units, net sales, gross GMV and independence from advertising errors,
 product conversion without Ads, missing/zero Clicks, zero units and unclamped percentages,
 unavailable columns, and empty inputs. PostgreSQL integration tests
 cover joins, active filters, product attribution, vendor isolation, classification,
-Order Table quantity-rule parity, exact selected-account isolation, VAT conversion,
+event-dated unit and revenue reconciliation, exact selected-account isolation, VAT conversion,
 same-order-ID cross-account separation, exact-day visits/ambiguity/live provenance and snapshot isolation,
 exact-day hotness with zero/unknown stock and legacy observations without visits provenance,
 and dashboard quantities without join multiplication. API orchestration tests check identical bounds for
 all sources and rows without Ads. Leap-year, overlapping-window and Romanian midnight cases are covered.
 Browser-script tests cover real period requests, stale responses, error details,
-selectors, Orders/Total Sales formatting and refreshes, VAT descriptions, conversion percentages,
+selectors, Ordered units and Total Sales formatting and refreshes, VAT descriptions, conversion percentages,
 performance observation tooltips and safe text rendering, CSV alignment, and row visibility.
 
 Run `mvn test` and `node --test src/test/js/product-performance.test.mjs`. PostgreSQL

@@ -19,7 +19,7 @@ import ro.sellfluence.db.ProductTable.ProductInfo;
 import ro.sellfluence.db.ProductTable.ProductWithVendor;
 import ro.sellfluence.db.ProductPerformanceTable.DailyAdset;
 import ro.sellfluence.db.ProductPerformanceSource;
-import ro.sellfluence.db.ProductPerformanceSource.ProductOrders;
+import ro.sellfluence.db.ProductPerformanceSource.ProductSales;
 import ro.sellfluence.db.ProductPerformanceSource.ReviewHistory;
 import ro.sellfluence.db.ProductPerformanceHistoryTable.Observation;
 import ro.sellfluence.db.Task;
@@ -240,20 +240,22 @@ public class API {
         var adsReportDates = source.getProductPerformanceAdsReportDates(vendorId, firstDay, today);
         var offers = source.getProductPerformanceOffers(vendorId, metadata.pnk(), firstDay, today);
         var gmvByPeriod = new HashMap<>(source.getObservedGMVForProductPeriods(vendorId, productCode, periodEnds));
-        var totalSalesByPeriod = new HashMap<>(source.getObservedNetSalesForProductPeriods(vendorId, productCode, periodEnds));
-        // Preserve Order Table's quantity rules, within the same selected account as Ads.
-        var productOrders = metadata.pnk() == null ? Map.<LocalDate, ProductOrders>of()
-                : source.getProductPerformanceOrders(vendorId, metadata.pnk(), periodEnds);
+        var productSales = metadata.pnk() == null ? Map.<LocalDate, ProductSales>of()
+                : source.getProductPerformanceSales(vendorId, metadata.pnk(), periodEnds);
+        var totalSalesByPeriod = new HashMap<LocalDate, BigDecimal>();
         var ordersByPeriod = new HashMap<LocalDate, Long>();
         for (var interval : periods) {
             var start = interval.startDate();
-            var order = productOrders.get(start);
-            if (order != null && (!interval.provisional() || order.observed())) {
-                ordersByPeriod.put(start, order.units());
+            var sale = productSales.get(start);
+            if (sale != null) {
+                ordersByPeriod.put(start, sale.units());
+                totalSalesByPeriod.put(start, sale.netSales());
+            } else if (!interval.provisional() && metadata.pnk() != null) {
+                ordersByPeriod.put(start, 0L);
+                totalSalesByPeriod.put(start, BigDecimal.ZERO.setScale(2));
             }
             if (!interval.provisional()) {
                 gmvByPeriod.putIfAbsent(start, BigDecimal.ZERO.setScale(2));
-                totalSalesByPeriod.putIfAbsent(start, BigDecimal.ZERO.setScale(2));
             }
         }
         Map<LocalDate, ProductVisits> visitsByDate = snapshotDates.isEmpty() ? Map.of()

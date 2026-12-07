@@ -1,6 +1,7 @@
 package ro.sellfluence.db.versions;
 
 import ch.claudio.db.DB;
+import ro.sellfluence.db.ProductSaleEvents;
 
 import java.sql.SQLException;
 
@@ -55,5 +56,11 @@ public class SetupDB {
                 EmagMirrorDBVersion47::version47,
                 EmagMirrorDBVersion48::version48,
                 EmagMirrorDBVersion49::version49);
+        db.writeTX(connection -> {
+            // A second application starting concurrently must see the first installation after locking.
+            connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_READ_COMMITTED);
+            ProductSaleEvents.install(connection);
+            return true;
+        });
     }
 }

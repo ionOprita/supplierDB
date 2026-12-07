@@ -84,7 +84,7 @@ final class ProductPerformanceHistory {
                 for (var key : adsKeys) if (values.get(key) != null) provenance.put(key, quality);
             }
 
-            // Orders and net revenue always remain the native Order Table calculations.
+            // Ordered units and net revenue come from dated sales events.
             derive(values, provenance, "conversion", "orders", "clicks", true);
             deriveAdsSalesRatios(values, provenance);
             derive(values, provenance, "total_clicks_share", "total_clicks", "clicks", true);

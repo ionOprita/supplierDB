@@ -370,21 +370,16 @@ class OffersTableIntegrationTest {
     @Test
     void firstProductActivityIncludesZeroStockOffersAndQualifyingOrdersWithoutDependingOnAds() throws SQLException {
         execute("CREATE TABLE product (product_code TEXT, emag_pnk TEXT)");
-        execute("CREATE TABLE emag_order (surrogate_id INTEGER PRIMARY KEY, status INTEGER, date TIMESTAMP, "
-                + "vendor_id UUID DEFAULT '" + firstVendor + "')");
-        execute("CREATE TABLE product_in_order (emag_order_surrogate_id INTEGER, part_number_key TEXT)");
+        execute("CREATE TABLE product_performance_sale_event (vendor_id UUID, pnk TEXT, event_date DATE)");
         execute("INSERT INTO product VALUES ('SKU-1', 'GMV-PNK'), ('OTHER', 'OTHER-PNK')");
-        execute("""
-                INSERT INTO emag_order VALUES
-                (1, 1, '2026-01-01'), (2, 4, '2026-02-01'), (3, 5, '2026-08-01'), (4, 4, '2026-07-01')
-                """);
-        execute("""
-                INSERT INTO product_in_order VALUES
-                (1, 'PNK-1'), (2, 'OTHER-PNK'), (3, 'PNK-1'), (4, 'GMV-PNK')
-                """);
-        execute("INSERT INTO emag_order VALUES (5, 4, '2025-12-01', '" + secondVendor
-                + "'), (6, 5, '2025-12-02', '" + secondVendor + "'), (7, 4, '2025-11-01', NULL)");
-        execute("INSERT INTO product_in_order VALUES (5, 'GMV-PNK'), (6, 'PNK-1'), (7, 'GMV-PNK')");
+        try (var insert = db.prepareStatement("""
+                INSERT INTO product_performance_sale_event VALUES
+                (?, 'OTHER-PNK', '2026-02-01'), (?, 'PNK-1', '2026-08-01'), (?, 'GMV-PNK', '2026-07-01'),
+                (?, 'GMV-PNK', '2025-12-01'), (?, 'PNK-1', '2025-12-02'), (NULL, 'GMV-PNK', '2025-11-01')
+                """)) {
+            for (int i = 1; i <= 5; i++) insert.setObject(i, i <= 3 ? firstVendor : secondVendor);
+            insert.executeUpdate();
+        }
         OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY,
                 snapshot(visitsOffer("one", " PNK-1 ", 0, null, null)));
         OffersTable.storeSnapshot(db, secondVendor, LocalDate.of(2026, 1, 1),
@@ -403,7 +398,7 @@ class OffersTableIntegrationTest {
                 db, secondVendor, "SKU-1", null).orElseThrow());
         assertTrue(EmagMirrorDB.getFirstProductPerformanceActivity(
                 db, UUID.randomUUID(), "SKU-1", "PNK-1").isEmpty());
-        execute("DELETE FROM product_in_order WHERE part_number_key = 'PNK-1'");
+        execute("DELETE FROM product_performance_sale_event WHERE pnk = 'PNK-1'");
         assertEquals(FIRST_DAY, EmagMirrorDB.getFirstProductPerformanceActivity(
                 db, firstVendor, "UNKNOWN", "PNK-1").orElseThrow());
         assertTrue(EmagMirrorDB.getFirstProductPerformanceActivity(db, firstVendor, "UNKNOWN", "UNKNOWN").isEmpty());

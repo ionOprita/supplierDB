@@ -11,7 +11,7 @@ import ro.sellfluence.db.OffersTable.ProductHotness;
 import ro.sellfluence.db.ProductPerformanceHistoryTable.Observation;
 import ro.sellfluence.db.OffersTable.ProductVisits;
 import ro.sellfluence.db.ProductPerformanceSource;
-import ro.sellfluence.db.ProductPerformanceSource.ProductOrders;
+import ro.sellfluence.db.ProductPerformanceSource.ProductSales;
 import ro.sellfluence.db.ProductPerformanceSource.ReviewDay;
 import ro.sellfluence.db.ProductPerformanceSource.ReviewHistory;
 import ro.sellfluence.db.ProductPerformanceTable.DailyAdset;
@@ -40,6 +40,29 @@ class ProductPerformanceReportTest {
             new ProductPerformanceData.Product("Product", "Product", "PNK", "https://example.test/product");
 
     @Test
+    void refundOnlyPeriodPreservesNegativeUnitsAndFlagsAnUnreconstructibleSaleAmount() throws Exception {
+        var source = new Source();
+        source.first = date("2026-11-02");
+        source.latest = date("2026-11-15");
+        source.units = -1L;
+        source.netSales = null;
+        source.ads = List.of(ad("2026-11-10", 2));
+        var report = novemberReport(source, FOURTEEN_DAYS);
+        var row = report.rows().getFirst();
+        assertEquals(-1L, row.values().get("orders"));
+        assertTrue(((BigDecimal) row.values().get("conversion")).signum() < 0);
+        assertNull(row.values().get("totalSales"));
+        assertNull(row.values().get("total_tacos"));
+        assertNull(row.values().get("total_sales_share"));
+        assertEquals("partial", row.cellProvenance().get("totalSales").quality());
+
+        source.netSales = new BigDecimal("-165.28");
+        var priced = novemberReport(source, FOURTEEN_DAYS).rows().getFirst();
+        assertEquals(new BigDecimal("-165.28"), priced.values().get("totalSales"));
+        assertFalse(priced.cellProvenance().containsKey("totalSales"));
+    }
+
+    @Test
     void bucharestClosingAndAllMetricBoundariesAgreeIncludingExactFirstAndLastDates() throws Exception {
         var source = new Source();
         source.first = date("2026-11-02");
@@ -50,7 +73,6 @@ class ProductPerformanceReportTest {
                 Clock.fixed(Instant.parse("2026-11-15T22:30:00Z"), ZoneOffset.UTC));
         assertEquals(Map.of(date("2026-11-02"), date("2026-11-15"),
                 date("2026-11-16"), date("2026-11-16")), source.gmvPeriods);
-        assertEquals(source.gmvPeriods, source.orderPeriods);
         assertEquals(source.gmvPeriods, source.netSalesPeriods);
         assertEquals(Set.of(date("2026-11-15")), Set.copyOf(source.visitsDates));
         assertEquals(Set.copyOf(source.visitsDates), Set.copyOf(source.hotnessDates));
@@ -85,7 +107,6 @@ class ProductPerformanceReportTest {
                 Clock.fixed(Instant.parse("2026-11-06T10:00:00Z"), ZoneOffset.UTC));
         assertEquals(Map.of(date("2026-10-02"), date("2026-10-31"),
                 date("2026-11-01"), date("2026-11-06")), source.gmvPeriods);
-        assertEquals(source.gmvPeriods, source.orderPeriods);
         assertEquals(List.of(date("2026-10-02"), date("2026-11-06")), source.offerBounds);
         assertEquals(2, response.rows().size());
         var historical = response.rows().getFirst();
@@ -190,7 +211,7 @@ class ProductPerformanceReportTest {
     void recordedOrdersThatSumToZeroKeepTheProvisionalRowWithBlankClicks(ProductPerformanceData.Period mode)
             throws Exception {
         var source = sourceWithoutPreviewMetrics();
-        source.orders = new ProductOrders(0, true);
+        source.units = 0L;
 
         var preview = novemberReport(source, mode).rows().getLast();
 
@@ -278,7 +299,6 @@ class ProductPerformanceReportTest {
         var row = novemberReport(source, FOURTEEN_DAYS).rows().getLast();
 
         assertEquals(new ProductPerformanceData.ReportPeriod(first, today, 11, true), row.period());
-        assertEquals(today, source.orderPeriods.get(first));
         assertEquals(today, source.netSalesPeriods.get(first));
         assertEquals(7L, row.values().get("orders"));
         assertEquals(new BigDecimal("102.02"), row.values().get("totalSales"));
@@ -345,7 +365,6 @@ class ProductPerformanceReportTest {
         assertFalse(row.period().provisional());
         assertEquals(end, row.period().endDate());
         assertEquals(source.first, row.period().startDate());
-        assertEquals(end, source.orderPeriods.get(source.first));
         assertEquals(end, source.netSalesPeriods.get(source.first));
         assertEquals(clicks, row.values().get("clicks"));
         assertEquals("Regular", row.values().get("performance"));
@@ -458,7 +477,7 @@ class ProductPerformanceReportTest {
         source.hotness = Map.of();
         source.gmv = null;
         source.netSales = null;
-        source.orders = new ProductOrders(0, false);
+        source.units = null;
         return source;
     }
 
@@ -588,8 +607,8 @@ class ProductPerformanceReportTest {
         assertEquals(1, response.rows().size());
         assertEquals(new BigDecimal("80"), response.rows().getFirst().values().get("clicks"));
         assertNull(response.rows().getFirst().values().get("orders"));
-        assertNull(source.orderPeriods);
-        assertEquals(new BigDecimal("102.02"), response.rows().getFirst().values().get("totalSales"));
+        assertNull(source.netSalesPeriods);
+        assertNull(response.rows().getFirst().values().get("totalSales"));
     }
 
     @Test
@@ -740,14 +759,14 @@ class ProductPerformanceReportTest {
         List<Observation> history = List.of();
         Map<LocalDate, ProductVisits> visits;
         Map<LocalDate, ProductHotness> hotness;
-        ProductOrders orders = new ProductOrders(7, true);
+        Long units = 7L;
         BigDecimal gmv = new BigDecimal("123.45");
         BigDecimal netSales = new BigDecimal("102.02");
         LocalDate singleSalesPeriodStart;
         Set<LocalDate> savedAdsDates;
         List<LocalDate> offerBounds;
         ReviewHistory reviews = ReviewHistory.empty();
-        Map<LocalDate, LocalDate> gmvPeriods, netSalesPeriods, orderPeriods;
+        Map<LocalDate, LocalDate> gmvPeriods, netSalesPeriods;
         Collection<LocalDate> visitsDates, hotnessDates;
         int visitsReads, hotnessReads, gmvReads, netSalesReads;
 
@@ -792,25 +811,19 @@ class ProductPerformanceReportTest {
             gmvPeriods = Map.copyOf(periods);
             return amountsFor(periods, gmv);
         }
-        public Map<LocalDate, BigDecimal> getObservedNetSalesForProductPeriods(UUID vendor, String code, Map<LocalDate, LocalDate> periods) {
+        public Map<LocalDate, ProductSales> getProductPerformanceSales(UUID vendor, String pnk, Map<LocalDate, LocalDate> periods) {
             assertEquals(VENDOR, vendor);
-            assertEquals("CODE", code);
+            assertEquals("PNK", pnk);
             netSalesReads++;
             netSalesPeriods = Map.copyOf(periods);
-            return amountsFor(periods, netSales);
+            if (units == null && netSales == null) return Map.of();
+            return periods.keySet().stream().filter(it -> singleSalesPeriodStart == null || it.equals(singleSalesPeriodStart))
+                    .collect(Collectors.toMap(it -> it, it -> new ProductSales(units, netSales)));
         }
         private Map<LocalDate, BigDecimal> amountsFor(Map<LocalDate, LocalDate> periods, BigDecimal amount) {
             if (amount == null) return Map.of();
             return periods.keySet().stream().filter(it -> singleSalesPeriodStart == null || it.equals(singleSalesPeriodStart))
                     .collect(Collectors.toMap(it -> it, it -> amount));
-        }
-        public Map<LocalDate, ProductOrders> getProductPerformanceOrders(UUID vendor, String pnk,
-                                                                        Map<LocalDate, LocalDate> periods) {
-            assertNotNull(pnk);
-            assertEquals(VENDOR, vendor);
-            assertEquals("PNK", pnk);
-            orderPeriods = Map.copyOf(periods);
-            return periods.keySet().stream().collect(Collectors.toMap(it -> it, it -> orders));
         }
         public Map<LocalDate, ProductVisits> getProductVisitsForDates(UUID vendor, String pnk, Collection<LocalDate> dates) {
             assertEquals(VENDOR, vendor);

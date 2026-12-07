@@ -99,6 +99,23 @@ class EmagOrderProformsIntegrationTest {
     }
 
     @Test
+    void updatesOnlyTheSelectedAccountWhenBothHaveTheSameVendorNameAndOrderId() throws Exception {
+        var fbe = UUID.randomUUID();
+        try (var s = db.prepareStatement("INSERT INTO vendor (id, vendor_name) VALUES (?, ?)")) {
+            s.setObject(1, fbe);
+            s.setString(2, VENDOR_NAME);
+            s.executeUpdate();
+        }
+        var empty = order("[]");
+        var populated = order("[" + sampleProform() + "]");
+        EmagOrder.addOrderResult(empty, db, vendorId, VENDOR_NAME);
+        EmagOrder.addOrderResult(empty, db, fbe, VENDOR_NAME);
+        EmagOrder.addOrderResult(populated, db, fbe, VENDOR_NAME);
+        assertEquals(0, JSON.readTree(storedJson(vendorId)).size());
+        assertEquals(1, JSON.readTree(storedJson(fbe)).size());
+    }
+
+    @Test
     void updatesOnlyProformsIncludingEmptyToNonemptyAndNonemptyToEmpty() throws Exception {
         var empty = order("[]");
         var populated = order("[" + sampleProform() + "]");
@@ -159,8 +176,13 @@ class EmagOrderProformsIntegrationTest {
     }
 
     private String storedJson() throws SQLException {
-        try (var statement = db.prepareStatement("SELECT proforms FROM emag_order WHERE id = ?")) {
+        return storedJson(vendorId);
+    }
+
+    private String storedJson(UUID account) throws SQLException {
+        try (var statement = db.prepareStatement("SELECT proforms FROM emag_order WHERE id = ? AND vendor_id = ?")) {
             statement.setString(1, ORDER_ID);
+            statement.setObject(2, account);
             try (var rows = statement.executeQuery()) {
                 assertTrue(rows.next());
                 return rows.getString(1);

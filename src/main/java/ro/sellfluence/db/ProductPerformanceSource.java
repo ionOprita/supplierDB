@@ -17,6 +17,9 @@ public interface ProductPerformanceSource {
     /** Whether at least one selected order snapshot supplied a quantity, including zero. */
     record ProductOrders(long units, boolean observed) {}
 
+    /** A period with recorded sales events. A null component means the records cannot establish that total. */
+    record ProductSales(Long units, BigDecimal netSales) {}
+
     /** Each published review counts once. Only ratings from one to five contribute to the mean. */
     record ReviewDay(long count, long starSum, long ratedCount) {
         public ReviewDay plus(ReviewDay other) {
@@ -63,11 +66,8 @@ public interface ProductPerformanceSource {
     Map<LocalDate, BigDecimal> getObservedGMVForProductPeriods(
             UUID vendorId, String productCode, Map<LocalDate, LocalDate> periods) throws SQLException;
 
-    /** VAT-exclusive amounts on the same observed periods, including net seller voucher and storno adjustments. */
-    Map<LocalDate, BigDecimal> getObservedNetSalesForProductPeriods(
-            UUID vendorId, String productCode, Map<LocalDate, LocalDate> periods) throws SQLException;
-
-    Map<LocalDate, ProductOrders> getProductPerformanceOrders(
+    /** Finalizations and signed storni on their respective Romanian business dates. */
+    Map<LocalDate, ProductSales> getProductPerformanceSales(
             UUID vendorId, String pnk, Map<LocalDate, LocalDate> periods) throws SQLException;
 
     Map<LocalDate, OffersTable.ProductVisits> getProductVisitsForDates(UUID vendorId, String pnk,

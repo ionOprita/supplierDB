@@ -32,7 +32,7 @@ import java.util.UUID;
 import static java.math.RoundingMode.HALF_EVEN;
 
 /**
- * Product and advertising performance from daily adsets/offers, net sales, gross GMV, and Order Table quantities.
+ * Product and advertising performance from daily adsets/offers, dated sales events, and gross GMV.
  *
  * <p>The database supplies vendor/product attribution and same-day active campaign/adset filtering.
  * This class classifies each adset snapshot, sums only the six advertising source primitives,
@@ -50,19 +50,19 @@ public final class ProductPerformanceData {
                     column("period", "Period", "date"),
                     column("stock", "Stock", "integer",
                             "Latest quantity reported for the selected seller account. Stock is shown for reference only."),
-                    column("orders", "Orders", "integer",
-                            "Ordered units in the selected eMAG account, using the same quantity rules as Order Table. "
-                                    + "Returns are not subtracted from this number."),
-                    column("totalSales", "Total Sales (excl. VAT)", "integer",
-                            "Order-line sales excluding VAT, with net voucher and storno adjustments. "
-                                    + "Includes the product's organic and Ads sales in the selected eMAG account."),
+                    column("orders", "Ordered units", "integer",
+                            "Units finalized during this period minus units storned during this period in the selected account. "
+                                    + "A later storno is deducted on its own date."),
+                    column("totalSales", "Total Sales (excl. VAT)", "decimal",
+                            "Finalized sales minus storni posted during the period, excluding VAT. "
+                                    + "Includes eMAG-funded vouchers and deducts seller-funded discounts."),
                     column("clicks", "Clicks", "integer"),
                     column("salesPrice", "Sales Price (incl. VAT)", "decimal",
                             "Mean of the available daily offer prices, including VAT, during the selected period. "
                                     + "Each day has equal weight; this is not the average price paid in orders."),
                     column("conversion", "Conv.", "percent",
-                            "Orders (units) / Clicks × 100%, for the selected product and eMAG account. "
-                                    + "Includes organic and Ads traffic; returns are not subtracted from Orders. "
+                            "Ordered units / Clicks × 100% for the selected product and eMAG account. "
+                                    + "Includes organic and Ads traffic and deducts units storned during the period. "
                                     + "The window is approximate because eMAG does not expose the clicks counter's exact cutoff time."),
                     column("performance", "Perform.", "text",
                             "The eMAG 30-day classification, including for 14-day rows. The report looks for the "
@@ -250,12 +250,25 @@ public final class ProductPerformanceData {
                 if (period.contains(offer.fetchDate())) offerTotals.add(offer);
             }
             var closing = closingMetrics(period, visitsByDate, hotnessByDate, missedCloseFallbackDates);
-            var row = totals.row(period, offerTotals, hasAds, gmvByPeriod.get(period.startDate()),
-                    ordersByPeriod.get(period.startDate()), totalSalesByPeriod.get(period.startDate()), closing,
-                    reviews, cumulativeReviews);
+            var start = period.startDate();
+            var provenance = new LinkedHashMap<>(closing.provenance());
+            if (ordersByPeriod.containsKey(start) && ordersByPeriod.get(start) == null) {
+                provenance.put("orders", incompleteSales("The quantity for at least one sales event is unavailable."));
+            }
+            if (totalSalesByPeriod.containsKey(start) && totalSalesByPeriod.get(start) == null) {
+                provenance.put("totalSales", incompleteSales(
+                        "The VAT-exclusive amount or seller voucher adjustment for at least one sales event could not be reconstructed."));
+            }
+            var row = totals.row(period, offerTotals, hasAds, gmvByPeriod.get(start),
+                    ordersByPeriod.get(start), totalSalesByPeriod.get(start), closing,
+                    reviews, cumulativeReviews, Map.copyOf(provenance));
             rows.add(row);
         }
         return new Response(false, product, GROUPS, List.copyOf(rows), List.copyOf(new LinkedHashSet<>(errors)));
+    }
+
+    private static CellProvenance incompleteSales(String reason) {
+        return new CellProvenance("partial", "eMAG sales events", null, null, reason, null);
     }
 
     static Response omitEmptyPreview(Response report) {
@@ -272,8 +285,9 @@ public final class ProductPerformanceData {
     }
 
     private static boolean hasObservedMetrics(Row row) {
-        // LifetimeReviews is a summary of history. Only numeric activity within the current period keeps this row.
-        return GROUPS.stream().flatMap(group -> group.columns().stream())
+        // An event with an incomplete amount is still activity in this period.
+        return row.cellProvenance().containsKey("orders") || row.cellProvenance().containsKey("totalSales")
+                || GROUPS.stream().flatMap(group -> group.columns().stream())
                 .anyMatch(column -> row.values().get(column.key()) instanceof Number number
                         && (!"reviews".equals(column.key()) || number.longValue() > 0));
     }
@@ -414,7 +428,7 @@ public final class ProductPerformanceData {
 
         private Row row(ReportPeriod period, OfferTotals offers, boolean hasAds, BigDecimal gmv, Long orders,
                         BigDecimal totalSales, ClosingMetrics closing, ReviewHistory reviews,
-                        NavigableMap<LocalDate, ReviewDay> cumulativeReviews) {
+                        NavigableMap<LocalDate, ReviewDay> cumulativeReviews, Map<String, CellProvenance> provenance) {
             var values = new LinkedHashMap<String, Object>();
             // Unsupported overview columns and metrics with unavailable inputs remain null.
             for (var group : GROUPS) {
@@ -471,7 +485,7 @@ public final class ProductPerformanceData {
             return new Row(period, Collections.unmodifiableMap(values), visitValue.snapshotDate(),
                     visitValue.capturedAt(), visitValue.status(), visitValue.reason(),
                     performance.snapshotDate(), performance.status(), performance.reason(), performance.type(),
-                    closing.provenance(), reviewFetchedAt);
+                    provenance, reviewFetchedAt);
         }
     }
 

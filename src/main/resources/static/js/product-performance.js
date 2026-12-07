@@ -1,6 +1,7 @@
 import {fetchJSON} from './common.js';
 import {downloadCsvFromTable, sanitizeFileNamePart} from './table-common.js';
 import {createInfoTooltip} from './info-tooltip.js';
+import {createPerformanceColumnControls} from './product-performance-columns.js';
 
 const numberFormats = {
   integer: new Intl.NumberFormat('en-US', {maximumFractionDigits: 0}),
@@ -98,7 +99,7 @@ function visitsDescription(row) {
 
 function conversionDescription(row, column) {
   if (row.period.provisional) return `Product conversion requires period-to-date product Clicks. ${visitsDescription(row)}`;
-  const formula = column.description || 'Units from Orders / Clicks × 100, for the selected account and period. Returns are not subtracted from Orders.';
+  const formula = column.description || 'Ordered units / Clicks × 100 for the selected account and period. Finalized units are counted on finalization and storned units are deducted on the storno date.';
   let availability = '';
   if (row.values?.conversion == null) {
     availability = row.values?.clicks != null && row.values.clicks <= 0
@@ -130,6 +131,9 @@ function performanceDescription(row) {
 }
 
 function provenanceDescription(provenance) {
+  if (provenance.quality === 'partial' && provenance.source === 'eMAG sales events') {
+    return `Incomplete eMAG sales data. ${provenance.method}`;
+  }
   const quality = provenance.quality === 'estimated' ? `${lateCaptureLabel(provenance) || 'Estimated history'}.` : 'Partial data; this value does not cover the complete report window.';
   return [quality,
     provenance.source && `Source: ${provenance.source}.`,
@@ -189,7 +193,7 @@ export function initProductPerformance() {
       {title: 'Partial data — ◐',
         text: 'Only part of the reporting window has native data. The value covers the available observations; it is not a complete-period total. Missing values (—) are different from known zeroes.'},
       {title: 'In-progress period',
-        text: 'The last row runs from the day after the last close through today in Romania. It appears when the product has recorded data for that interval. Orders, sales and Ads can change as more data arrives. Stock is the latest recorded quantity, and Sales Price averages the available daily prices. Product Clicks and the ratios that need them stay blank because eMAG provides only rolling counters. Perform. is a trailing 30-day classification. In monthly mode, the open row starts on the first of the month, and the closed row covers the 30 days ending at month-end.'}
+        text: 'The last row runs from the day after the last close through today in Romania. It appears when the product has recorded data for that interval. Ordered units, sales and Ads can change as more data arrives. Stock is the latest recorded quantity, and Sales Price averages the available daily prices. Product Clicks and the ratios that need them stay blank because eMAG provides only rolling counters. Perform. is a trailing 30-day classification. In monthly mode, the open row starts on the first of the month, and the closed row covers the 30 days ending at month-end.'}
     ]});
   byId('InfoHost').appendChild(help.wrap);
   let vendors = [];
@@ -198,53 +202,17 @@ export function initProductPerformance() {
   let requestVersion = 0;
   let retryAction = loadOptions;
   let columns = [];
-  let frozenIndexes = new Map();
-  let frozenHeaders = [];
-  let resizeFrame = 0;
-  let tableWidth = 0;
+  let currentGroups = [];
   let periodMode = normalizePerformancePeriod(new URLSearchParams(window.location.search).get('period'));
   let showEverything = false;
-  const resizeObserver = new ResizeObserver(() => {
-    if (resizeFrame) return;
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0;
-      updateFrozenOffsets();
-    });
+  const chooser = byId('Columns');
+  const layout = createPerformanceColumnControls({
+    table, wrap, chooser, summary: byId('ColumnsSummary'), groupsHost: byId('ColumnGroups'),
+    reset: byId('ResetColumns'), redraw() {
+      renderHeaders(currentGroups);
+      renderRows(currentRows);
+    }
   });
-
-  function markFrozen(cell, key) {
-    const index = frozenIndexes.get(key);
-    if (index === undefined) return;
-    cell.classList.add('pp-frozen');
-    cell.dataset.frozenIndex = index;
-    cell.style.setProperty('--pp-frozen-left', `var(--pp-left-${index}, 0px)`);
-    cell.style.setProperty('--pp-frozen-right', `var(--pp-right-${index}, 0px)`);
-    if (index === frozenIndexes.size - 1) cell.classList.add('pp-frozen-end');
-  }
-
-  function updateFrozenOffsets() {
-    if (wrap.hidden || !frozenHeaders.length) return;
-    // Widths remain valid while scrolled; sticky element positions do not.
-    const widths = frozenHeaders.map(header => header.getBoundingClientRect().width);
-    tableWidth = table.getBoundingClientRect().width;
-    let left = 0;
-    widths.forEach((width, index) => {
-      table.style.setProperty(`--pp-left-${index}`, `${left}px`);
-      left += width;
-      table.style.setProperty(`--pp-right-${index}`, `${left}px`);
-    });
-    table.style.setProperty('--pp-week-width', `${widths[0]}px`);
-    table.style.setProperty('--pp-frozen-width', `${left}px`);
-    // Long date ranges must leave space to read advertising metrics while scrolling.
-    table.dataset.compactOverview = String(left + 240 > wrap.clientWidth);
-    updateTableEdge();
-  }
-
-  function updateTableEdge() {
-    // Cancel native sticky clamping at the table's end when the frozen block
-    // is wider than the viewport. Offscreen frozen cells must not cover earlier ones.
-    table.style.setProperty('--pp-table-right', `${tableWidth - wrap.scrollLeft}px`);
-  }
 
   function renderProduct(product) {
     byId('Pnk').textContent = product.pnk || '—';
@@ -262,25 +230,29 @@ export function initProductPerformance() {
   }
 
   function renderHeaders(groups) {
-    resizeObserver.disconnect();
+    layout.beginHeaders();
     head.replaceChildren();
     table.querySelectorAll('colgroup').forEach(group => group.remove());
-    for (const group of groups) {
-      const colgroup = document.createElement('colgroup');
-      colgroup.span = group.columns.length;
-      table.insertBefore(colgroup, head);
-    }
-    columns = groups.flatMap(group => group.columns.map((column, index) => ({
-      ...column, group: group.key, groupLabel: group.label, groupStart: index === 0
-    })));
-    frozenIndexes = new Map(columns.filter(column => column.group === 'overview')
-      .map((column, index) => [column.key, index]));
+    columns = groups.flatMap(group => {
+      const firstVisible = group.columns.find(column => layout.visible(column.key) && column.key !== 'period');
+      return group.columns.map(column => ({...column, group: group.key, groupLabel: group.label,
+        groupStart: column === firstVisible}));
+    });
     const groupRow = document.createElement('tr');
     groupRow.className = 'pp-group-row';
     const columnRow = document.createElement('tr');
     columnRow.className = 'pp-column-row';
 
     for (const group of groups) {
+      const visible = group.columns.filter(column => layout.visible(column.key));
+      if (!visible.length) continue;
+      const colgroup = document.createElement('colgroup');
+      table.insertBefore(colgroup, head);
+      function addWidthControl(header, column) {
+        const col = document.createElement('col');
+        colgroup.appendChild(col);
+        layout.addHandle(header, col, column, group.label);
+      }
       const period = group.columns.find(column => column.key === 'period');
       if (period) {
         const header = document.createElement('th');
@@ -320,10 +292,10 @@ export function initProductPerformance() {
         everythingLabel.append(everything, document.createTextNode('Show everything'));
         controls.append(periodSelect, everythingLabel);
         header.appendChild(controls);
-        markFrozen(header, period.key);
+        addWidthControl(header, period);
         groupRow.appendChild(header);
       }
-      const metrics = group.columns.filter(column => column.key !== 'period');
+      const metrics = visible.filter(column => column.key !== 'period');
       if (metrics.length) {
         const header = document.createElement('th');
         const label = document.createElement('span');
@@ -334,7 +306,6 @@ export function initProductPerformance() {
         header.colSpan = metrics.length;
         header.dataset.group = group.key;
         header.className = 'pp-group-start';
-        if (group.key === 'overview') header.classList.add('pp-frozen-group', 'pp-frozen-end');
         groupRow.appendChild(header);
       }
       metrics.forEach((column, index) => {
@@ -349,16 +320,12 @@ export function initProductPerformance() {
         header.dataset.type = column.type;
         if (index === 0) header.classList.add('pp-group-start');
         if (numberFormats[column.type]) header.classList.add('numeric');
-        markFrozen(header, column.key);
+        addWidthControl(header, column);
         columnRow.appendChild(header);
       });
     }
     head.append(groupRow, columnRow);
-    frozenHeaders = [...head.querySelectorAll('[data-frozen-index]')]
-      .sort((a, b) => Number(a.dataset.frozenIndex) - Number(b.dataset.frozenIndex));
-    resizeObserver.observe(wrap);
-    resizeObserver.observe(table);
-    frozenHeaders.forEach(header => resizeObserver.observe(header));
+    layout.updateWidths();
   }
 
   let currentRows = [];
@@ -442,7 +409,7 @@ export function initProductPerformance() {
           cell.setAttribute('aria-label', `${cell.textContent}. Perform. ${cell.title}`);
         }
         describeProvenance(cell, row, column);
-        markFrozen(cell, column.key);
+        cell.hidden = !layout.visible(column.key);
         tr.appendChild(cell);
       }
       fragment.appendChild(tr);
@@ -488,6 +455,8 @@ export function initProductPerformance() {
 
   function clearReport() {
     download.disabled = true;
+    chooser.open = false;
+    chooser.hidden = true;
     byId('Product').hidden = true;
     currentRows = [];
     help.dismiss();
@@ -590,12 +559,14 @@ export function initProductPerformance() {
       }
       renderProduct(data.product || {});
       renderErrors(Array.isArray(data.errors) ? data.errors : []);
-      renderHeaders(data.groups);
+      currentGroups = data.groups;
+      layout.showGroups(currentGroups);
+      renderHeaders(currentGroups);
       table.setAttribute('aria-label', `${periodMode === '14days' ? '14-day' : '30-day'} product and advertising performance`);
       wrap.setAttribute('aria-label', `${periodMode === '14days' ? '14-day' : '30-day'} product performance; scroll to view all advertising groups`);
       renderRows(data.rows);
       wrap.hidden = false;
-      updateFrozenOffsets();
+      layout.updateWidths();
       updateStatus(data.rows);
       download.disabled = !data.rows.length;
     } catch (error) {
@@ -613,7 +584,7 @@ export function initProductPerformance() {
 
   download.addEventListener('click', () => {
     if (download.disabled || wrap.hidden || !currentVendor || !currentProduct) return;
-    // Flatten grouped headers and omit the controls embedded in the period header.
+    // The full metric list and body cells include columns hidden in the on-screen table.
     const exportTable = document.createElement('table');
     const header = document.createElement('tr');
     for (const column of columns) {
@@ -673,7 +644,6 @@ export function initProductPerformance() {
     updateSelectionUrl();
     load();
   });
-  wrap.addEventListener('scroll', updateTableEdge, {passive: true});
   document.querySelector('a[href="/private/product-performance"]')?.setAttribute('aria-current', 'page');
   return loadOptions();
 }

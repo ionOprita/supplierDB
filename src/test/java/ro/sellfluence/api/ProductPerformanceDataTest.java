@@ -42,10 +42,10 @@ class ProductPerformanceDataTest {
                 response.groups().stream().map(ProductPerformanceData.ColumnGroup::key).toList());
         assertEquals(List.of(11, 13, 15, 15, 15, 15),
                 response.groups().stream().map(group -> group.columns().size()).toList());
-        assertEquals(List.of("Period", "Stock", "Orders", "Total Sales (excl. VAT)", "Clicks", "Sales Price (incl. VAT)", "Conv.",
+        assertEquals(List.of("Period", "Stock", "Ordered units", "Total Sales (excl. VAT)", "Clicks", "Sales Price (incl. VAT)", "Conv.",
                         "Perform.", "Reviews received", "Average rating", "Lifetime reviews"),
                 response.groups().getFirst().columns().stream().map(ProductPerformanceData.Column::label).toList());
-        assertEquals(List.of("date", "integer", "integer", "integer", "integer", "decimal", "percent", "text",
+        assertEquals(List.of("date", "integer", "integer", "decimal", "integer", "decimal", "percent", "text",
                         "integer", "decimal", "reviewSummary"),
                 response.groups().getFirst().columns().stream().map(ProductPerformanceData.Column::type).toList());
         var commonAdsLabels = List.of("Imp.", "Clicks", "Spend (excl. VAT)", "Sales (excl. VAT)", "Total Units Sold",

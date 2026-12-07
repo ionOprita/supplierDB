@@ -10,12 +10,14 @@ const common = moduleUrl(await readFile(new URL('../../main/resources/static/js/
 const tableCommon = moduleUrl((await readFile(new URL('../../main/resources/static/js/table-common.js', import.meta.url), 'utf8'))
   .replace('"./common.js"', JSON.stringify(common)));
 const infoTooltip = moduleUrl(await readFile(new URL('../../main/resources/static/js/info-tooltip.js', import.meta.url), 'utf8'));
+const columnControls = moduleUrl(await readFile(new URL('../../main/resources/static/js/product-performance-columns.js', import.meta.url), 'utf8'));
 const source = await readFile(new URL('../../main/resources/static/js/product-performance.js', import.meta.url), 'utf8');
 const {formatPerformanceValue: format, formatPerformancePeriod: formatPeriod,
   visiblePerformanceRows, normalizePerformancePeriod, initProductPerformance} = await import(moduleUrl(source
     .replace("'./common.js'", JSON.stringify(common))
     .replace("'./table-common.js'", JSON.stringify(tableCommon))
-    .replace("'./info-tooltip.js'", JSON.stringify(infoTooltip))));
+    .replace("'./info-tooltip.js'", JSON.stringify(infoTooltip))
+    .replace("'./product-performance-columns.js'", JSON.stringify(columnControls))));
 const lifetimeReviewColumn = {
   key: 'lifetimeReviews', label: 'Lifetime reviews', type: 'reviewSummary',
   description: 'Reviews published through the end of this row, using the latest stored rating for each review.'
@@ -85,14 +87,14 @@ test('period-average Sales Price ambiguity can describe an earlier daily snapsho
   assert.equal(rows[1].children[2].title, 'Multiple matching offers in a daily snapshot for this period');
 });
 
-test('VAT-inclusive Sales Price and its period mean render and export without Average price or shifted frozen cells', async t => {
+test('VAT-inclusive Sales Price and its period mean render and export without Average price or shifted cells', async t => {
   const page = await openPage(t);
   const pricedReport = (date, salesPrice, windowDays = 14) => {
     const data = report(5, date, [], windowDays);
     data.groups[0].columns.push(
       {key: 'stock', label: 'Stock', type: 'integer'},
-      {key: 'orders', label: 'Orders', type: 'integer'},
-      {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'integer'},
+      {key: 'orders', label: 'Ordered units', type: 'integer'},
+      {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal'},
       {key: 'clicks', label: 'Clicks', type: 'integer'},
       {key: 'salesPrice', label: 'Sales Price (incl. VAT)', type: 'decimal'},
       {key: 'conversion', label: 'Conv.', type: 'percent'},
@@ -110,25 +112,20 @@ test('VAT-inclusive Sales Price and its period mean render and export without Av
   await page.respond(0, pricedReport('2026-09-07', 199.99));
   const headers = page.byId('Head').children[1].children;
   assert.deepEqual(headers.slice(0, 10).map(cell => cell.textContent),
-    ['Stock', 'Orders', 'Total Sales (excl. VAT)', 'Clicks', 'Sales Price (incl. VAT)', 'Conv.', 'Perform.', 'Reviews received',
+    ['Stock', 'Ordered units', 'Total Sales (excl. VAT)', 'Clicks', 'Sales Price (incl. VAT)', 'Conv.', 'Perform.', 'Reviews received',
       'Average rating', 'Lifetime reviews']);
   assert.equal(page.byId('Head').children[0].children[1].colSpan, 10);
-  assert.equal(page.byId('Table').querySelectorAll('colgroup')[0].span, 11);
-  assert.equal(headers[7].dataset.frozenIndex, 8);
-  assert.equal(headers[8].dataset.frozenIndex, 9);
+  assert.equal(page.byId('Table').querySelectorAll('colgroup')[0].children.length, 11);
   const row = page.byId('Body').children[0];
   assert.equal(row.cells[5].textContent, '199.99');
-  assert.equal(row.cells[8].dataset.frozenIndex, 8);
-  assert.equal(row.cells[9].dataset.frozenIndex, 9);
   assert.equal(row.cells[10].textContent, '120 reviews · 4.75 ★');
-  assert.equal(row.cells[10].dataset.frozenIndex, 10);
   assert.equal(row.cells.length, 13);
   assert.doesNotMatch(page.byId('Head').textContent, /Average price/);
   assert.doesNotMatch(row.textContent, /7,777/);
   assert.doesNotMatch(row.textContent, /726/, 'Legacy gross GMV must not replace the net total');
   page.byId('DownloadCsv').click();
-  const header = 'Stock,Orders,Total Sales (excl. VAT),Clicks,Sales Price (incl. VAT),Conv.,Perform.,Reviews received,Average rating,Lifetime reviews,Auto - Clicks,Total - Clicks';
-  assert.equal(withoutMetadata(await page.csv()), `\uFEFFPeriod,${header}\r\n07 Sept 2026 - 20 Sept 2026,7,3,600,20,199.99,25.00%,HOT,4,4.50,120 reviews · 4.75 ★,5,5`);
+  const header = 'Stock,Ordered units,Total Sales (excl. VAT),Clicks,Sales Price (incl. VAT),Conv.,Perform.,Reviews received,Average rating,Lifetime reviews,Auto - Clicks,Total - Clicks';
+  assert.equal(withoutMetadata(await page.csv()), `\uFEFFPeriod,${header}\r\n07 Sept 2026 - 20 Sept 2026,7,3,600.00,20,199.99,25.00%,HOT,4,4.50,120 reviews · 4.75 ★,5,5`);
 
   page.periodSelect().value = '30days';
   page.periodSelect().dispatch('change');
@@ -136,7 +133,7 @@ test('VAT-inclusive Sales Price and its period mean render and export without Av
   await page.respond(1, pricedReport('2026-09-01', 193.32, 30));
   assert.equal(page.byId('Body').children[0].cells[5].textContent, '193.32');
   page.byId('DownloadCsv').click();
-  assert.equal(withoutMetadata(await page.csv()), `\uFEFFPeriod,${header}\r\n01 Sept 2026 - 30 Sept 2026,7,3,600,20,193.32,25.00%,HOT,4,4.50,120 reviews · 4.75 ★,5,5`);
+  assert.equal(withoutMetadata(await page.csv()), `\uFEFFPeriod,${header}\r\n01 Sept 2026 - 30 Sept 2026,7,3,600.00,20,193.32,25.00%,HOT,4,4.50,120 reviews · 4.75 ★,5,5`);
 });
 
 test('financial columns expose tax explanations accessibly and export unchanged source amounts with VAT labels', async t => {
@@ -159,7 +156,7 @@ test('financial columns expose tax explanations accessibly and export unchanged 
   ];
   data.groups = [{key: 'overview', label: 'Product metrics', columns: [
     {key: 'period', label: 'Period', type: 'date'},
-    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'integer',
+    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal',
       description: 'Revenue excluding VAT calculated from product orders.'},
     {key: 'salesPrice', label: 'Sales Price (incl. VAT)', type: 'decimal',
       description: 'Mean of daily offer prices, including VAT.'}
@@ -175,7 +172,7 @@ test('financial columns expose tax explanations accessibly and export unchanged 
   await page.respond(0, data);
   const headers = page.byId('Head').children[1].children;
   const cells = page.byId('Body').children[0].cells;
-  assert.deepEqual(cells.slice(1, 3).map(cell => cell.textContent), ['190', '199.99']);
+  assert.deepEqual(cells.slice(1, 3).map(cell => cell.textContent), ['190.00', '199.99']);
   assert.equal(headers[0].title, data.groups[0].columns[1].description);
   assert.match(headers[0].getAttribute('aria-label'), /^Total Sales \(excl. VAT\)\./);
   assert.match(cells[2].getAttribute('aria-label'), /^199\.99\. Sales Price \(incl. VAT\)\./);
@@ -199,7 +196,7 @@ test('financial columns expose tax explanations accessibly and export unchanged 
   const [csvHeader, csvRow] = withoutMetadata(csv).split('\r\n');
   assert.equal(csvHeader, '\uFEFFPeriod,Total Sales (excl. VAT),Sales Price (incl. VAT),'
     + adGroups.flatMap(([, group]) => metricColumns.map(([, label]) => `${group} - ${label}`)).join(','));
-  assert.equal(csvRow, '07 Sept 2026 - 20 Sept 2026,190,199.99,'
+  assert.equal(csvRow, '07 Sept 2026 - 20 Sept 2026,190.00,199.99,'
     + Array(5).fill('21,121,1.25,17.36%,5.76').join(','));
   assert.doesNotMatch(csv, /GMV|229\.9/, 'Legacy gross GMV remains out of the displayed and exported columns');
   assert.equal(csv.split('\r\n')[0].split(',').length, cells.length + 14,
@@ -212,8 +209,8 @@ test('renders and exports all TACOS groups and product shares without clamping o
   const shareDescription = 'Data for the selected account. The Clicks window is approximate; values can exceed 100%.';
   data.groups = [{key: 'overview', label: 'Product metrics', columns: [
     {key: 'period', label: 'Period', type: 'date'},
-    {key: 'orders', label: 'Orders', type: 'integer'},
-    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'integer'}
+    {key: 'orders', label: 'Ordered units', type: 'integer'},
+    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal'}
   ]}, {key: 'total', label: 'Total', columns: [
     {key: 'total_tacos', label: 'TACOS', type: 'percent'},
     {key: 'total_clicks_share', label: '% Clicks Ads of Total', type: 'percent', description: shareDescription},
@@ -238,15 +235,15 @@ test('renders and exports all TACOS groups and product shares without clamping o
   page.byId('DownloadCsv').click();
   const csvRows = withoutMetadata(await page.csv()).split('\r\n');
   assert.match(csvRows[0], /Total - TACOS,Total - % Clicks Ads of Total,Total - % Sales Ads of Total/);
-  assert.equal(csvRows[1], '07 Sept 2026 - 20 Sept 2026,8,"1,000",5.00%,50.00%,30.00%,1.00%,2.00%,0.50%,1.50%');
-  assert.equal(csvRows[2], '21 Sept 2026 - 04 Oct 2026,2,100,—,—,150.00%,0.00%,—,-1.00%,120.00%');
+  assert.equal(csvRows[1], '07 Sept 2026 - 20 Sept 2026,8,"1,000.00",5.00%,50.00%,30.00%,1.00%,2.00%,0.50%,1.50%');
+  assert.equal(csvRows[2], '21 Sept 2026 - 04 Oct 2026,2,100.00,—,—,150.00%,0.00%,—,-1.00%,120.00%');
 });
 
-test('renders net Total Sales as whole numbers and refreshes it for the selected period and product', async t => {
+test('renders net Total Sales to the cent and refreshes it for the selected period and product', async t => {
   const page = await openPage(t);
   const withNetSales = (amounts, dates, errors = [], windowDays = 14) => {
     const data = report(5, dates[0], errors);
-    data.groups[0].columns.push({key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'integer'});
+    data.groups[0].columns.push({key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal'});
     data.rows = amounts.map((totalSales, index) => performanceRow(dates[index], {
       totalSales, auto_clicks: 5, total_clicks: errors.length ? null : 5
     }, {}, windowDays));
@@ -255,7 +252,7 @@ test('renders net Total Sales as whole numbers and refreshes it for the selected
   const netSalesCells = () => page.byId('Body').children.map(row => row.children[1].textContent);
   await page.respond(0, withNetSales([1234.56, 0, -42.75], ['2026-09-07', '2026-09-14', '2026-09-21'],
     [classificationError]));
-  assert.deepEqual(netSalesCells(), ['1,235', '0', '-43']);
+  assert.deepEqual(netSalesCells(), ['1,234.56', '0.00', '-42.75']);
   assert.equal(page.byId('Body').children[0].children[3].textContent, '—');
 
   page.periodSelect().value = '30days';
@@ -263,7 +260,7 @@ test('renders net Total Sales as whole numbers and refreshes it for the selected
   assert.equal(page.requests[1].url.searchParams.get('period'), '30days');
   assert.equal(page.byId('Body').textContent, '');
   await page.respond(1, withNetSales([9876.54], ['2026-09-01'], [], 30));
-  assert.deepEqual(netSalesCells(), ['9,877']);
+  assert.deepEqual(netSalesCells(), ['9,876.54']);
 
   page.byId('ProductSelect').value = 'OTHER';
   page.byId('ProductSelect').dispatch('change');
@@ -271,16 +268,16 @@ test('renders net Total Sales as whole numbers and refreshes it for the selected
   assert.equal(page.requests[2].url.searchParams.get('period'), '30days');
   assert.equal(page.byId('Body').textContent, '');
   await page.respond(2, withNetSales([0], ['2026-09-01'], [], 30));
-  assert.deepEqual(netSalesCells(), ['0']);
+  assert.deepEqual(netSalesCells(), ['0.00']);
 });
 
-test('renders and exports Orders directly after Stock with integer units and aligned frozen columns', async t => {
+test('renders and exports Ordered units directly after Stock with signed integer units', async t => {
   const page = await openPage(t);
   const data = report(5);
   data.groups[0].columns.push(
     {key: 'stock', label: 'Stock', type: 'integer'},
-    {key: 'orders', label: 'Orders', type: 'integer'},
-    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'integer'});
+    {key: 'orders', label: 'Ordered units', type: 'integer'},
+    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal'});
   data.rows = [
     performanceRow('2026-09-07', {stock: 10, orders: 0, totalSales: 9.25, auto_clicks: 5, total_clicks: 5}),
     performanceRow('2026-09-14', {stock: 8, orders: 1234, totalSales: 10, auto_clicks: 5, total_clicks: 5}),
@@ -288,17 +285,15 @@ test('renders and exports Orders directly after Stock with integer units and ali
   ];
   await page.respond(0, data);
   const headers = page.byId('Head').children[1].children;
-  assert.deepEqual(headers.slice(0, 3).map(cell => cell.textContent), ['Stock', 'Orders', 'Total Sales (excl. VAT)']);
+  assert.deepEqual(headers.slice(0, 3).map(cell => cell.textContent), ['Stock', 'Ordered units', 'Total Sales (excl. VAT)']);
   assert.equal(page.byId('Head').children[0].children[1].colSpan, 3);
-  assert.equal(headers[1].dataset.frozenIndex, 2);
   const rows = page.byId('Body').children;
   assert.deepEqual(rows.map(row => row.cells[2].textContent), ['0', '1,234', '-2']);
-  assert.ok(rows.every(row => row.cells[2].dataset.frozenIndex === 2));
   assert.ok(rows.every(row => row.cells[2].dataset.type === 'integer'));
   page.byId('DownloadCsv').click();
-  assert.equal(withoutMetadata(await page.csv()), '\uFEFFPeriod,Stock,Orders,Total Sales (excl. VAT),Auto - Clicks,Total - Clicks\r\n'
-    + '07 Sept 2026 - 20 Sept 2026,10,0,9,5,5\r\n'
-    + '14 Sept 2026 - 27 Sept 2026,8,"1,234",10,5,5\r\n'
+  assert.equal(withoutMetadata(await page.csv()), '\uFEFFPeriod,Stock,Ordered units,Total Sales (excl. VAT),Auto - Clicks,Total - Clicks\r\n'
+    + '07 Sept 2026 - 20 Sept 2026,10,0,9.25,5,5\r\n'
+    + '14 Sept 2026 - 27 Sept 2026,8,"1,234",10.00,5,5\r\n'
     + '21 Sept 2026 - 04 Oct 2026,7,-2,—,5,5');
 });
 
@@ -402,10 +397,7 @@ class Element {
     return this.children.flatMap(child => [child, ...child.descendants()]);
   }
 
-  querySelectorAll(selector) {
-    return this.descendants().filter(child => selector === '[data-frozen-index]'
-      ? child.dataset.frozenIndex !== undefined : child.tag === selector);
-  }
+  querySelectorAll(selector) { return this.descendants().filter(child => child.tag === selector); }
 
   addEventListener(type, listener) {
     const listeners = this.listeners.get(type) || [];
@@ -453,7 +445,7 @@ function visitReport(rows) {
   const data = report(0);
   data.groups = [{key: 'overview', label: 'Product metrics', columns: [
     {key: 'period', label: 'Period', type: 'date'},
-    {key: 'orders', label: 'Orders', type: 'integer'},
+    {key: 'orders', label: 'Ordered units', type: 'integer'},
     {key: 'clicks', label: 'Clicks', type: 'integer'}
   ]}];
   data.rows = rows;
@@ -547,7 +539,9 @@ async function openPage(t, period, requestedProductCode = productCode) {
     createDocumentFragment: () => new Element('fragment'),
     createTextNode: text => Object.assign(new Element('#text'), {text})
   };
+  const storage = new Map();
   globalThis.window = {
+    localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
     location: new URL(`/private/product-performance?${new URLSearchParams({vendorId,
       productCode: requestedProductCode, ...(period ? {period} : {})})}`, origin),
     history: {replaceState(state, title, url) { window.location = new URL(url, origin); }}
@@ -610,7 +604,7 @@ test('CSV downloads align flat grouped headers with the displayed formatted cell
   const data = report(25, '2026-09-07', [classificationError]);
   data.groups[0].columns.push(
     {key: 'stock', label: 'Stock', type: 'integer'},
-    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'integer'},
+    {key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal'},
     {key: 'conversion', label: 'Conv.', type: 'percent'},
     {key: 'performance', label: 'Perform.', type: 'text'},
     {key: 'rating', label: 'Average rating', type: 'decimal'});
@@ -622,7 +616,7 @@ test('CSV downloads align flat grouped headers with the displayed formatted cell
   page.byId('DownloadCsv').click();
   assert.equal(page.downloads.length, 1);
   assert.equal(withoutMetadata(await page.csv()), '\uFEFFPeriod,Stock,Total Sales (excl. VAT),Conv.,Perform.,Average rating,Auto - Clicks,Total - Clicks\r\n'
-    + '07 Sept 2026 - 20 Sept 2026,???,"1,235",2.67%,"Șură, ""SUPER HOT""",—,25,—');
+    + '07 Sept 2026 - 20 Sept 2026,???,"1,234.56",2.67%,"Șură, ""SUPER HOT""",—,25,—');
   assert.equal(page.downloads[0].blob.type, 'text/csv;charset=utf-8;');
   assert.deepEqual(page.revokedUrls, [page.downloads[0].url]);
   assert.equal(document.body.children.length, 0, 'Temporary download anchor is removed');
@@ -663,6 +657,23 @@ test('missing and ambiguous capture periods remain visible without borrowing vis
   assert.match(rows[1].cells[2].title, /No successful collection/);
   assert.match(rows[1].cells[2].title, /Captured: unavailable/);
   assert.match(rows[2].cells[2].title, /Multiple matching offers/);
+});
+
+test('a missing sale amount keeps its unit count and explains the missing amount in the table and CSV', async t => {
+  const page = await openPage(t);
+  const reason = {quality: 'partial', source: 'eMAG sales events', method: 'A seller voucher amount is unavailable.'};
+  const data = visitReport([performanceRow('2026-09-21', {orders: -1, totalSales: null}, {
+    cellProvenance: {totalSales: reason}
+  })]);
+  data.groups[0].columns.push({key: 'totalSales', label: 'Total Sales (excl. VAT)', type: 'decimal'});
+  await page.respond(0, data);
+  const cells = page.byId('Body').children[0].cells;
+  assert.equal(cells[1].textContent, '-1');
+  assert.equal(cells.at(-1).textContent, '—');
+  assert.match(cells.at(-1).getAttribute('aria-label'), /Incomplete eMAG sales data.*seller voucher/);
+  page.byId('DownloadCsv').click();
+  const [headers, fields] = parseCsv(await page.csv());
+  assert.deepEqual(JSON.parse(fields[headers.indexOf('Cell provenance')]).totalSales, reason);
 });
 
 test('in-progress dates, measured zeroes, unavailable metrics and partial Ads coverage survive CSV export', async t => {
@@ -748,7 +759,7 @@ test('product conversion and historical hotness render independently and export 
           visitsStatus: 'ambiguous', visitsReason: 'Multiple matching offers.', performanceType: 'cold'
         })
       ]);
-      const conversionDescription = 'Orders / Clicks × 100. Units from the selected account; returns are not subtracted.';
+      const conversionDescription = 'Ordered units / Clicks × 100. Storned units are deducted on the storno date.';
       data.groups[0].columns.push(
         {key: 'conversion', label: 'Conv.', type: 'percent', description: conversionDescription},
         {key: 'performance', label: 'Perform.', type: 'text'});
@@ -756,7 +767,7 @@ test('product conversion and historical hotness render independently and export 
       const rows = page.byId('Body').children;
       assert.deepEqual(rows.map(row => row.cells[3].textContent), ['2.50%', '0.00%', '—', '150.00%', '—', '—']);
       assert.deepEqual(rows.map(row => row.cells[4].textContent), ['Super Hot', '—', '???', unknownLabel, 'Super Cold', 'Cold']);
-      assert.match(rows[0].cells[3].title, /Orders \/ Clicks × 100/);
+      assert.match(rows[0].cells[3].title, /Ordered units \/ Clicks × 100/);
       assert.match(rows[0].cells[3].title, new RegExp(`Rolling ${windowDays}-day counter`));
       assert.match(rows[0].cells[3].title, /window is approximate/);
       assert.match(rows[0].cells[3].getAttribute('aria-label'), /^2\.50%\. Conv\./);
@@ -781,7 +792,7 @@ test('product conversion and historical hotness render independently and export 
       page.byId('DownloadCsv').click();
       const csv = await page.csv();
       const lines = csv.split('\r\n');
-      assert.equal(lines[0], '\uFEFFPeriod,Orders,Clicks,Conv.,Perform.,Period start,Period end,Window days,Provisional,Visits snapshot date,Visits captured at,Visits status,Visits reason,Performance snapshot date,Performance status,Performance reason,Performance type,Reviews fetched at,Cell provenance');
+      assert.equal(lines[0], '\uFEFFPeriod,Ordered units,Clicks,Conv.,Perform.,Period start,Period end,Window days,Provisional,Visits snapshot date,Visits captured at,Visits status,Visits reason,Performance snapshot date,Performance status,Performance reason,Performance type,Reviews fetched at,Cell provenance');
       assert.match(lines[1], /,25,"1,000",2\.50%,Super Hot,/);
       assert.match(lines[1], new RegExp(`,${endDate},available,,super_hot,,\\{\\}$`));
       assert.match(lines[2], /,0,100,0\.00%,—,/);
@@ -813,7 +824,7 @@ test('mixed provenance colors only estimated cells and keeps full source evidenc
   };
   const data = report(5);
   data.groups[0].columns.push(
-    {key: 'orders', label: 'Orders', type: 'integer'},
+    {key: 'orders', label: 'Ordered units', type: 'integer'},
     {key: 'clicks', label: 'Clicks', type: 'integer'},
     {key: 'conversion', label: 'Conv.', type: 'percent', description: 'Units / Clicks × 100.'},
     {key: 'performance', label: 'Perform.', type: 'text'},
@@ -838,7 +849,6 @@ test('mixed provenance colors only estimated cells and keeps full source evidenc
   assert.equal(estimated.cells[6].textContent, '5', 'The partial marker must not change the numeric value or CSV');
   assert.match(estimated.cells[6].title, /Partial data.*does not cover the complete report window/);
   assert.match(estimated.cells[6].title, /Only 2 of 14/);
-  assert.equal(estimated.cells[2].classList.contains('pp-frozen'), true, 'Estimated overview cells remain frozen');
   assert.match(estimated.cells[2].title, /Estimated history/);
   assert.match(estimated.cells[2].title, /Source: Google Sheets/);
   assert.match(estimated.cells[2].title, /Source date: 2026-05-15/);
@@ -992,7 +1002,7 @@ test('estimated backgrounds override row hover without weakening sticky position
   assert.match(css, /\.pp-table tbody \.pp-estimated,\s*\.pp-table tbody tr:hover > \.pp-estimated\s*\{[^}]*background: var\(--estimated-bg\);[^}]*color: var\(--estimated-text\);/);
   for (const declaration of ['--estimated-bg: #fff6cc', '--estimated-text: #483b13',
     '--estimated-bg: #3b321e', '--estimated-text: #f7df98']) assert.ok(css.includes(declaration), declaration);
-  assert.match(css, /\.pp-table \.pp-frozen\s*\{[^}]*position: sticky;/);
+  assert.match(css, /\.pp-table \.pp-week\s*\{[^}]*position: sticky;/);
   assert.match(css, /\[data-capture-label\]::after\s*\{[^}]*content: attr\(data-capture-label\)/);
   const partialRule = css.match(/\.pp-table tbody \.pp-partial::after\s*\{([^}]*)\}/)?.[1];
   assert.match(partialRule, /content: " ◐"/);
@@ -1030,22 +1040,34 @@ test('validates elapsed calendar days separately from closed 14-day and 30-day w
   }
 });
 
-test('wide overview columns release their horizontal freeze to leave room for advertising metrics', async t => {
+test('column choices and keyboard widths persist while CSV retains hidden metrics and reset restores defaults', async t => {
   const page = await openPage(t);
-  page.byId('Wrap').clientWidth = 450;
   const data = report(5);
-  data.groups[0].columns.push(
-    {key: 'stock', label: 'Stock', type: 'integer'},
-    {key: 'orders', label: 'Orders', type: 'integer'},
-    {key: 'clicks', label: 'Clicks', type: 'integer'});
+  data.groups[0].columns.push({key: 'orders', label: 'Ordered units', type: 'integer'});
+  data.rows[0].values.orders = 8;
   await page.respond(0, data);
-  assert.equal(page.byId('Table').dataset.compactOverview, 'true');
-  page.byId('Wrap').clientWidth = 1440;
-  page.periodSelect().value = '30days';
-  page.periodSelect().dispatch('change');
-  data.rows = [performanceRow('2026-09-01', data.rows[0].values, {}, 30)];
-  await page.respond(1, data);
-  assert.equal(page.byId('Table').dataset.compactOverview, 'false');
+  const handles = () => page.byId('Head').descendants().filter(el => el.getAttribute('role') === 'separator');
+  const orders = () => handles().find(el => el.getAttribute('aria-label') === 'Resize Product metrics · Ordered units');
+  assert.equal(orders().getAttribute('aria-valuenow'), '112');
+  orders().dispatch('keydown', {key: 'ArrowRight', preventDefault() {}});
+  assert.equal(orders().getAttribute('aria-valuenow'), '120');
+  const choose = page.byId('ColumnGroups').querySelectorAll('input').find(input => input.value === 'orders');
+  choose.checked = false;
+  choose.dispatch('change');
+  assert.equal(orders(), undefined);
+  assert.equal(page.byId('Body').children[0].cells[1].hidden, true);
+  assert.ok(page.byId('Head').children[0].children.every(cell => cell.dataset.group !== 'overview'));
+  page.byId('DownloadCsv').click();
+  assert.match(withoutMetadata(await page.csv()), /Period,Ordered units,Auto - Clicks,Total - Clicks/);
+  assert.match(withoutMetadata(await page.csv()), /Sept 2026,8,5,5/);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('product-performance.columns.v1')),
+    {hidden: ['orders'], widths: {orders: 120}});
+  choose.checked = true;
+  choose.dispatch('change');
+  assert.equal(orders().getAttribute('aria-valuenow'), '120');
+  page.byId('ResetColumns').click();
+  assert.equal(orders().getAttribute('aria-valuenow'), '112');
+  assert.ok(page.byId('ColumnGroups').querySelectorAll('input').every(input => input.checked));
 });
 
 test('CSV exports only the latest 20 displayed rows until Show everything is selected', async t => {

@@ -17,7 +17,16 @@
                     <a id="productPerformanceLink" target="_blank" rel="noopener noreferrer" hidden>View on eMAG ↗</a>
                 </div>
             </div>
-            <button id="productPerformanceDownloadCsv" type="button" disabled>Download CSV</button>
+            <div class="pp-table-actions">
+                <details id="productPerformanceColumns" class="pp-columns" hidden>
+                    <summary id="productPerformanceColumnsSummary">Columns</summary>
+                    <div class="pp-columns-panel">
+                        <div id="productPerformanceColumnGroups"></div>
+                        <button id="productPerformanceResetColumns" type="button">Reset columns</button>
+                    </div>
+                </details>
+                <button id="productPerformanceDownloadCsv" type="button" disabled>Download CSV</button>
+            </div>
         </div>
         <div class="pp-status-bar">
             <span id="productPerformanceInfoHost"></span>

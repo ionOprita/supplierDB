@@ -242,9 +242,8 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     /**
-     * Earliest offer or qualifying order observation for row generation, including zero-stock offers
-     * from the selected vendor. The caller also considers its already-loaded eligible Ads report dates.
-     * Internal product-code attribution mirrors GMV even if the caller has no PNK metadata.
+     * Earliest offer or dated sales event for the selected account, including zero-stock offers.
+     * Also checks the PNK stored for the internal product code when locating sales events.
      */
     public Optional<LocalDate> getFirstProductPerformanceActivity(UUID vendorId, String productCode, String pnk)
             throws SQLException {
@@ -269,11 +268,9 @@ public class EmagMirrorDB implements ProductPerformanceSource {
                     WHERE %s AND o.vendor_id = ? AND regexp_replace(o.doc_product_part_number_key,
                         '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
                     UNION ALL
-                    SELECT MIN(o.date)::date
-                    FROM product_in_order AS pio
-                    JOIN emag_order AS o ON o.surrogate_id = pio.emag_order_surrogate_id
-                    WHERE o.status IN (4, 5) AND o.vendor_id = ?
-                      AND pio.part_number_key IN (SELECT pnk FROM requested_pnks)
+                    SELECT MIN(event_date)
+                    FROM product_performance_sale_event
+                    WHERE vendor_id = ? AND pnk IN (SELECT pnk FROM requested_pnks)
                 )
                 SELECT MIN(activity_date) FROM activity
                 """.formatted(OffersTable.REPORT_SELLER_MATCH))) {
@@ -924,7 +921,6 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return getObservedProductSalesForPeriods(vendorId, productCode, periodEnds, SalesTaxBasis.INCLUDING_VAT);
     }
 
-    @Override
     public Map<LocalDate, BigDecimal> getObservedNetSalesForProductPeriods(
             UUID vendorId, String productCode, Map<LocalDate, LocalDate> periodEnds) throws SQLException {
         return getObservedProductSalesForPeriods(vendorId, productCode, periodEnds, SalesTaxBasis.EXCLUDING_VAT);
@@ -1715,6 +1711,11 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     @Override
+    public Map<LocalDate, ProductSales> getProductPerformanceSales(
+            UUID vendorId, String pnk, Map<LocalDate, LocalDate> periods) throws SQLException {
+        return database.readTX(db -> ProductPerformanceSalesTable.read(db, vendorId, pnk, periods));
+    }
+
     public Map<LocalDate, ProductOrders> getProductPerformanceOrders(
             UUID vendorId, String pnk, Map<LocalDate, LocalDate> inclusivePeriodEnds) throws SQLException {
         Objects.requireNonNull(vendorId, "vendorId");
