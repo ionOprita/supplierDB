@@ -12,6 +12,8 @@ import ro.sellfluence.emagdashboard.AdsPartialFailureException;
 import ro.sellfluence.emagdashboard.FetchAds;
 import ro.sellfluence.emagdashboard.FetchOffers;
 import ro.sellfluence.support.Logs;
+import ro.sellfluence.tracking.ImportTrackingProviders;
+import ro.sellfluence.tracking.ImportTrackingRunner;
 
 import java.sql.SQLException;
 import java.time.Clock;
@@ -255,6 +257,10 @@ public class BackgroundJob {
         Objects.requireNonNull(clock, "clock");
 
         var definitions = new ArrayList<TaskDefinition>();
+        definitions.add(new TaskDefinition(
+                "Refresh import shipment tracking", "importTrackingLane", executeHourly, runAlways,
+                () -> ImportTrackingRunner.run(db.importTracking(), new ImportTrackingProviders())
+        ));
         definitions.add(transferReviewsTask(() -> TransferReviews.transferReviews(db, clock)));
         definitions.add(new TaskDefinition(
                 "Populate products from sheets", googleApiLane, executeHourly, runAlways,

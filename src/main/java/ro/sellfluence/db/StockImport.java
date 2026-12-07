@@ -33,14 +33,17 @@ public final class StockImport {
     public record Workflow(String state, List<MissingField> missing, String finalizedBy, String finalizedAt) {}
     public record Calculation(Map<String,BigDecimal> totals, List<Map<String,BigDecimal>> lines,
                               String eta, List<String> warnings, String freightBasis, Workflow workflow) {}
-    public record Stored(Document document, Calculation calculation) {}
+    public record Stored(Document document, Calculation calculation, ImportTrackingTable.View tracking) {
+        public Stored(Document document, Calculation calculation) { this(document, calculation, null); }
+    }
     public record Group(String key, List<String> companies) {}
     public record Packing(BigDecimal piecesPerCarton, BigDecimal kgPerCarton, BigDecimal m3PerCarton) {}
     public record CatalogProduct(String productCode, String name, String model, String pnk, BigDecimal dutyRate,
                                  Map<String,Packing> packing) {}
     public record Summary(UUID id, long revision, String title, String reference, String sellingCompany,
                           String orderDate, String status, String method, BigDecimal units,
-                          String arrivalDate, String eta, BigDecimal totalRon, Workflow workflow) {}
+                          String arrivalDate, String eta, BigDecimal totalRon, Workflow workflow,
+                          ImportTrackingTable.View tracking) {}
     public record Source(String key, int column, String fingerprint, Document document) {}
     public record SourceChange(String reference, int column, boolean inserted, boolean replacesLocalEdit) {}
     public record Reconcile(int inserted, int updated, int unchanged, List<String> conflicts,

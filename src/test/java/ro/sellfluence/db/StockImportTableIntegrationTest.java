@@ -6,6 +6,7 @@ import ro.sellfluence.db.StockImport.Invoice;
 import ro.sellfluence.db.StockImport.Source;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
 
 import java.sql.DriverManager;
 import java.util.List;
@@ -44,6 +45,7 @@ class StockImportTableIntegrationTest {
             }
             EmagMirrorDBVersion55.version55(db);
             EmagMirrorDBVersion56.version56(db);
+            EmagMirrorDBVersion59.version59(db);
             var input = List.of(src("49A",13,"v1"));
             var first = StockImportTable.reconcile(db,"S","wb",1,input,false);
             assertEquals(1,first.inserted());
@@ -109,6 +111,36 @@ class StockImportTableIntegrationTest {
             assertEquals("ready", reopened.calculation().workflow().state());
             assertNull(reopened.calculation().workflow().finalizedAt());
             assertEquals(ready.revision()+2, reopened.document().revision());
+
+            var sheetDoc = StockImportTable.get(db, "S", id).document();
+            var fields = new java.util.HashMap<>(sheetDoc.fields());
+            fields.put("tracking", "CSQU3054383");
+            fields.put("trackingPilot", "true");
+            var pilot = StockImportTable.save(db, "S", new Document(id, sheetDoc.revision(), fields, sheetDoc.lines(),
+                    sheetDoc.transfers(), sheetDoc.taric(), sheetDoc.invoices()));
+            assertEquals("SHIPSGO", pilot.tracking().provider());
+            StockImportTable.reconcile(db, "S", "wb", 1, input, true, true);
+            assertEquals(pilot.tracking(), ImportTrackingTable.view(db,id));
+            StockImportTable.reconcile(db, "S", "wb", 1, input, true);
+            assertNull(ImportTrackingTable.view(db,id));
+            assertTrue(ImportTrackingTable.claim(db).isEmpty());
+
+            var parcel = StockImportTable.save(db, "S", new Document(null,0,
+                    Map.of("trackingPilot","true","trackingType","AWB","tracking","001234567890"),null,null,null,null));
+            var parcelId = parcel.document().id();
+            try (var s = db.prepareStatement("""
+                    UPDATE stock_import SET fields=jsonb_set(fields,'{arrivalDate}','"2026-04-04"'::jsonb),
+                        tracking_auto_arrival='2026-04-04',revision=revision+1 WHERE id=?
+                    """)) {
+                s.setObject(1,parcelId);
+                s.executeUpdate();
+            }
+            var deliveredParcel = StockImportTable.get(db,"S",parcelId).document();
+            var optOut = new java.util.HashMap<>(deliveredParcel.fields());
+            optOut.remove("trackingPilot");
+            var stopped = StockImportTable.save(db,"S",new Document(parcelId, deliveredParcel.revision(),optOut,null,null,null,null));
+            assertNull(stopped.tracking());
+            assertEquals("2026-04-04",stopped.document().fields().get("arrivalDate"));
             db.rollback();
         }
     }

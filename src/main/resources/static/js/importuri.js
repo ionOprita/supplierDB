@@ -26,7 +26,8 @@ export function searchRegister(rows, query, state = '') {
   const term = normalize(query.trim());
   return rows.filter(row => (!state || row.workflow?.state === state) &&
     [row.reference, row.title, row.sellingCompany, row.status, row.method, WORKFLOW_LABELS[row.workflow?.state],
-      row.orderDate, row.eta, row.arrivalDate, row.units].some(value => normalize(value).includes(term)));
+      row.orderDate, row.eta, row.arrivalDate, row.units, row.tracking?.number, row.tracking?.port,
+      row.tracking?.etaFrom, row.tracking?.etaTo, row.tracking?.deliveredOn].some(value => normalize(value).includes(term)));
 }
 
 export function applyPacking(line, product, method) {
@@ -36,21 +37,110 @@ export function applyPacking(line, product, method) {
   }
 }
 
-export function trackingUrl(fields) {
-  const explicit = fields.trackingLink?.trim();
-  if (explicit) {
-    try {
-      const url = new URL(explicit);
-      return ['https:', 'http:'].includes(url.protocol) ? url.href : null;
-    } catch { return null; }
+const TRACKING_TYPES = {
+  AWB: 'AWB de colet', CONTAINER: 'Container', MBL: 'Conosament principal (MBL)', BOOKING: 'Rezervare maritimă (booking)'
+};
+const TRACKING_STATES = {
+  PENDING: 'În așteptarea sincronizării', UNCONFIGURED: 'Furnizorul nu este configurat',
+  ACTIVE: 'Urmărire activă', COMPLETE: 'Urmărire încheiată',
+  REVIEW: 'Verifică referința transportului', RETRY: 'Sincronizarea va fi reîncercată', ERROR: 'Sincronizarea necesită atenție'
+};
+const SHIPMENT_STATUSES = {
+  NEW: 'Transport nou', INPROGRESS: 'Identificare în curs', BOOKED: 'Spațiu rezervat', LOADED: 'Încărcat pe navă',
+  SAILING: 'În navigație', ARRIVED: 'Ajuns în port', DISCHARGED: 'Descărcat în port', UNTRACKED: 'Transport neurmărit',
+  NotFound: 'Colet negăsit', InfoReceived: 'Date primite de curier', InTransit: 'În tranzit', Expired: 'Urmărire expirată',
+  AvailableForPickup: 'Disponibil pentru ridicare', OutForDelivery: 'În curs de livrare', Delivered: 'Livrat de curier',
+  DeliveryFailure: 'Livrare nereușită', Exception: 'Incident de transport', Exception_Returned: 'Returnat expeditorului',
+  Exception_Returning: 'În curs de returnare'
+};
+
+function webUrl(value) {
+  if (!/^https?:\/\//i.test(value || '')) return null;
+  try { return new URL(value).href; } catch { return null; }
+}
+
+function parcelCarrier(value) {
+  const match = /\b(DHL|FEDEX|FEDERAL EXPRESS|GLS|UPS)\b/i.exec(value || '');
+  if (!match) return null;
+  return match[1].toUpperCase().replace('FEDERAL EXPRESS', 'FEDEX');
+}
+
+function validContainer(number) {
+  // ISO 6346 assigns letter values starting at 10 and skips multiples of 11.
+  const values = '0123456789A BCDEFGHIJK LMNOPQRSTU VWXYZ';
+  let sum = 0;
+  for (let i = 0; i < 10; ++i) sum += values.indexOf(number[i]) * (2 ** i);
+  return (sum % 11) % 10 === Number(number[10]);
+}
+
+export function trackingReference(fields) {
+  const ref = (fields.tracking || '').trim().toUpperCase();
+  const type = (fields.trackingType || '').trim().toUpperCase();
+  if (!ref) return {message: 'Introdu un singur număr de urmărire.'};
+  if (/^(?:H[ ./-]*B[ ./-]*L|HOUSE[ ./-]*(?:B[ ./-]*L|BILL)|(?:VESSEL|VOYAGE|VOIAJ|NAVA|NAVĂ)(?:[^A-Z]|$))/.test(ref)) {
+    return {message: 'Cere expeditorului numărul containerului, conosamentul principal (MBL) sau rezervarea liniei maritime.'};
   }
-  const carrier = fields.carrier?.trim().toLowerCase();
-  if (carrier === 'gls') return 'https://gls-group.com/GROUP/en/parcel-tracking';
-  const tracking = fields.tracking?.trim();
-  if (!tracking) return null;
-  if (carrier === 'dhl') return 'https://www.dhl.com/ro-ro/home/tracking/tracking-express.html?submit=1&tracking-id=' + encodeURIComponent(tracking);
-  if (carrier === 'fedex') return 'https://www.fedex.com/fedextrack/?trknbr=' + encodeURIComponent(tracking);
-  return null;
+  const container = /^([A-Z]{3}[UJZ])[ -]?(\d{6})[ -]?(\d)$/.exec(ref);
+  if (!container && /[\s,;|+&]/.test(ref)) {
+    return {message: 'Introdu o singură referință. Pentru mai multe numere, poți păstra linkul expeditorului.'};
+  }
+  if (type && !Object.hasOwn(TRACKING_TYPES, type)) return {message: 'Alege tipul numărului de urmărire.'};
+  let number = ref;
+  if (container || type === 'CONTAINER') {
+    number = container?.slice(1).join('');
+    if (!number || !validContainer(number)) return {message: 'Verifică cele patru litere și cele șapte cifre ale containerului, inclusiv cifra de control.'};
+    if (type && type !== 'CONTAINER') return {message: 'Numărul corespunde unui container. Selectează tipul Container.'};
+  }
+  const carrier = parcelCarrier(fields.carrier);
+  const ups = /^1Z[A-Z0-9]{16}$/.test(number);
+  const kind = type || (container ? 'CONTAINER' : carrier || ups ? 'AWB' : '');
+  if (!kind) return {message: 'Alege tipul numărului din documentul de transport (AWB, container, MBL sau booking).'};
+  const oceanBill = kind === 'MBL' || kind === 'BOOKING';
+  const token = oceanBill ? /^[A-Z0-9]+(?:[/-][A-Z0-9]+)*$/ : /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
+  if (number.length < (oceanBill ? 4 : 5) || number.length > 50 || !/[0-9]/.test(number) || !token.test(number)) {
+    return {message: 'Verifică numărul de pe documentul de transport sau introdu linkul expeditorului.'};
+  }
+  const line = fields.trackingShippingLine?.trim().toUpperCase();
+  if (kind !== 'AWB' && line && !/^(?:SG_)?[A-Z0-9]{4}$/.test(line)) {
+    return {message: 'Verifică codul SCAC al liniei maritime (patru litere sau cifre, opțional cu prefixul SG_).'};
+  }
+  return {kind, number, carrier: kind === 'AWB' ? (ups ? 'UPS' : carrier) : null};
+}
+
+export function trackingUrl(fields, snapshot) {
+  const explicit = fields.trackingLink?.trim();
+  if (explicit) return webUrl(explicit);
+  const ref = trackingReference(fields);
+  if (!ref.kind) return null;
+  const providerLink = snapshot?.kind === ref.kind && snapshot.number === ref.number && webUrl(snapshot.trackingUrl);
+  if (providerLink) return providerLink;
+  if (ref.kind !== 'AWB') return null;
+  const urls = {
+    DHL: 'https://www.dhl.com/ro-ro/home/tracking.html?tracking-id=',
+    FEDEX: 'https://www.fedex.com/fedextrack/?trknbr=',
+    GLS: 'https://gls-group.com/RO/en/parcel-tracking/?match=',
+    UPS: 'https://www.ups.com/track?tracknum='
+  };
+  return (urls[ref.carrier] || 'https://t.17track.net/en#nums=') + encodeURIComponent(ref.number);
+}
+
+export function deliveryDates(arrival, transitEta, tracking, twoStop = false) {
+  const dates = [];
+  if (arrival) dates.push(['Data livrării', calendarDay(arrival)]);
+  const sea = tracking?.provider === 'SHIPSGO';
+  const parcel = tracking?.provider === '17TRACK';
+  if (parcel && tracking.deliveredOn && tracking.deliveredOn !== arrival) {
+    dates.push([twoStop ? 'Etapă livrată de curier' : 'Livrare raportată de curier', calendarDay(tracking.deliveredOn)]);
+  }
+  const from = tracking?.etaFrom;
+  const to = tracking?.etaTo;
+  if ((sea || parcel) && (from || to) && !arrival && !(parcel && tracking.deliveredOn)) {
+    const range = from && to && from !== to ? calendarDay(from) + ' – ' + calendarDay(to) : calendarDay(from || to);
+    dates.push([sea ? 'ETA în port' + (tracking.port ? ' · ' + tracking.port : '') :
+      twoStop ? 'ETA etapă curier' : twoStop === null ? 'ETA curier' : 'ETA la destinatar', range]);
+  }
+  if (transitEta && !arrival && (sea || twoStop || !dates.length)) dates.push(['Livrare estimată prin tranzit', calendarDay(transitEta)]);
+  return dates;
 }
 
 function newDocument() {
@@ -136,13 +226,27 @@ function main() {
   const filter = byId('importWorkflowFilter');
   const params = new URLSearchParams(location.search);
   const requestedGroup = params.get('group');
-  let group, draft, workflow, catalog = [], catalogLoaded = false, register = [];
+  let group, draft, workflow, trackingSnapshot, trackingFields, catalog = [], catalogLoaded = false, register = [];
   let dirty = false, saving = false, conflict = false, calcVersion = 0, timer;
   const endpoint = () => API + '/' + encodeURIComponent(group.key);
   const setSavedState = text => {
     saveStatus.textContent = text;
     delete saveStatus.dataset.error;
   };
+
+  function readStored(stored) {
+    draft = stored.document;
+    trackingSnapshot = stored.tracking;
+    trackingFields = {...draft.fields};
+    workflow = stored.calculation.workflow;
+  }
+
+  function currentTracking() {
+    if (!trackingSnapshot || draft.fields.trackingPilot !== 'true') return null;
+    const sameReference = ['tracking', 'trackingType', 'carrier', 'trackingShippingLine']
+      .every(key => draft.fields[key] === trackingFields?.[key]);
+    return sameReference ? trackingSnapshot : null;
+  }
 
   function signal(message, action) {
     notice.textContent = message;
@@ -253,12 +357,14 @@ function main() {
       const first = row.insertCell();
       first.append(link);
       if (entry.title) first.append(node('span', entry.title, 'imports-subtext'));
-      const delivery = entry.arrivalDate ? calendarDay(entry.arrivalDate) : entry.eta ? 'ETA ' + calendarDay(entry.eta) : '—';
-      [entry.sellingCompany, entry.status, entry.workflow?.state, calendarDay(entry.orderDate), delivery, metric(entry.units)].forEach((value, index) => {
+      const delivery = deliveryDates(entry.arrivalDate, entry.eta, entry.tracking, null);
+      [entry.sellingCompany, entry.status, entry.workflow?.state, calendarDay(entry.orderDate), null, metric(entry.units)].forEach((value, index) => {
         const cell = row.insertCell();
         if (index === 1 && value) cell.append(statusBadge(value));
         else if (index === 2 && value) cell.append(workflowBadge(value));
-        else cell.textContent = value || '—';
+        else if (index === 4 && delivery.length) {
+          for (const [label, date] of delivery) cell.append(node('div', label + ' · ' + date));
+        } else cell.textContent = value || '—';
         cell.dataset.label = headers[index + 1];
       });
     }
@@ -490,21 +596,108 @@ function main() {
     return redraw;
   }
 
+  function trackingControls(f) {
+    const box = node('fieldset', null, 'imports-tracking');
+    box.append(node('legend', 'Urmărirea transportului'));
+    const controls = node('div', null, 'imports-grid');
+    const pilot = node('input');
+    pilot.type = 'checkbox';
+    pilot.name = 'trackingPilot';
+    const pilotLabel = node('label', null, 'imports-pilot');
+    pilotLabel.append(pilot, document.createTextNode('Activează sincronizarea pilot pentru acest import'));
+    const note = node('p', null, 'imports-muted');
+    note.id = 'trackingPilotNote';
+    pilot.setAttribute('aria-describedby', note.id);
+    pilot.addEventListener('change', () => {
+      if (pilot.checked) f.trackingPilot = 'true';
+      else delete f.trackingPilot;
+      refresh();
+      changed();
+    });
+    function referenceChanged() {
+      delete f.trackingPilot;
+      refresh();
+    }
+    const number = field(f, 'tracking', 'Număr de urmărire', 'textarea', null, referenceChanged);
+    number.querySelector('textarea').rows = 2;  // Preserve separators when several numbers are pasted.
+    number.classList.remove('imports-wide');
+    const type = field(f, 'trackingType', 'Tipul numărului', 'select', TRACKING_TYPES, referenceChanged);
+    type.querySelector('option').textContent = 'Detectare automată';
+    const line = field(f, 'trackingShippingLine', 'Cod SCAC al liniei maritime (opțional)', 'text', null, referenceChanged);
+    controls.append(number, type, line, field(f, 'trackingLink', 'Link de urmărire', 'text', null, refresh));
+    const hint = node('p', null, 'imports-muted');
+    hint.setAttribute('role', 'status');
+    const link = node('a', 'Urmărește transportul');
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const details = node('div', null, 'imports-tracking-detail');
+    details.id = 'trackingDetail';
+    const toggle = button('Urmărește transportul', () => {
+      details.hidden = !details.hidden;
+      toggle.setAttribute('aria-expanded', String(!details.hidden));
+    });
+    toggle.setAttribute('aria-controls', details.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    box.append(controls, hint, link, toggle, details, pilotLabel, note);
+
+    function refresh() {
+      const ref = trackingReference(f);
+      const snapshot = currentTracking();
+      const url = trackingUrl(f, snapshot);
+      const manual = Boolean(f.trackingLink?.trim());
+      const sea = Boolean(ref.kind && ref.kind !== 'AWB');
+      const inline = sea && !url;
+      line.hidden = !sea && !f.trackingShippingLine && !['CONTAINER', 'MBL', 'BOOKING'].includes(f.trackingType);
+      hint.textContent = [manual && !url && 'Introdu un link complet care începe cu https:// sau http://.',
+        f.tracking?.trim() && ref.message].filter(Boolean).join(' ');
+      hint.hidden = !hint.textContent;
+      link.hidden = !url;
+      if (url) link.href = url;
+      else link.removeAttribute('href');
+      toggle.hidden = !inline;
+      details.hidden = inline ? toggle.getAttribute('aria-expanded') !== 'true' : !snapshot;
+      details.replaceChildren();
+      if (sea) details.append(node('p', TRACKING_TYPES[ref.kind] + ' · ' + ref.number));
+      if (snapshot) {
+        const state = TRACKING_STATES[snapshot.state] || snapshot.state;
+        const status = SHIPMENT_STATUSES[snapshot.status] || snapshot.status;
+        if (state) details.append(node('p', [state, sea ? 'ShipsGo' : snapshot.provider, status].filter(Boolean).join(' · ')));
+        if (snapshot.message) details.append(node('p', snapshot.message, 'imports-muted'));
+        if (sea && snapshot.port && (f.arrivalDate || !(snapshot.etaFrom || snapshot.etaTo))) {
+          details.append(node('p', 'Port de descărcare · ' + snapshot.port));
+        }
+        for (const [label, value] of deliveryDates(null, null, snapshot, /^da$/i.test(f.twoStop?.trim()))) {
+          if (f.arrivalDate && !snapshot.deliveredOn) continue;
+          details.append(node('p', label + ' · ' + value));
+        }
+        const updated = snapshot.lastUpdated && new Date(snapshot.lastUpdated);
+        if (updated && Number.isFinite(updated.getTime())) {
+          const time = node('time', confirmationTime.format(updated));
+          time.dateTime = snapshot.lastUpdated;
+          const timestamp = node('p', 'Ultima actualizare · ', 'imports-muted');
+          timestamp.append(time);
+          details.append(timestamp);
+        }
+      } else if (sea) {
+        details.append(node('p', 'Activează pilotul și salvează importul pentru a primi starea transportului și data estimată a sosirii în port.', 'imports-muted'));
+      }
+      pilot.checked = f.trackingPilot === 'true';
+      pilot.disabled = workflow?.state === 'finalized' || (!ref.kind && !pilot.checked);
+      const provider = sea ? 'ShipsGo' : '17TRACK';
+      note.textContent = ref.kind ? 'După activare și salvare, numărul este transmis către ' + provider + '.' : '';
+      if (sea) note.textContent += ' O înregistrare nouă la ShipsGo consumă un credit.';
+      note.hidden = !note.textContent;
+    }
+    refresh();
+    return {box, refresh, referenceChanged};
+  }
+
   function renderSections() {
     const open = sections.children.length ? new Set([...sections.children].filter(s => s.open).map(s => s.dataset.key)) : null;
     sections.replaceChildren();
     const f = draft.fields;
     const basic = section('details', 'Detalii și transport', open);
-    const tracking = node('a', 'Urmărește transportul');
-    tracking.target = '_blank';
-    tracking.rel = 'noopener noreferrer';
-    function refreshTracking() {
-      const url = trackingUrl(f);
-      tracking.hidden = !url;
-      if (url) tracking.href = url;
-      else tracking.removeAttribute('href');
-    }
-    refreshTracking();
+    const tracking = trackingControls(f);
     function switchMethod() {
       for (const key of ['densityThreshold', 'transitDays']) {
         delete f[key];
@@ -519,12 +712,12 @@ function main() {
     basic.append(grid(f, [
       ['reference', 'Referință import'], ['title', 'Denumire'], ['type', 'Tip import', 'select', ['Aprovizionare', 'Mostre']],
       ['sellingCompany', 'Firma vânzătoare', 'select', group.companies], ['status', 'Status transport', 'select', STATUS],
-      ['orderDate', 'Data plasării comenzii', 'date'], ['shipDate', 'Data expedierii', 'date'], ['arrivalDate', 'Data livrării', 'date'],
-      ['method', 'Metodă de transport', 'select', METHODS, switchMethod], ['carrier', 'Transportator', 'text', null, refreshTracking], ['address', 'Adresa de livrare'],
-      ['tracking', 'Număr de urmărire', 'text', null, refreshTracking], ['trackingLink', 'Link de urmărire', 'text', null, refreshTracking], ['lot', 'Număr lot'],
+      ['orderDate', 'Data plasării comenzii', 'date'], ['shipDate', 'Data expedierii', 'date'], ['arrivalDate', 'Data livrării', 'date', null, tracking.refresh],
+      ['method', 'Metodă de transport', 'select', METHODS, switchMethod], ['carrier', 'Transportator', 'text', null, tracking.referenceChanged], ['address', 'Adresa de livrare'],
+      ['lot', 'Număr lot'],
       ['transitDays', 'Durată estimată de transport (zile)', 'number'],
       ['densityThreshold', 'Prag de densitate (kg/m³)', 'number'], ['notes', 'Observații', 'textarea']
-    ]), tracking);
+    ]), tracking.box);
     const products = section('products', 'Produse', open);
     const productsMessage = node('div', null, 'imports-group-issue');
     productsMessage.dataset.workflowField = 'lines';
@@ -551,7 +744,7 @@ function main() {
     customs.append(grid(f, [
       ['dviNumber', 'Număr DVI'], ['dviDate', 'Data DVI', 'date'], ['nir', 'Număr NIR'], ['receiptRequest', 'Cerere de recepție'],
       ['vatRate', 'Cotă TVA (ex. 0,21 = 21%)', 'number'],
-      ['twoStop', 'Livrare în două etape', 'select', ['Da', 'Nu']], ['packaging', 'Ambalaje comandate', 'select', ['Da', 'Nu']],
+      ['twoStop', 'Livrare în două etape', 'select', ['Da', 'Nu'], tracking.refresh], ['packaging', 'Ambalaje comandate', 'select', ['Da', 'Nu']],
       ['deposit', 'Plată din depozit bănesc', 'select', ['Da', 'Nu']]
     ]), checklist(), node('h4', 'Poziții TARIC'));
     addRows(customs, draft.taric, 'Poziția TARIC', {}, t => grid(t, [
@@ -572,7 +765,7 @@ function main() {
       ['Cantitate', metric(c.totals.units) + ' buc.'], ['Total cu TVA', metric(c.totals.totalRon, true) + ' RON'],
       ['Curs achiziție', metric(c.totals.weightedPurchaseRate) + ' RON/USD'], ['Curs transport', metric(c.totals.weightedFreightRate) + ' RON/USD'],
       ['Greutate', metric(c.totals.kg) + ' kg'], ['Volum', metric(c.totals.m3) + ' m³'],
-      ['ETA livrare', calendarDay(c.eta)], ['Durată producție', metric(c.totals.productionDays) + ' zile'],
+      ...deliveryDates(draft.fields.arrivalDate, c.eta, currentTracking(), /^da$/i.test(draft.fields.twoStop?.trim())), ['Durată producție', metric(c.totals.productionDays) + ' zile'],
       ['Durată transport efectivă', metric(c.totals.actualTransitDays) + ' zile']
     ];
     for (const [label, value] of entries) {
@@ -626,7 +819,7 @@ function main() {
         if (group.companies.length === 1) draft.fields.sellingCompany = group.companies[0];
       } else {
         const saved = await request(endpoint() + '/imports/' + encodeURIComponent(id));
-        draft = saved.document;
+        readStored(saved);
         showCalculation(saved.calculation);
       }
       await loadCatalog();
@@ -665,8 +858,7 @@ function main() {
     setSavedState(pendingText);
     try {
       const stored = await request(url, method, payload);
-      draft = stored.document;
-      workflow = stored.calculation.workflow;
+      readStored(stored);
       dirty = false;
       history.replaceState(null, '', pageLink(group.key, draft.id));
       updateHeading();

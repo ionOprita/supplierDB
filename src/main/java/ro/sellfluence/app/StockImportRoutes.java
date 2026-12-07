@@ -42,8 +42,12 @@ final class StockImportRoutes {
             var records = table.list(ctx.pathParam("group"));
             String query = query(ctx);
             if (query.isEmpty()) return records;
-            return records.stream().filter(row -> matches(query, row.reference(), row.title(), row.sellingCompany(),
-                    row.orderDate(), row.arrivalDate(), row.eta(), row.method(), row.status())).toList();
+            return records.stream().filter(row -> {
+                var tracking = row.tracking();
+                return matches(query, row.reference(), row.title(), row.sellingCompany(), row.orderDate(), row.arrivalDate(),
+                        row.eta(), row.method(), row.status()) || tracking != null && matches(query, tracking.number(),
+                        tracking.port(), tracking.etaFrom(), tracking.etaTo(), tracking.deliveredOn());
+            }).toList();
         }));
         app.get(GROUP + "/products", ctx -> respond(ctx, 200, () -> {
             var products = table.products(ctx.pathParam("group"));

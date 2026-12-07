@@ -70,6 +70,14 @@
 #stockImports .imports-checklist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .6rem; }
 #stockImports label.imports-check { display: flex; align-items: center; gap: .65rem; border: 1px solid var(--border); border-radius: 8px; padding: .65rem .75rem; color: var(--text); }
 #stockImports input[type=checkbox] { width: 1.05rem; height: 1.05rem; }
+.imports-tracking { min-inline-size: 0; margin-inline: 0; padding: 1rem; border: 1px solid var(--border); border-radius: 8px; }
+.imports-tracking legend { padding-inline: .35rem; font-weight: 650; }
+#stockImports .imports-tracking > :not(legend, .imports-grid, [hidden]) { margin-top: .75rem; }
+#stockImports .imports-tracking [hidden] { display: none; }
+#stockImports .imports-pilot { display: flex; align-items: center; gap: .6rem; }
+.imports-tracking > a { display: inline-block; }
+.imports-tracking-detail { padding: .8rem 1rem; border-inline-start: .2rem solid var(--border); background: var(--surface-alt); overflow-wrap: anywhere; }
+#stockImports .imports-tracking-detail > p + p { margin-top: .35rem; }
 .imports-picker { max-width: 36rem; }
 .imports-results button { display: block; width: 100%; margin-top: .25rem; text-align: left; }
 .imports-totals { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: 1px; background: var(--border); padding: 1px; border-radius: 8px; overflow: hidden; margin: 0; }
