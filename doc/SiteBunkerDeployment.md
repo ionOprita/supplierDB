@@ -184,6 +184,16 @@ Stop the local Java server and disconnect database clients using `emagLocal`. In
 
 ## Updates and operating checks
 
+### Deploy application changes from IntelliJ
+
+Commit the changes you want to ship, then run **DeployToVps** using the green triangle. The Run console shows the local and live revisions, the files being promoted, and the final public HTTPS health check. An already deployed revision finishes without restarting the service. To preview, add `--check` to the run configuration's program arguments or run `bash scripts/deploy-to-vps.sh --check` from the project root.
+
+The tool sends a Git bundle directly to the VPS over the **supplierdb-deploy** OpenSSH host alias. Configure the alias once on each operator Mac for the VPS administrator, with the private key in a user-only file, `IdentitiesOnly yes`, and strict checking against the verified VPS host key. The server must already accept the matching public key and permit noninteractive sudo. Normal runs use the configured key automatically. GitHub publication is a separate action.
+
+If production has its own changes, the tool uses the source revision recorded by the last deployment to merge only subsequent changes into the running release. A conflict or unknown baseline stops before promotion. Resolve it on a branch based on the displayed running commit and run again. Deployment waits for the task list to become idle and verifies the new release marker, the service, and HTTPS.
+
+### Package updates and maintenance
+
 - Pass an explicit package version to `./scripts/build-deb.sh` for releases. Omitting it currently produces `0.0.1~snapshot`, which Debian sorts below `0.0.1-1`. For an upgrade, use a version higher than the package already installed on the VPS.
 - `sudo /usr/lib/supplierdb/restart-java-service.sh` restarts `supplierdb.service`. With `APP_REF` set, the launcher uses that exact commit. With an empty `APP_REF`, restarts fetch `origin/master`, prepare its fast-forward revision and use the last started cached build if fetching or preparing the new one fails. Once a revision starts, it may migrate the database. The launcher rejects a later request to start an older or divergent revision. Package upgrades can restart an active unit.
 - The launcher keeps prepared worktrees and browser downloads for reuse. Check `df -h` and `du -sh /var/lib/supplierdb/{releases,.m2,AdsJSON} /var/cache/supplierdb/browsers /var/log/supplierdb`. To reclaim space, stop the service and list releases with `sudo -u supplierdb git -C /var/lib/supplierdb/app worktree list`. Keep the SHA in `/var/lib/supplierdb/releases/.last-started`, the configured pin and any release you need for rehearsal or database recovery. For an obsolete worktree, inspect `git status --short --ignored --untracked-files=all` inside it. Preserve any operator files. Remove its `AdsJSON` symlink after checking that it points to `/var/lib/supplierdb/AdsJSON`, then remove the worktree with `sudo -u supplierdb git -C /var/lib/supplierdb/app worktree remove RELEASE_PATH`. Preserve the Chromium executable identified in each retained worktree's `target/.supplierdb-browser` and its Maven dependencies for offline starts.
