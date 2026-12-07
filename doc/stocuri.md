@@ -4,7 +4,7 @@ Open **Stocuri → Categorii** to see expected stock by product and month. Use *
 
 ## Stock categories and monthly estimates
 
-Choose the vendor group, category and starting month. **Sinteză lunară** shows that month and up to six subsequent months within the category's date range. **Detalii ca în foaie** breaks out sales, arrivals, withdrawals, corrections and closing stock. Quantities are in pieces. A product's PNK connects its category row to finalized sales across the selected group's eMAG seller accounts.
+Choose a group, category and period. The default covers the previous three months, the current month and the next six, within the category's available history and forecast. **Restrânge rezumatul** switches the grid to read-only. Expand it to edit again. Hover over a control for a short explanation.
 
 ### Where the closing stock comes from
 
@@ -16,27 +16,31 @@ Choose the vendor group, category and starting month. **Sinteză lunară** shows
 | Calculated closing | `opening stock + imports + signed withdrawals + signed correction − demand`. It stays blank if either opening stock or demand is unknown. |
 | Stoc final | By default, use the employee closing count, then the worksheet count at the start of the next month when that date has arrived, then the calculated closing. After a direct edit, use the entered stock plus changes in opening stock and stock movements, minus changes in demand. Only changes with a known starting value count. When the monthly sales estimate is unavailable, the edit tracks known sales. |
 
-For example, 22 opening units, 10 incoming, a withdrawal of −2, a correction of +1 and demand of 6 give a calculated closing of **25 units**. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
+**Stoc total** sums the product balances for the month. Stock is displayed in whole units (4.5 appears as 5). Calculations and totals use the underlying quantities before rounding. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
 ### Sales, forecasts and risk colors
 
-Actual sales sum line quantities for orders whose latest applicable eMAG status is **Finalizată** (4), grouped by the original order month. A later cancellation or reversal removes the sale from that month. The database shows zero for a PNK with no qualifying sales in a covered month. Missing PNK or absent history gives a blank. The category sheet's manually entered sales plan is displayed for comparison. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
+**Vânzări finalizate** appears beside each product in its order month. It sums the units sold under that PNK across the selected group's eMAG accounts. A later cancellation or reversal removes the sale. Zero means no finalized units in a covered month, and a dash indicates unavailable data. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
+
+**Piață** comes from row 3, `Tot. cat. sales/month`, in the imported category sheet. The percentage below it is the group's finalized units in that category and month divided by the monthly market volume. For example, 20 finalized units out of 200 gives **10%**. The current month counts sales to date. Future months, incomplete sales history and missing or zero market volume show a dash. [Category sheet reader](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
 | Period | Demand used for closing stock |
 | --- | --- |
 | Completed month | Use verified sales if supplied, otherwise finalized quantities for a fully covered month. Partial database history alone leaves demand blank. |
 | Current month, early estimate | Multiply the preceding month's demand by `this month's market units / preceding month's market units`, with known sales to date as a lower bound. A missing input or zero denominator leaves this estimate blank. |
-| Current month, after the waiting period | Starting on the first day plus `startAfterDays`, use `effective sales to date × days in month / elapsed days` when a verified count or full history exists. Elapsed days are `floor(day of month − 1 − delayDays)`. If that denominator is zero or negative, or the required sales data is unavailable, use the market-ratio rule. |
+| Current month, after the waiting period | After the waiting period from `Setari!C6`, use `effective sales to date × days in month / elapsed days` when a verified count or full history exists. Elapsed days are `floor(day of month − 1 − delay in Setari!C8)`. If the denominator is zero or negative, or data is unavailable, use the market-ratio rule. |
 | Future month | Carry the preceding month's demand forward using the new month's market ratio. An unknown prior demand or unusable ratio leaves demand blank. |
 
-Green marks an incoming shipment. Red marks zero or negative closing stock. Yellow marks a positive closing balance covering at most 30 days, using the unrounded balance and that month's demand divided by its calendar days. A missing balance or missing/zero demand cannot establish low-stock coverage. A category total stays blank if any included product's quantity is unknown. [Forecast rules](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Coverage and overview totals](../src/main/resources/static/js/stocuri-categorii.js)
+For example, 15 units sold in 5 effective days projects to **93 units** in a 31-day month (`15 × 31 / 5`). [Forecast rules](../src/main/java/ro/sellfluence/db/StockCategoryReport.java)
+
+Green marks an incoming shipment. Zero and negative closing stock appear in red. Yellow marks a positive balance with at most 30 days of stock at the month's sales rate. A category total stays blank if any product's quantity is unknown. [Coverage and overview totals](../src/main/resources/static/js/stocuri-categorii.js)
 
 ### Updating a product's month
 
 | Edit | When and how it takes effect |
 | --- | --- |
 | **+ Import** · New shipment | Select the expected arrival month and enter the units in this shipment. Saving creates a numbered **De completat** dossier and shows a link to it. To correct a quantity, open the dossier and edit its product line. |
-| **Stoc final** · Edit the number | Click a product's closing stock in either view, including zero and future months. Changing **812** to **800**, then adding an import of 10, gives **810**. **Anulează ajustarea stocului** restores the underlying calculation or inventory. A dash means stock is unknown. |
+| **Stoc final** · Edit the number | Click a product's closing stock to enter a whole number. Changing **812** to **800**, then adding an import of 10, gives **810**. **Anulează ajustarea stocului** restores the underlying calculation or inventory. A dash means stock is unknown. |
 | **Ajustează** · Monthly sales | In the current or a past month, set an exact sales total or enter a signed adjustment. Setting 47, then adding +3 and +2, gives **52 units** used in the stock calculation. Setting a new total starts again from that value. |
 | **Ajustează** · Automatic estimate | With no fixed total, adjustments apply to the monthly sales calculation. With 20 finalized and 60 forecast, +3 gives **63 forecast**. Clearing all sales corrections for that product and month restores automatic sales. |
 

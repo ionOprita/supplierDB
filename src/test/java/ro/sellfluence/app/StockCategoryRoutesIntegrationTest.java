@@ -120,9 +120,9 @@ class StockCategoryRoutesIntegrationTest {
                         call(client, base + "/K/categories/9", null, 404, false);
                         var report = base + "/S/categories/9";
                         var overview = call(client, report, null, 200, false);
-                        assertEquals(month.toString(), overview.get("from").asString());
+                        assertEquals(previous.toString(), overview.get("from").asString());
                         assertEquals(month.plusMonths(6).toString(), overview.get("to").asString());
-                        assertEquals(7, overview.get("months").size());
+                        assertEquals(8, overview.get("months").size());
                         var lastMonth = month.plusMonths(8);
                         assertEquals(1, call(client, report + "?from=" + lastMonth, null, 200, false).get("months").size());
                         var current = report + "?from=" + month + "&to=" + month;

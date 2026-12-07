@@ -11,8 +11,9 @@
 }
 .sc-controls select { display: block; width: 100%; min-width: 9rem; }
 #stockCategories .sc-controls :is(select, input) { margin-top: .3rem; }
-.sc-period > div { display: flex; gap: .3rem; align-items: end; }
-.sc-period button { padding: .2rem .65rem; font-size: 1.2rem; line-height: 1; }
+.sc-period { display: flex; gap: .65rem; flex-wrap: wrap; min-width: 0; margin: 0; padding: 0; border: 0; }
+.sc-period legend { padding: 0; font-size: .88rem; font-weight: 600; }
+.sc-period input { display: block; width: 100%; }
 #stockCategories button:disabled { cursor: default; opacity: .55; }
 #scNotice:not(:empty), #scRetry { margin-top: 1rem; }
 #stockCategories [data-error] { color: var(--danger); }
@@ -20,13 +21,14 @@
 #stockCategories h2 { font-size: 1.2rem; line-height: 1.4; }
 .sc-report-heading { display: flex; gap: .25rem .9rem; align-items: baseline; flex-wrap: wrap; }
 .sc-report-heading small { margin-left: auto; color: var(--muted); }
+#scSummaryToggle { padding: .24rem .55rem; font-size: .85rem; }
 #scRange { color: var(--muted); }
 .sc-legend { display: flex; flex-wrap: wrap; gap: .4rem .8rem; list-style: none; padding: 0; margin: .55rem 0; }
 .sc-legend li { padding: .18rem .48rem; border-inline-start: .25rem solid; border-radius: .2rem; font-size: .79rem; }
 .sc-legend-import { background: var(--success-bg); color: var(--success); }
 .sc-legend-depleted { background: var(--error-bg); color: var(--danger); }
 .sc-legend-low { background: var(--estimated-bg); color: var(--estimated-text); border-color: var(--estimated-border); }
-#stockCategories :is(.sc-help, #scCoverage) { margin: .4rem 0; font-size: .85rem; color: var(--muted); }
+#stockCategories #scCoverage { margin: .4rem 0; font-size: .85rem; color: var(--muted); }
 .sc-table-wrap {
   max-width: 100%; max-height: 73vh; overflow: auto; margin-top: .75rem;
   border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
@@ -46,19 +48,13 @@
 #stockCategories thead .sc-sticky, #stockCategories .sc-sticky {
   position: sticky; left: 0; z-index: 1; text-align: left; min-width: 10rem; max-width: 14rem; overflow-wrap: anywhere;
 }
-#stockCategories td { text-align: right; }
-#stockCategories .sc-summary td { min-width: 6.7rem; }
-#stockCategories .sc-sheet td { min-width: 5.7rem; }
-#stockCategories .sc-sheet [data-metric="usedSales"] { min-width: 7.8rem; }
-#stockCategories .sc-sheet [data-metric="usedSales"], #stockCategories .sc-sheet thead [scope="colgroup"] { border-left: 1px solid var(--border); }
-#stockCategories .sc-sheet thead tr + tr th { font-size: .77rem; }
+#stockCategories td { min-width: 6.7rem; text-align: right; }
 #stockCategories .sc-totals :is(th,td) {
   padding-block: .21rem; font-size: .8rem; background: var(--surface-alt); color: var(--muted);
 }
 #stockCategories .sc-totals tr:last-child :is(th,td) { font-weight: bold; border-bottom-width: 2px; }
 #stockCategories .sc-totals tr:last-child th, #stockCategories .sc-totals td[data-stock-state="available"] { color: var(--text); }
 #stockCategories .sc-totals th { font-weight: 500; }
-#stockCategories .sc-sheet .sc-totals td { text-align: center; }
 #stockCategories .sc-stock-value { display: block; font-size: 1rem; }
 #stockCategories .sc-edit-closing {
   margin-left: auto; padding: 0 .1rem; min-width: 24px; min-height: 24px; border: 0;
@@ -91,10 +87,11 @@
 #stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import):hover { text-decoration: underline; }
 #stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import):focus-visible { outline: 2px solid currentColor; }
 .sc-import-details { margin-top: .25rem; font-size: .77rem; }
-.sc-import-details summary { cursor: pointer; }
+.sc-formula { margin-top: .2rem; }
+.sc-import-details summary { list-style: none; cursor: pointer; text-decoration: underline dotted; text-underline-offset: .2em; }
+.sc-import-details summary::-webkit-details-marker { display: none; }
 .sc-import-details[open] { text-align: left; }
 .sc-import-details[open] > :is(a, small) { display: block; margin-top: .35rem; overflow-wrap: anywhere; }
-#stockCategories .sc-comparison { color: var(--app-active-text); }
 #stockCategories .sc-retired { font-style: italic; }
 #stockCategories .sc-empty { padding: 1rem; border: 1px dashed var(--border); color: var(--muted); border-radius: .6rem; }
 .sc-accessible { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
@@ -115,9 +112,10 @@
 #scCorrectionReset { color: var(--danger); }
 @media (max-width: 780px) {
   .sc-controls { padding: .75rem; }
-  .sc-controls > label, .sc-period { flex: 1 1 11rem; min-width: 0; }
+  .sc-controls > label { flex: 1 1 11rem; min-width: 0; }
+  .sc-period { flex: 1 1 100%; }
+  .sc-period label { flex: 1 1 8rem; min-width: 0; }
   .sc-controls select { min-width: 0; }
-  .sc-period input { flex: 1; min-width: 0; }
   #stockCategories :is(thead .sc-sticky, .sc-sticky) { min-width: 7rem; max-width: 8rem; }
   .sc-report-heading small { margin-left: 0; }
 }

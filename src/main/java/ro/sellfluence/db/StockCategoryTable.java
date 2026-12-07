@@ -187,9 +187,9 @@ public final class StockCategoryTable {
         var first = StockCategoryReport.month(source.firstMonth());
         var last = StockCategoryReport.month(source.lastMonth());
         var current = YearMonth.from(today);
-        var anchor = limit(current, first, last);
-        var from = fromText == null ? anchor : StockCategoryReport.month(fromText);
-        var to = toText == null ? limit(from.plusMonths(6), first, last) : StockCategoryReport.month(toText);
+        var from = fromText == null ? limit(current.minusMonths(3), first, last) : StockCategoryReport.month(fromText);
+        var to = toText == null ? limit((fromText == null ? current : from).plusMonths(6), first, last)
+                : StockCategoryReport.month(toText);
         if (from.isBefore(first) || to.isAfter(last) || to.isBefore(from))
             throw new IllegalArgumentException("Intervalul ales trebuie să se afle între " + first + " și " + last + ".");
 

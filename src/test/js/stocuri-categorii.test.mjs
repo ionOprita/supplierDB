@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {overviewEnd, salesCorrectionPreview, shiftMonth, stockState, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
+import {selectPeriod, salesCorrectionPreview, shiftMonth, stockState, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
 
 test('sales displayed as stock consumption follow the source of the calculation', () => {
   const point = {actualSales: 0, projectedSales: 32, observedSales: 7, effectiveSales: 9, manualSales: 275};
@@ -47,10 +47,16 @@ test('month selection crosses year boundaries in either direction', () => {
   assert.equal(shiftMonth('2026-01', -1), '2025-12');
 });
 
-test('the overview includes six future months and stops at the last available month', () => {
-  assert.equal(overviewEnd('2026-12', '2030-12'), '2027-06');
-  assert.equal(overviewEnd('2026-12', '2027-02'), '2027-02');
-  assert.equal(overviewEnd('2030-12', '2030-12'), '2030-12');
+test('the period uses both month limits and falls back to the default range for an invalid selection', () => {
+  const report = {firstMonth: '2025-01', lastMonth: '2030-12', from: '2026-09', to: '2027-06'};
+  const defaults = {from: report.from, to: report.to};
+  assert.deepEqual(selectPeriod(null, report), defaults);
+  assert.deepEqual(selectPeriod({from: '2026-13', to: '2027-01'}, report), defaults);
+  assert.deepEqual(selectPeriod({from: '2027-01', to: '2026-12'}, report), defaults);
+  assert.deepEqual(selectPeriod({from: '2024-12', to: '2031-02'}, report),
+    {from: '2025-01', to: '2030-12'});
+  assert.deepEqual(selectPeriod({from: '2031-01', to: '2031-06'}, report),
+    {from: '2030-12', to: '2030-12'});
 });
 
 test('stock risk uses the unrounded balance and thirty days of demand in that calendar month', () => {

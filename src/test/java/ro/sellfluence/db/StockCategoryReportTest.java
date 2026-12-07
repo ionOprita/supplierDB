@@ -3,6 +3,7 @@ package ro.sellfluence.db;
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.StockCategoryReport.Category;
 import ro.sellfluence.db.StockCategoryReport.ClosingAdjustment;
+import ro.sellfluence.db.StockCategoryReport.ForecastFormula;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Observation;
 import ro.sellfluence.db.StockCategoryReport.Point;
@@ -28,6 +29,27 @@ class StockCategoryReportTest {
     private static final YearMonth JAN = DEC.plusMonths(1);
 
     @Test
+    void categoryStockTotalsSumExactBalancesAndRequireEveryProduct() {
+        var source = StockCategoryReport.parseSource("""
+                {"firstMonth":"2026-11","lastMonth":"2026-12","startAfterDays":0,"delayDays":0,"marketUnits":{},
+                 "products":[{"name":"Trimmer","pnk":"A","months":{"2026-11":{"openingStock":4.1}}},
+                             {"name":"Shaver","pnk":"B","months":{"2026-11":{"openingStock":0.3}}},
+                             {"name":"Unlinked product","months":{"2026-12":{"openingStock":0.1}}}]}
+                """);
+        var report = StockCategoryReport.calculate(CATEGORY, source, DEC.atDay(10), NOV, DEC, NOV.atDay(1),
+                Map.of(), Map.of(), Map.of());
+        assertEquals("4.5", report.months().getFirst().stockTotalExact());
+        assertNotNull(report.products().getFirst().months().getLast().stockEom());
+        assertNull(report.products().getLast().months().getLast().stockEom());
+        assertNull(report.months().getLast().stockTotalExact());
+
+        var empty = new Source(null, NOV.toString(), DEC.toString(), 0, BigDecimal.ZERO, Map.of(), List.of());
+        var emptyReport = StockCategoryReport.calculate(CATEGORY, empty, DEC.atDay(10), NOV, DEC, NOV.atDay(1),
+                Map.of(), Map.of(), Map.of());
+        assertNull(emptyReport.months().getFirst().stockTotalExact());
+    }
+
+    @Test
     void automaticDemandUsesFinalizedHistoryMarketRatiosAndSignedMovements() {
         var source = source(Map.of(
                 NOV.toString(), new Movement(n(40), n(-5), n(-3), n(500), n(900)),
@@ -38,6 +60,7 @@ class StockCategoryReportTest {
         var historic = points.get(0);
         assertEquals(100L, historic.actualSales());
         assertEquals("finalized", historic.salesBasis());
+        assertNull(historic.forecastFormula());
         number(432, historic.stockEom());
         var current = points.get(1);
         number(999, current.manualSales());
@@ -129,10 +152,27 @@ class StockCategoryReportTest {
 
     @Test
     void firstDaysForecastIsAtLeastTheQuantityAlreadyFinalized() {
-        var points = points(source(Map.of()), DEC.atDay(3), NOV.atDay(1),
-                Map.of(NOV.atDay(1), 0L, DEC.atDay(1), 25L), Map.of());
-        number(25, points.get(1).projectedSales());
-        assertEquals(0, new BigDecimal("12.5").compareTo(points.get(2).projectedSales()));
+        var points = StockCategoryReport.calculate(CATEGORY, source(Map.of()), DEC.atDay(3), DEC, JAN, NOV.atDay(1),
+                Map.of("PNK", Map.of(NOV.atDay(1), 10L, DEC.atDay(1), 25L)), Map.of(), Map.of())
+                .products().getFirst().months();
+        var current = points.getFirst();
+        assertEquals(new ForecastFormula(n(10), n(120), n(100), n(25)), current.forecastFormula());
+        number(25, current.projectedSales());
+        var future = points.getLast();
+        assertEquals(new ForecastFormula(n(25), n(60), n(120), null), future.forecastFormula());
+        assertEquals(0, new BigDecimal("12.5").compareTo(future.projectedSales()));
+    }
+
+    @Test
+    void proratedForecastExplainsTheEffectiveDayCountAndSalesBeforeAdjustments() {
+        var corrections = Map.of(DEC, new Observation(null, null, 1, "employee", null, null, null,
+                NONE, NONE, null, 3));
+        var december = points(source(Map.of()), DEC.atDay(7), NOV.atDay(1),
+                Map.of(DEC.atDay(1), 15L), corrections).get(1);
+        assertEquals("prorated", december.salesBasis());
+        assertEquals(new ForecastFormula(n(15), n(31), n(5), null), december.forecastFormula());
+        number(93, december.baseMonthlySales());
+        number(96, december.usedMonthlySales());
     }
 
     @Test
@@ -144,6 +184,7 @@ class StockCategoryReportTest {
         var current = points(source, DEC.atDay(12), NOV.atDay(1), Map.of(DEC.atDay(1), 20L), corrections);
         var december = current.get(1);
         assertEquals("fixed", december.salesBasis());
+        assertNull(december.forecastFormula());
         assertEquals(20L, december.actualSales());
         number(20, december.effectiveSales());
         number(47, december.baseMonthlySales());
@@ -188,6 +229,7 @@ class StockCategoryReportTest {
                 NONE, NONE, null, -8L));
         var unknown = points(source, DEC.atDay(3), null, Map.of(), corrections).get(1);
         assertNull(unknown.baseMonthlySales());
+        assertNull(unknown.forecastFormula());
         assertNull(unknown.usedMonthlySales());
         assertNull(unknown.stockEom());
 

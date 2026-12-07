@@ -78,8 +78,14 @@ public final class StockCategoryReport {
     }
     private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null,
             QuantityOverride.NONE, QuantityOverride.NONE);
-    public record Month(String month, BigDecimal marketUnits) {}
+    public record Month(String month, BigDecimal marketUnits, String stockTotalExact) {}
     public record Shipment(UUID id, String title, BigDecimal quantity) {}
+    public record ForecastFormula(BigDecimal sales, BigDecimal multiplier, BigDecimal divisor, BigDecimal minimum) {
+        private Demand demand(String basis, MathContext precision) {
+            var estimate = sales.multiply(multiplier, precision).divide(divisor, 6, RoundingMode.HALF_UP);
+            return new Demand(minimum == null ? estimate : estimate.max(minimum), basis, this);
+        }
+    }
     public record Point(String month, Long actualSales, BigDecimal projectedSales, BigDecimal manualSales,
                         String salesBasis, BigDecimal imports, BigDecimal withdrawals, BigDecimal offset,
                         BigDecimal openingStock, BigDecimal calculatedClosingStock, BigDecimal stockEom, String stockBasis,
@@ -89,7 +95,7 @@ public final class StockCategoryReport {
                         BigDecimal baseImports, List<Shipment> shipments,
                         BigDecimal sheetOffset, Long offsetOverride, String offsetBy, String offsetAt,
                         Long fixedMonthlySales, long salesAdjustment, BigDecimal usedMonthlySales, BigDecimal baseMonthlySales,
-                        ClosingAdjustment closingAdjustment, BigDecimal openingForCalculation) {
+                        ClosingAdjustment closingAdjustment, BigDecimal openingForCalculation, ForecastFormula forecastFormula) {
         @JsonProperty("stockEomExact")
         public String stockEomExact() {
             return stockEom == null ? null : stockEom.stripTrailingZeros().toPlainString();
@@ -143,10 +149,6 @@ public final class StockCategoryReport {
                             LocalDate coverageStart, Map<String, Map<LocalDate, Long>> actuals,
                             Map<String, Map<YearMonth, Observation>> observations,
                             Map<String, Map<YearMonth, List<Shipment>>> shipments) {
-        var months = new ArrayList<Month>();
-        for (var m = from; !m.isAfter(to); m = m.plusMonths(1)) {
-            months.add(new Month(m.toString(), source.marketUnits().get(m.toString())));
-        }
         var products = new ArrayList<Product>();
         for (var p : source.products()) {
             String key = p.pnk() == null ? "" : p.pnk();
@@ -154,18 +156,34 @@ public final class StockCategoryReport {
                     actuals.getOrDefault(key, Map.of()), observations.getOrDefault(key, Map.of()),
                     shipments.getOrDefault(key, Map.of())));
         }
+        var months = new ArrayList<Month>();
+        for (var m = from; !m.isAfter(to); m = m.plusMonths(1)) {
+            String key = m.toString();
+            months.add(new Month(key, source.marketUnits().get(key), stockTotalExact(products, months.size())));
+        }
         return new Report(category.group(), category.id(), category.title(), source.firstMonth(), source.lastMonth(),
                 from.toString(), to.toString(), today.toString(), coverageStart == null ? null : coverageStart.toString(),
                 months, products);
     }
 
-    private record Demand(BigDecimal units, String basis) {
+    private static String stockTotalExact(List<Product> products, int monthIndex) {
+        if (products.isEmpty()) return null;
+        var total = ZERO;
+        for (var product : products) {
+            var balance = product.months().get(monthIndex).stockEom();
+            if (balance == null) return null;
+            total = total.add(balance);
+        }
+        return total.stripTrailingZeros().toPlainString();
+    }
+
+    private record Demand(BigDecimal units, String basis, ForecastFormula formula) {
         BigDecimal withSalesAdjustment(long adjustment) {
             if (units == null || adjustment == 0) return units;
             return units.add(BigDecimal.valueOf(adjustment)).max(ZERO);
         }
     }
-    private static final Demand UNKNOWN = new Demand(null, "unavailable");
+    private static final Demand UNKNOWN = new Demand(null, "unavailable", null);
 
     private static Product product(Source source, SourceProduct product, LocalDate today, YearMonth from, YearMonth to,
                                    LocalDate coverageStart, Map<LocalDate, Long> actuals,
@@ -186,7 +204,7 @@ public final class StockCategoryReport {
             var effective = effectiveSales(actual, obs);
             var baseDemand = obs.fixedMonthlySales() == null
                     ? demand(source, m, today, effective, fullHistory, obs.observedSales() != null, previousDemand)
-                    : new Demand(BigDecimal.valueOf(obs.fixedMonthlySales()), "fixed");
+                    : new Demand(BigDecimal.valueOf(obs.fixedMonthlySales()), "fixed", null);
             var usedMonthlySales = baseDemand.withSalesAdjustment(obs.salesAdjustment());
             previousDemand = usedMonthlySales;
 
@@ -233,7 +251,7 @@ public final class StockCategoryReport {
                         sheetImports, plan.units(), plan.author(), plan.timestamp(), baseImports, monthlyShipments,
                         sheetOffset, adjustment.units(), adjustment.author(), adjustment.timestamp(),
                         obs.fixedMonthlySales(), obs.salesAdjustment(), usedMonthlySales, baseDemand.units(),
-                        obs.closingAdjustment(), opening));
+                        obs.closingAdjustment(), opening, baseDemand.formula()));
             }
         }
         return new Product(product.name(), product.company(), product.pnk(), product.withdrawn(), points);
@@ -259,22 +277,20 @@ public final class StockCategoryReport {
         var current = YearMonth.from(today);
         if (period.isBefore(current)) {
             if (effective == null || (!hasObservation && !fullHistory)) return UNKNOWN;
-            return new Demand(effective, hasObservation ? "observed" : "finalized");
+            return new Demand(effective, hasObservation ? "observed" : "finalized", null);
         }
         if (period.equals(current) && !today.isBefore(period.atDay(1).plusDays(src.startAfterDays()))) {
             var elapsed = BigDecimal.valueOf(today.getDayOfMonth() - 1L).subtract(src.delayDays()).setScale(0, RoundingMode.FLOOR);
             if ((hasObservation || fullHistory) && effective != null && elapsed.signum() > 0) {
-                var estimate = effective.multiply(BigDecimal.valueOf(period.lengthOfMonth()))
-                        .divide(elapsed, 6, RoundingMode.HALF_UP);
-                return new Demand(estimate, "prorated");
+                return new ForecastFormula(effective, BigDecimal.valueOf(period.lengthOfMonth()), elapsed, null)
+                        .demand("prorated", MathContext.UNLIMITED);
             }
         }
         var priorMarket = src.marketUnits().get(period.minusMonths(1).toString());
         var market = src.marketUnits().get(period.toString());
         if (previous == null || priorMarket == null || priorMarket.signum() == 0 || market == null) return UNKNOWN;
-        var estimate = previous.multiply(market, MathContext.DECIMAL128).divide(priorMarket, 6, RoundingMode.HALF_UP);
-        if (period.equals(current) && effective != null) estimate = estimate.max(effective);
-        return new Demand(estimate, "market_trend");
+        var minimum = period.equals(current) ? effective : null;
+        return new ForecastFormula(previous, market, priorMarket, minimum).demand("market_trend", MathContext.DECIMAL128);
     }
 
     private static BigDecimal zero(BigDecimal value) { return value == null ? ZERO : value; }

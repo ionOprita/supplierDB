@@ -11,20 +11,15 @@
             <label for="scCategory">Categorie
                 <select id="scCategory" disabled></select>
             </label>
-            <div class="sc-period">
-                <label for="scMonth">Prima lună afișată</label>
-                <div>
-                    <button id="scPrevious" type="button" aria-label="Luna precedentă" disabled>‹</button>
-                    <input type="month" id="scMonth" disabled>
-                    <button id="scNext" type="button" aria-label="Luna următoare" disabled>›</button>
-                </div>
-            </div>
-            <label for="scView">Vizualizare
-                <select id="scView" disabled>
-                    <option value="summary">Sinteză lunară</option>
-                    <option value="sheet">Detalii ca în foaie</option>
-                </select>
-            </label>
+            <fieldset class="sc-period">
+                <legend>Perioadă</legend>
+                <label for="scFrom">De la
+                    <input type="month" id="scFrom" required disabled>
+                </label>
+                <label for="scTo">Până la
+                    <input type="month" id="scTo" required disabled>
+                </label>
+            </fieldset>
         </div>
         <div id="scNotice" role="status" aria-live="polite"></div>
         <p id="scShipmentConfirmation" role="status" aria-live="polite"></p>
@@ -34,13 +29,15 @@
                 <h2 id="scHeading"></h2>
                 <span id="scRange"></span>
                 <small>Cantități în bucăți</small>
+                <button id="scSummaryToggle" type="button" aria-expanded="true" aria-controls="scSummaryInfo scProducts">Restrânge rezumatul</button>
             </header>
-            <ul class="sc-legend" aria-label="Legenda culorilor">
-                <li class="sc-legend-import">Intrare din import</li>
-                <li class="sc-legend-low">Stoc redus · cel mult <span id="scLowDays"></span> de zile la ritmul vânzărilor din lună</li>
-                <li class="sc-legend-depleted">Stoc epuizat sau deficit</li>
-            </ul>
-            <p class="sc-help">Apasă pe stocul final al unui produs pentru a-l modifica. <strong>Ajustează</strong> modifică vânzările lunare. <strong>+ Import</strong> adaugă un transport în <a id="scImportRegister" href="/private/importuri">registrul Importuri</a>. Deschide totalul intrărilor pentru a vedea baza lunii și dosarele de transport.</p>
+            <div id="scSummaryInfo">
+                <ul class="sc-legend" aria-label="Legenda culorilor">
+                    <li class="sc-legend-import">Intrare din import</li>
+                    <li class="sc-legend-low" id="scLowStock">Stoc redus</li>
+                    <li class="sc-legend-depleted">Stoc zero sau negativ</li>
+                </ul>
+            </div>
             <p id="scCoverage" hidden></p>
             <div id="scProducts"></div>
         </section>
