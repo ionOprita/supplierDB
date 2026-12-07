@@ -19,6 +19,7 @@ import ro.sellfluence.db.StockImportCosts;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Run with -DstockImports.browser=true when the local Playwright Chromium runtime is available. */
 @EnabledIfSystemProperty(named = "stockImports.browser", matches = "true")
 class StockImportBrowserTest {
-    private static final String BASE = "http://stock.test";
+    private static final String BASE = "https://stock.test";
     private static final String ID = "e8038aae-0481-4756-951b-6d534be5aa05";
     private static final Gson JSON = new Gson();
 
@@ -68,13 +69,15 @@ class StockImportBrowserTest {
                             "finalizedBy", "Ana", "finalizedAt", "2026-12-03T08:30:00Z")));
                 }
                 route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(
-                        JSON.toJson(Map.of("document", saved.get(), "calculation", calculation))));
+                        JSON.toJson(Map.of("document", saved.get(), "calculation", calculation, "plannedMonth", "2026-10"))));
             });
             page.navigate(BASE + "/private/importuri?group=S");
             page.locator("#importWorkflowFilter").selectOption("in_progress");
             page.getByText("Niciun import cu această stare pentru selecția curentă.").waitFor();
             page.locator("#importWorkflowFilter").selectOption("incomplete");
+            page.getByText("Luna planificată · octombrie 2026").waitFor();
             page.getByText("Import 49A").click();
+            assertThat(page.locator("#importState")).containsText("Sosire planificată în octombrie 2026");
             var state = page.locator("#importWorkflow .imports-workflow-badge");
             assertThat(state).hasText("De completat");
             page.locator("summary", new Page.LocatorOptions().setHasText("Vamă și recepție")).click();
@@ -84,6 +87,7 @@ class StockImportBrowserTest {
             nir.fill("NIR-123");
             assertThat(state).hasText("De finalizat");
             assertFalse(page.locator("#transitionImport").isEnabled());
+            assertThat(page.locator("#deleteImport")).isDisabled();
             page.locator("#saveImport").click();
             page.getByText("Salvat", new Page.GetByTextOptions().setExact(true)).waitFor();
             page.getByRole(com.microsoft.playwright.options.AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Finalizează")).click();
@@ -92,6 +96,7 @@ class StockImportBrowserTest {
             assertTrue(page.locator("#importConfirmation").innerText().contains("Ana"));
             assertFalse(nir.isEnabled());
             assertTrue(page.locator("#saveImport").isHidden());
+            assertThat(page.locator("#deleteImport")).isEnabled();
             page.locator("#transitionImport").click();
             assertThat(state).hasText("De finalizat");
             assertTrue(nir.isEnabled());
@@ -179,6 +184,7 @@ class StockImportBrowserTest {
                     new Page.GetByRoleOptions().setName("Import 49A")).waitFor();
             desktop.screenshot(new Page.ScreenshotOptions().setPath(Path.of("target/importuri-register-desktop.png")));
             desktop.locator("#newImport").click();
+            assertThat(desktop.locator("[name='reference']")).hasValue("50");
             desktop.locator("[name='reference']").fill("50B");
             desktop.locator("[name='method']").selectOption("SEA");
             desktop.locator("summary", new Page.LocatorOptions().setHasText("Produse")).click();
@@ -224,6 +230,85 @@ class StockImportBrowserTest {
         }
     }
 
+    @Test
+    void retriesAnAutomaticNumberAndRestoresAnExplicitlyDeletedShipment() {
+        var html = new StringOutput();
+        Server.createJteEngine().render("importuri.jte", Map.of("userName", "Ana", "userRole", "user", "pageTitle", "Importuri"), html);
+        var saved = new AtomicReference<Document>();
+        var creationKey = new AtomicReference<UUID>();
+        var deleted = new AtomicBoolean();
+        var confirmDelete = new AtomicBoolean();
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            page.setDefaultTimeout(5000);
+            route(page, html.toString(), saved);
+            page.onDialog(dialog -> {
+                if (dialog.type().equals("beforeunload")) { dialog.accept(); return; }
+                assertTrue(dialog.message().contains("importul 51 (100 buc.)"));
+                if (confirmDelete.get()) dialog.accept(); else dialog.dismiss();
+            });
+            page.route("**/S/imports", route -> {
+                if (!route.request().method().equals("POST")) { route.fallback(); return; }
+                var doc = JSON.fromJson(route.request().postData(), Document.class);
+                assertFalse(doc.fields().containsKey("reference"));
+                var key = UUID.fromString(route.request().headers().get("idempotency-key"));
+                if (creationKey.compareAndSet(null, key)) {
+                    var fields = new HashMap<>(doc.fields());
+                    fields.put("reference", "51");
+                    saved.set(new Document(UUID.fromString(ID), 1, fields, doc.lines(), doc.transfers(), doc.taric(), doc.invoices()));
+                    route.abort("connectionreset");
+                } else {
+                    assertEquals(creationKey.get(), key);
+                    assertEquals(saved.get().lines(), doc.lines());
+                    route.fulfill(new Route.FulfillOptions().setContentType("application/json")
+                            .setBody(JSON.toJson(new Stored(saved.get(), StockImportCosts.calculate(saved.get())))));
+                }
+            });
+            page.route("**/S/imports/" + ID + "/delete", route -> {
+                assertEquals(1, JsonParser.parseString(route.request().postData()).getAsJsonObject().get("revision").getAsLong());
+                deleted.set(true);
+                route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody("{}"));
+            });
+            page.route("**/S/imports/deleted", route -> route.fulfill(new Route.FulfillOptions().setContentType("application/json")
+                    .setBody(deleted.get() ? JSON.toJson(List.of(Map.of("id", ID, "reference", "51", "units", 100,
+                            "deletedBy", "Ana", "deletedAt", "2026-12-07T08:30:00Z", "expiresAt", "2027-03-07T08:30:00Z",
+                            "revision", 2))) : "[]")));
+            page.route("**/S/imports/" + ID + "/restore", route -> {
+                assertEquals(2, JsonParser.parseString(route.request().postData()).getAsJsonObject().get("revision").getAsLong());
+                deleted.set(false);
+                route.fulfill(new Route.FulfillOptions().setContentType("application/json")
+                        .setBody(JSON.toJson(new Stored(saved.get(), StockImportCosts.calculate(saved.get())))));
+            });
+
+            page.navigate(BASE + "/private/importuri?group=S");
+            page.locator("#deletedImportsLink").click();
+            assertThat(page.locator("#deletedImportsList")).containsText("Nu există importuri șterse");
+            page.locator("#backToImports").click();
+            page.locator("#newImport").click();
+            assertThat(page.getByLabel("Referință import")).hasValue("50");
+            page.locator("summary", new Page.LocatorOptions().setHasText("Produse")).click();
+            page.getByText("Adaugă produs manual").click();
+            page.locator("[name='model']").fill("Trimmer 1.0");
+            page.locator("[name='quantity']").fill("100");
+            page.locator("#saveImport").click();
+            assertThat(page.locator("#importSaveStatus")).containsText("Salvarea nu a fost confirmată");
+            page.reload();
+            assertThat(page.locator("#importSaveStatus")).containsText("Salvarea anterioară");
+            page.locator("#saveImport").click();
+            assertThat(page.locator("#importHeading")).hasText("Import 51");
+            page.locator("#deleteImport").click();
+            assertFalse(deleted.get());
+            confirmDelete.set(true);
+            page.locator("#deleteImport").click();
+            assertThat(page.locator("#deletedImportsList")).containsText("Import 51");
+            assertThat(page.locator("#deletedImportsList")).containsText("Ana");
+            page.getByRole(com.microsoft.playwright.options.AriaRole.BUTTON,
+                    new Page.GetByRoleOptions().setName("Restabilește importul 51")).click();
+            assertThat(page.locator("#importNotice a")).hasAttribute("href", "/private/importuri?group=S&import=" + ID);
+            assertThat(page.locator("#deletedImportsList")).containsText("Nu există importuri șterse");
+        }
+    }
+
     private static void route(Page page, String html, AtomicReference<Document> saved) {
         page.route("**/*", route -> {
             var request = route.request();
@@ -243,6 +328,7 @@ class StockImportBrowserTest {
                         [{"key":"S","companies":["Sellfusion SRL"]},{"key":"K","companies":["Koppel SRL"]}]
                         """;
                 case "/app/stocuri/K/imports" -> "[]";
+                case "/app/stocuri/S/imports/next-reference" -> "{\"reference\":\"50\"}";
                 case "/app/stocuri/S/products" -> """
                         [{"productCode":"ABC","model":"Generator","pnk":"PNK1","dutyRate":"0.03",
                           "packing":{"SEA":{"piecesPerCarton":"2"},"AIR":{"piecesPerCarton":"4"}}}]
@@ -251,7 +337,7 @@ class StockImportBrowserTest {
                 case "/app/stocuri/S/imports" -> {
                     if (request.method().equals("GET")) yield """
                             [{"id":"%s","reference":"49A","sellingCompany":"Sellfusion SRL","status":"Livrat",
-                              "workflow":{"state":"incomplete","missing":[]},"units":0}]
+                              "workflow":{"state":"incomplete","missing":[]},"units":0,"plannedMonth":"2026-10"}]
                             """.formatted(ID);
                     var doc = JSON.fromJson(request.postData(), Document.class).version(UUID.fromString(ID), 1);
                     saved.set(doc);

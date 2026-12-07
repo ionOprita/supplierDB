@@ -6,7 +6,10 @@ import ro.sellfluence.db.StockImport.Invoice;
 import ro.sellfluence.db.StockImport.Source;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
 
 import java.sql.DriverManager;
 import java.util.List;
@@ -45,7 +48,33 @@ class StockImportTableIntegrationTest {
             }
             EmagMirrorDBVersion55.version55(db);
             EmagMirrorDBVersion56.version56(db);
+            EmagMirrorDBVersion57.version57(db);
             EmagMirrorDBVersion59.version59(db);
+            EmagMirrorDBVersion62.version62(db);
+            // A later worksheet column can continue at 77 after a historical "732".
+            // Populate separate groups before upgrading so the existing register tests still start empty.
+            try (var s = db.createStatement()) {
+                s.execute("""
+                        INSERT INTO stock_import(id,revision,vendor_group,fields,source_book,source_tab,source_key,
+                            source_column,source_fingerprint,source_revision)
+                        VALUES (gen_random_uuid(),1,'historicK','{"reference":"732"}','wb',1,'732',10,'v1',1),
+                               (gen_random_uuid(),1,'historicK','{"reference":"77"}','wb',1,'77',20,'v1',1),
+                               (gen_random_uuid(),1,'historicS','{"reference":"55"}','wb',1,'55',30,'v1',1);
+                        INSERT INTO stock_import(id,revision,vendor_group,fields,units)
+                        VALUES ('00000000-0000-0000-0000-000000000001',1,'historicS','{"title":"Trimmer 1.0"}',100)
+                        """);
+            }
+            EmagMirrorDBVersion63.version63(db);
+            assertEquals("78", StockImportReferences.next(db,"historicK"));
+            assertEquals("57", StockImportReferences.next(db,"historicS"));
+            try (var s = db.createStatement(); var r = s.executeQuery("""
+                    SELECT fields->>'reference',units FROM stock_import
+                    WHERE id='00000000-0000-0000-0000-000000000001'
+                    """)) {
+                assertTrue(r.next());
+                assertEquals("56",r.getString(1));
+                assertEquals(100,r.getInt(2));
+            }
             var input = List.of(src("49A",13,"v1"));
             var first = StockImportTable.reconcile(db,"S","wb",1,input,false);
             assertEquals(1,first.inserted());

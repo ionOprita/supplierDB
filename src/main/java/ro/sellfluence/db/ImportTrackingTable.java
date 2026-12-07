@@ -50,7 +50,7 @@ public final class ImportTrackingTable {
         String sql = """
                 SELECT i.id,r.provider,r.kind,r.number,r.state,r.status,r.eta_from,r.eta_to,r.port,
                        r.delivered_on,r.tracking_url,r.updated_at,r.message,
-                """ + STALE + " AS stale FROM stock_import i JOIN stock_tracking_reference r ON r.id=i.tracking_reference_id WHERE " + predicate;
+                """ + STALE + " AS stale FROM stock_import i JOIN stock_tracking_reference r ON r.id=i.tracking_reference_id WHERE i.deleted_at IS NULL AND " + predicate;
         var result = new LinkedHashMap<UUID,View>();
         try (var s = c.prepareStatement(sql)) {
             s.setObject(1,value);
@@ -78,7 +78,7 @@ public final class ImportTrackingTable {
         if (Objects.equals(clean(previous),clean(current))) return;
         try (var s = c.prepareStatement("""
                 UPDATE stock_import SET tracking_auto_arrival=NULL, tracking_arrival_locked=TRUE
-                WHERE id=? AND finalized_at IS NULL
+                WHERE id=? AND finalized_at IS NULL AND deleted_at IS NULL
                 """)) {
             s.setObject(1,id);
             s.executeUpdate();
@@ -94,7 +94,7 @@ public final class ImportTrackingTable {
         boolean twoStops;
         try (var s = c.prepareStatement("""
                 SELECT tracking_reference_id, lower(btrim(fields->>'twoStop'))='da' AS two_stops
-                FROM stock_import WHERE id=? AND finalized_at IS NULL FOR UPDATE
+                FROM stock_import WHERE id=? AND finalized_at IS NULL AND deleted_at IS NULL FOR UPDATE
                 """)) {
             s.setObject(1,id);
             try (var row = s.executeQuery()) {
@@ -163,7 +163,7 @@ public final class ImportTrackingTable {
                     SELECT r.id FROM stock_tracking_reference r WHERE r.next_check <= CURRENT_TIMESTAMP
                       AND (lease_until IS NULL OR lease_until <= CURRENT_TIMESTAMP)
                       AND EXISTS (SELECT 1 FROM stock_import i WHERE i.tracking_reference_id=r.id AND i.finalized_at IS NULL
-                                  AND NOT i.tracking_needs_review)
+                                  AND i.deleted_at IS NULL AND NOT i.tracking_needs_review)
                     ORDER BY r.next_check,r.id LIMIT 1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE stock_tracking_reference r SET lease_token=?,lease_until=CURRENT_TIMESTAMP+interval '10 minutes'
@@ -222,12 +222,12 @@ public final class ImportTrackingTable {
         return true;
     }
 
-    private static int applyDelivery(Connection c, UUID reference, UUID importId, boolean bumpRevision) throws SQLException {
+    static int applyDelivery(Connection c, UUID reference, UUID importId, boolean bumpRevision) throws SQLException {
         String sql = """
                 UPDATE stock_import i SET fields=jsonb_set(i.fields,'{arrivalDate}',to_jsonb(r.delivered_on::text)),
                     tracking_auto_arrival=r.delivered_on, revision=i.revision+?
                 FROM stock_tracking_reference r WHERE r.id=? AND i.tracking_reference_id=r.id AND r.provider='17TRACK'
-                  AND i.finalized_at IS NULL AND NOT i.tracking_arrival_locked AND r.delivered_on IS NOT NULL
+                  AND i.finalized_at IS NULL AND i.deleted_at IS NULL AND NOT i.tracking_arrival_locked AND r.delivered_on IS NOT NULL
                   AND COALESCE(lower(btrim(i.fields->>'twoStop')),'') <> 'da'
                   AND NULLIF(btrim(i.fields->>'arrivalDate'),'') IS NULL AND NOT
                 """ + STALE + (importId == null ? "" : " AND i.id=?");

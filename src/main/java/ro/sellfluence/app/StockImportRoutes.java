@@ -45,7 +45,7 @@ final class StockImportRoutes {
             return records.stream().filter(row -> {
                 var tracking = row.tracking();
                 return matches(query, row.reference(), row.title(), row.sellingCompany(), row.orderDate(), row.arrivalDate(),
-                        row.eta(), row.method(), row.status()) || tracking != null && matches(query, tracking.number(),
+                        row.eta(), row.plannedMonth(), row.method(), row.status()) || tracking != null && matches(query, tracking.number(),
                         tracking.port(), tracking.etaFrom(), tracking.etaTo(), tracking.deliveredOn());
             }).toList();
         }));
@@ -56,6 +56,9 @@ final class StockImportRoutes {
             return products.stream().filter(row -> matches(query, row.productCode(), row.name(), row.model(), row.pnk()))
                     .toList();
         }));
+        app.get(IMPORTS + "/next-reference", ctx -> respond(ctx, 200,
+                () -> Map.of("reference", table.nextReference(ctx.pathParam("group")))));
+        app.get(IMPORTS + "/deleted", ctx -> respond(ctx, 200, () -> table.trash().list(ctx.pathParam("group"))));
         app.get(RECORD, ctx -> respond(ctx, 200, () -> table.get(ctx.pathParam("group"), recordId(ctx))));
         app.post(GROUP + "/calculate", ctx -> respond(ctx, 200,
                 () -> table.preview(ctx.pathParam("group"), readDocument(ctx)).calculation()));
@@ -63,7 +66,16 @@ final class StockImportRoutes {
             var document = readDocument(ctx);
             if (document.id() != null || document.revision() != 0)
                 throw new IllegalArgumentException("Un import nou trebuie să aibă revizia 0 și să nu aibă un ID.");
-            return table.save(ctx.pathParam("group"), document);
+            var key = ctx.header("Idempotency-Key");
+            if (key == null) return table.save(ctx.pathParam("group"), document);
+            UUID requestId;
+            try {
+                requestId = UUID.fromString(key);
+                if (!requestId.toString().equalsIgnoreCase(key)) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException invalid) {
+                throw new IllegalArgumentException("Identificatorul cererii de creare este invalid.");
+            }
+            return table.create(ctx.pathParam("group"), document, requestId);
         }));
         app.put(RECORD, ctx -> respond(ctx, 200, () -> {
             var document = readDocument(ctx);
@@ -71,13 +83,23 @@ final class StockImportRoutes {
                 throw new IllegalArgumentException("ID-ul sau revizia importului nu corespunde înregistrării.");
             return table.save(ctx.pathParam("group"), document);
         }));
-        app.post(RECORD + "/finalize", ctx -> transition(ctx, table, true));
-        app.post(RECORD + "/reopen", ctx -> transition(ctx, table, false));
+        app.post(RECORD + "/finalize", ctx -> transition(ctx,
+                (group, id, revision, actor) -> table.setFinalized(group, id, revision, actor, true)));
+        app.post(RECORD + "/reopen", ctx -> transition(ctx,
+                (group, id, revision, actor) -> table.setFinalized(group, id, revision, actor, false)));
+        app.post(RECORD + "/delete", ctx -> transition(ctx, table.trash()::delete));
+        app.post(RECORD + "/restore", ctx -> transition(ctx,
+                (group, id, revision, actor) -> table.trash().restore(group, id, revision)));
     }
 
     private record Revision(long revision) {}
 
-    private static void transition(Context ctx, StockImportTable table, boolean finalize) {
+    @FunctionalInterface
+    private interface Transition {
+        Object apply(String group, UUID id, long revision, String employee) throws SQLException;
+    }
+
+    private static void transition(Context ctx, Transition action) {
         Object principal = ctx.sessionAttribute("user");
         if (!(principal instanceof PassKey.User employee)
                 || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
@@ -86,7 +108,7 @@ final class StockImportRoutes {
         }
         respond(ctx, 200, () -> {
             Revision body = readJson(ctx, Revision.class);
-            return table.setFinalized(ctx.pathParam("group"), recordId(ctx), body.revision(), employee.username(), finalize);
+            return action.apply(ctx.pathParam("group"), recordId(ctx), body.revision(), employee.username());
         });
     }
 

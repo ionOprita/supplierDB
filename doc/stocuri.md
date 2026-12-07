@@ -1,6 +1,6 @@
 # Stocuri
 
-Open **Stocuri → Categorii** to see how many units of a product are expected to remain each month. Open **Stocuri → Importuri** to record a shipment, track its delivery, and calculate its landed cost. To include incoming units in the forecast, save the planned total in the product's month cell, or update the category worksheet and reimport its snapshot. [Category report inputs](../src/main/java/ro/sellfluence/db/StockCategoryTable.java) · [Shipment register](../src/main/java/ro/sellfluence/db/StockImportTable.java)
+Open **Stocuri → Categorii** to see expected stock by product and month. Use **+ Import** to add a shipment to the forecast and create its dossier in **Stocuri → Importuri**, where you can track delivery and calculate its landed cost. [Category report inputs](../src/main/java/ro/sellfluence/db/StockCategoryTable.java) · [Shipment register](../src/main/java/ro/sellfluence/db/StockImportTable.java)
 
 ## Stock categories and monthly estimates
 
@@ -11,7 +11,7 @@ Choose the vendor group, category and starting month. **Sinteză lunară** shows
 | Field | Source or calculation |
 | --- | --- |
 | Opening stock | The previous month's employee closing count takes priority. Otherwise use the physical count for the first of this month from the workbook's `Stoc la data` tab, then the previous closing balance. Only inventory dates already reached qualify. |
-| Importuri | Incoming units from the category sheet, replaced by the employee's planned total when present. |
+| Importuri | Monthly base + units from the linked shipments. A saved manual base takes precedence over the worksheet value. |
 | Retrageri and Corecții | Signed worksheet withdrawals and stock corrections. A saved employee correction replaces the sheet correction. Unspecified movements contribute zero. |
 | Calculated closing | `opening stock + imports + signed withdrawals + signed correction − demand`. It stays blank if either opening stock or demand is unknown. |
 | Stoc final | The employee's physical closing count takes priority, followed by the physical count at the start of the next month when that date has arrived. Otherwise use the calculated closing. A physical count establishes a new starting point for the following projections. |
@@ -35,16 +35,20 @@ Green marks an incoming shipment. Red marks zero or negative closing stock. Yell
 
 | Edit | When and how it takes effect |
 | --- | --- |
-| **Import** · Planned arrivals | Current or future month. Enter the **total incoming units**. Zero means no arrival. Restore the worksheet value to discard an override. |
+| **+ Import** · New shipment | Select the expected arrival month and enter the units in this shipment. Saving creates a numbered **De completat** dossier and shows a link to it. To correct a quantity, open the dossier and edit its product line. |
 | **Corecție** · Signed stock correction | Current or past month. Enter the **replacement total**. If the current correction is −2 and three more damaged units must be removed, enter −5. Include each movement once. Zero cancels the correction, and restoring the worksheet value discards the override. |
 | **Valori reale** · Verified sales | Past or current month. For a count recorded during the current month, effective sales become `verified count + current database sales − database sales at measurement`, floored at zero. The raw eMAG total remains visible. |
 | **Valori reale** · Physical closing stock | Enter a nonnegative count beginning on the last calendar day of that month. Clearing a measurement restores the underlying calculation or worksheet count. |
 
-Edits apply to one group, category, PNK and month. If another employee saves first, reload the newer revision before editing. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
+For example, with a monthly base of 10, adding shipments of 350 and 50 gives **410 incoming units**. Correcting the first shipment to 340 changes the total to **400**. The month breakdown shows the base separately and lets you adjust it or restore the worksheet value. Count each shipment once. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
 
 ## Import dossiers and landed cost
 
-In **Importuri**, select the group and the selling company, give the shipment a reference, then save its dossier. The form groups inputs into transport details, products and packing, payments and invoices, and customs and receiving. Product quantities are pieces, purchase prices are USD per piece, and the saved packing measurements belong to this shipment. Use signed quantities for product corrections and signed transfer amounts for refunds. Transfers record purchase, freight, duty or VAT, with a date, reference and RON/USD rate. Customs fields include DVI, NIR and TARIC entries. [Editor fields](../src/main/resources/static/js/importuri.js) · [Document and line fields](../src/main/java/ro/sellfluence/db/StockImport.java)
+**Categorii** and **Importuri** share each group's reference series. Accept the suggested number or enter your own reference, such as **49B** after **49A**. The next suggestion is **50**. New dossiers appear first in the register.
+
+**Șterge importul** moves a dossier to **Importuri șterse** after confirmation. Its reference stays reserved and linked units drop out of the category forecast. **Restabilește** returns the dossier, its previous status and its units. Restoration is available for three calendar months from deletion. Expired dossiers are permanently removed.
+
+In the dossier, quantities are pieces, purchase prices are USD per piece, and packing measurements belong to this shipment. Use signed quantities for corrections and signed transfer amounts for refunds. Transfers record purchase, freight, duty or VAT, with a date, reference and RON/USD rate. Customs fields include DVI, NIR and TARIC entries. [Editor fields](../src/main/resources/static/js/importuri.js) · [Document and line fields](../src/main/java/ro/sellfluence/db/StockImport.java)
 
 **De completat** lists the missing data. An undelivered dossier becomes **În curs** when it has a reference, company, order date, transport status and at least one product. Every line needs a model, PNK or product code, plus a quantity and unit price. For **Livrat**, enter the actual delivery date and NIR and complete the cost calculation. **De finalizat** means an employee can confirm the saved dossier. **Finalizat** records the employee and time and locks edits until the dossier is reopened. [Dossier rules](../src/main/java/ro/sellfluence/db/StockImportWorkflow.java)
 
@@ -69,7 +73,7 @@ For the pilot, set `TRACK17_API_TOKEN` or `SHIPSGO_API_TOKEN` in the process env
 
 ## Refreshing the source data
 
-Use a database with the Stocuri migrations applied, including migration 61 for category plans and stock corrections. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
+Use a database with the Stocuri migrations applied through version 63 for reference numbering and recoverable deletions. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
 
 ### Importuri register
 

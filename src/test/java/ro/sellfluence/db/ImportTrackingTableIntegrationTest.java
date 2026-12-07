@@ -8,7 +8,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
 import ro.sellfluence.tracking.ImportTrackingProviders;
 import ro.sellfluence.tracking.ImportTrackingReference;
 import ro.sellfluence.tracking.ImportTrackingRunner;
@@ -53,6 +56,9 @@ class ImportTrackingTableIntegrationTest {
         EmagMirrorDBVersion56.version56(sql);
         insert("historical","{\"tracking\":\"TEST00000\"}");
         EmagMirrorDBVersion59.version59(sql);
+        EmagMirrorDBVersion57.version57(sql);
+        EmagMirrorDBVersion62.version62(sql);
+        EmagMirrorDBVersion63.version63(sql);
         sql.commit();
         var config = new HikariConfig();
         config.setJdbcUrl(url);
@@ -128,6 +134,43 @@ class ImportTrackingTableIntegrationTest {
         assertNull(arrival(auto));
         assertFalse(ImportTrackingTable.bind(sql,manual,null));
         assertEquals("2026-05-10",arrival(manual));
+    }
+
+    @Test
+    void deletedImportsPausePollingAndResumeSharedDeliveries() throws Exception {
+        var first = enrolled("A","{\"orderDate\":\"2026-03-01\"}",PARCEL);
+        sql.commit();
+        var trash = new StockImportTrash(new DB(pool));
+        var removed = trash.delete("A", first, 1, "Ana");
+        assertTrue(jobs.claim().isEmpty());
+        assertNull(ImportTrackingTable.view(sql,first));
+
+        var shared = enrolled("B","{\"orderDate\":\"2026-03-01\"}",PARCEL);
+        sql.commit();
+        var provider = new TestProvider(DELIVERED);
+        ImportTrackingRunner.run(jobs,provider);
+        ImportTrackingRunner.run(jobs,provider);
+        assertEquals(ARRIVAL.toString(), arrival(shared));
+        assertNull(arrival(first));
+        assertEquals(ARRIVAL.toString(), trash.restore("A", first, removed.revision()).document().fields().get("arrivalDate"));
+        assertEquals(1, provider.registrations);
+
+        removed = trash.delete("A", first, removed.revision() + 1, "Ana");
+        expire(removed.id());
+        assertEquals(1, trash.purgeExpired());
+        assertEquals("COMPLETE", ImportTrackingTable.view(sql,shared).state());
+        var remaining = trash.delete("B", shared, 2, "Ana");
+        expire(remaining.id());
+        assertEquals(1, trash.purgeExpired());
+        try (var s = sql.createStatement(); var rows = s.executeQuery("SELECT count(*) FROM stock_tracking_reference")) {
+            assertTrue(rows.next());
+            assertEquals(0,rows.getInt(1));
+        }
+    }
+
+    private void expire(UUID importId) throws SQLException {
+        update("UPDATE stock_import SET deleted_at=now()-interval '4 months', expires_at=now()-interval '1 month' WHERE id=?", importId);
+        sql.commit();
     }
 
     @Test

@@ -4,6 +4,7 @@ import io.javalin.http.Context;
 import io.javalin.router.JavalinDefaultRoutingApi;
 import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.StockCategoryTable;
+import ro.sellfluence.db.StockImportTable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.MapperFeature;
@@ -32,14 +33,19 @@ final class StockCategoryRoutes {
         app.put(CATEGORY + "/observations", ctx -> edit(ctx, StockCategoryTable.Measurement.class, table::measure));
         app.put(CATEGORY + "/planned-imports", ctx -> edit(ctx, StockCategoryTable.ImportPlan.class, table::planImports));
         app.put(CATEGORY + "/offset", ctx -> edit(ctx, StockCategoryTable.Offset.class, table::adjustOffset));
+        app.post(CATEGORY + "/shipments", ctx -> employeeWrite(ctx, StockCategoryTable.ShipmentRequest.class, table::createShipment));
     }
 
     @FunctionalInterface
-    private interface Edit<T> {
-        long save(String group, int id, T body, String actor) throws SQLException;
+    private interface Write<T, R> {
+        R save(String group, int id, T body, String actor) throws SQLException;
     }
 
-    private static <T> void edit(Context ctx, Class<T> type, Edit<T> action) {
+    private static <T> void edit(Context ctx, Class<T> type, Write<T, Long> action) {
+        employeeWrite(ctx, type, (group, id, body, actor) -> Map.of("revision", action.save(group, id, body, actor)));
+    }
+
+    private static <T> void employeeWrite(Context ctx, Class<T> type, Write<T, ?> action) {
         Object user = ctx.sessionAttribute("user");
         if (!(user instanceof PassKey.User employee)
                 || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
@@ -56,7 +62,7 @@ final class StockCategoryRoutes {
             } catch (JacksonException invalid) {
                 throw new IllegalArgumentException("Valorile trimise nu au un format valid.");
             }
-            return Map.of("revision", action.save(ctx.pathParam("group"), id(ctx), input, employee.username()));
+            return action.save(ctx.pathParam("group"), id(ctx), input, employee.username());
         });
     }
 
@@ -81,6 +87,8 @@ final class StockCategoryRoutes {
             ctx.status(404).json(Map.of("error", "Categoria sau produsul nu a fost găsit."));
         } catch (StockCategoryTable.Conflict conflict) {
             ctx.status(409).json(Map.of("error", "Valoarea a fost modificată între timp. Reîncarcă datele."));
+        } catch (StockImportTable.Conflict conflict) {
+            ctx.status(409).json(Map.of("error", conflict.getMessage()));
         } catch (IllegalArgumentException invalid) {
             ctx.status(400).json(Map.of("error", invalid.getMessage()));
         } catch (SQLException error) {

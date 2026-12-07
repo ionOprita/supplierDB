@@ -11,6 +11,7 @@
                 </select>
             </label>
             <a id="newImport" class="imports-add" hidden>Adaugă import</a>
+            <a id="deletedImportsLink" hidden>Importuri șterse</a>
             <a id="backToImports" hidden>Înapoi la registru</a>
         </div>
         <div id="importNotice" role="status" aria-live="polite"></div>
@@ -27,6 +28,11 @@
             </div>
             <div id="importsList"></div>
         </section>
+        <section id="importsTrash" hidden aria-labelledby="importsTrashHeading">
+            <h2 id="importsTrashHeading">Importuri șterse</h2>
+            <p>Poți restabili un import timp de trei luni de la ștergere.</p>
+            <div id="deletedImportsList"></div>
+        </section>
         <form id="importEditor" hidden>
             <div class="imports-savebar">
                 <div>
@@ -39,6 +45,7 @@
                     <span id="importSaveStatus" role="status" aria-live="polite"></span>
                     <button id="saveImport" type="submit" class="primary-action">Salvează</button>
                     <button id="transitionImport" type="button" hidden></button>
+                    <button id="deleteImport" type="button" hidden>Șterge importul</button>
                 </div>
             </div>
             <div id="importSections"></div>

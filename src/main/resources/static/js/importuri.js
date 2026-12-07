@@ -5,6 +5,7 @@ const METHODS = ['AIR', 'RAIL', 'SEA', 'TRUCK'];
 const STATUS = ['Comandat', 'Expediat', 'In vama', 'Livrat'];
 const WORKFLOW_LABELS = {incomplete: 'De completat', in_progress: 'În curs', ready: 'De finalizat', finalized: 'Finalizat'};
 const confirmationTime = new Intl.DateTimeFormat('ro-RO', {dateStyle: 'medium', timeStyle: 'short'});
+const arrivalMonth = new Intl.DateTimeFormat('ro-RO', {month: 'long', year: 'numeric', timeZone: 'UTC'});
 const PAYMENTS = {purchase: 'Achiziție', freight: 'Transport', duty: 'Taxă vamală', vat: 'TVA'};
 const CHECKS = [
   ['defects', 'Defecte raportate și soluționate'], ['manual', 'Manual sau artwork pregătit'],
@@ -21,12 +22,16 @@ export function pageLink(group, id) {
   return '/private/importuri?' + params;
 }
 
+function trashLink(group) {
+  return pageLink(group) + '&view=deleted';
+}
+
 export function searchRegister(rows, query, state = '') {
   const normalize = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('ro');
   const term = normalize(query.trim());
   return rows.filter(row => (!state || row.workflow?.state === state) &&
     [row.reference, row.title, row.sellingCompany, row.status, row.method, WORKFLOW_LABELS[row.workflow?.state],
-      row.orderDate, row.eta, row.arrivalDate, row.units, row.tracking?.number, row.tracking?.port,
+      row.orderDate, row.eta, row.arrivalDate, row.plannedMonth, row.units, row.tracking?.number, row.tracking?.port,
       row.tracking?.etaFrom, row.tracking?.etaTo, row.tracking?.deliveredOn].some(value => normalize(value).includes(term)));
 }
 
@@ -184,9 +189,10 @@ function workflowBadge(state) {
   return badge;
 }
 
-async function request(url, method = 'GET', payload) {
+async function request(url, method = 'GET', payload, requestId) {
   const headers = {Accept: 'application/json'};
   if (payload) headers['Content-Type'] = 'application/json';
+  if (requestId) headers['Idempotency-Key'] = requestId;
   const res = await fetch(url, {method, headers, body: payload ? JSON.stringify(payload) : undefined});
   if (!res.ok) {
     const failure = await res.json().catch(() => ({}));
@@ -219,6 +225,7 @@ function main() {
   const editor = byId('importEditor');
   const saveButton = byId('saveImport');
   const transitionButton = byId('transitionImport');
+  const deleteButton = byId('deleteImport');
   const saveStatus = byId('importSaveStatus');
   const sections = byId('importSections');
   const costs = byId('importCosts');
@@ -226,9 +233,11 @@ function main() {
   const filter = byId('importWorkflowFilter');
   const params = new URLSearchParams(location.search);
   const requestedGroup = params.get('group');
-  let group, draft, workflow, trackingSnapshot, trackingFields, catalog = [], catalogLoaded = false, register = [];
+  let group, draft, workflow, trackingSnapshot, trackingFields, plannedMonth, catalog = [], catalogLoaded = false, register = [];
   let dirty = false, saving = false, conflict = false, calcVersion = 0, timer;
+  let referenceSuggestion = '', pendingCreate, savedUnits;
   const endpoint = () => API + '/' + encodeURIComponent(group.key);
+  const pendingKey = () => 'stock-import-create:' + group.key;
   const setSavedState = text => {
     saveStatus.textContent = text;
     delete saveStatus.dataset.error;
@@ -236,6 +245,8 @@ function main() {
 
   function readStored(stored) {
     draft = stored.document;
+    plannedMonth = stored.plannedMonth;
+    savedUnits = stored.calculation.totals.units;
     trackingSnapshot = stored.tracking;
     trackingFields = {...draft.fields};
     workflow = stored.calculation.workflow;
@@ -257,10 +268,11 @@ function main() {
 
   function updateHeading() {
     byId('importHeading').textContent = draft.fields.reference ? 'Import ' + draft.fields.reference :
-      (draft.id ? 'Import fără referință' : 'Import nou');
+      (draft.id ? draft.fields.title || 'Import fără referință' : 'Import nou');
     const state = byId('importState');
     state.textContent = GROUP_NAMES[group.key] || group.key;
     if (draft.fields.status) state.append(document.createTextNode(' · '), statusBadge(draft.fields.status));
+    if (plannedMonth) state.append(' · Sosire planificată în ' + arrivalMonth.format(new Date(plannedMonth + '-01T00:00:00Z')));
   }
 
   function updateWorkflow() {
@@ -279,7 +291,9 @@ function main() {
       confirmation.textContent = 'Salvează modificările pentru a finaliza dosarul.';
     }
     saveButton.hidden = finalized;
-    saveButton.disabled = !dirty || saving || conflict || finalized;
+    saveButton.disabled = (!dirty && Boolean(draft.id)) || saving || conflict || finalized;
+    deleteButton.hidden = !draft.id;
+    deleteButton.disabled = dirty || saving || conflict;
     transitionButton.hidden = !finalized && state !== 'ready';
     transitionButton.textContent = finalized ? 'Redeschide' : 'Finalizează';
     transitionButton.disabled = !draft.id || dirty || saving || conflict;
@@ -331,7 +345,9 @@ function main() {
     costs.textContent = 'Se recalculează…';
     timer = setTimeout(async () => {
       try {
-        const calculation = await request(endpoint() + '/calculate', 'POST', draft);
+        const preview = !draft.id && referenceSuggestion && !draft.fields.reference
+          ? {...draft, fields: {...draft.fields, reference: referenceSuggestion}} : draft;
+        const calculation = await request(endpoint() + '/calculate', 'POST', preview);
         if (version === calcVersion) showCalculation(calculation);
       } catch (error) {
         if (version !== calcVersion) return;
@@ -352,12 +368,13 @@ function main() {
     const {wrap, body} = table(headers, 'imports-register-table');
     for (const entry of visible) {
       const row = body.insertRow();
-      const link = node('a', entry.reference ? 'Import ' + entry.reference : 'Fără referință', 'imports-reference');
+      const link = node('a', entry.reference ? 'Import ' + entry.reference : entry.title || 'Fără referință', 'imports-reference');
       link.href = pageLink(group.key, entry.id);
       const first = row.insertCell();
       first.append(link);
-      if (entry.title) first.append(node('span', entry.title, 'imports-subtext'));
+      if (entry.title && entry.reference) first.append(node('span', entry.title, 'imports-subtext'));
       const delivery = deliveryDates(entry.arrivalDate, entry.eta, entry.tracking, null);
+      if (entry.plannedMonth) delivery.push(['Luna planificată', arrivalMonth.format(new Date(entry.plannedMonth + '-01T00:00:00Z'))]);
       [entry.sellingCompany, entry.status, entry.workflow?.state, calendarDay(entry.orderDate), null, metric(entry.units)].forEach((value, index) => {
         const cell = row.insertCell();
         if (index === 1 && value) cell.append(statusBadge(value));
@@ -374,6 +391,8 @@ function main() {
   async function openRegister() {
     byId('newImport').href = pageLink(group.key, 'new');
     byId('newImport').hidden = false;
+    byId('deletedImportsLink').href = trashLink(group.key);
+    byId('deletedImportsLink').hidden = false;
     signal('Se încarcă registrul…');
     try {
       register = await request(endpoint() + '/imports');
@@ -382,6 +401,59 @@ function main() {
       signal('');
     } catch (error) {
       signal(error.message, openRegister);
+    }
+  }
+
+  async function openTrash(restored) {
+    const back = byId('backToImports');
+    back.href = pageLink(group.key);
+    back.hidden = false;
+    const holder = byId('deletedImportsList');
+    signal('Se încarcă importurile șterse…');
+    try {
+      const entries = await request(endpoint() + '/imports/deleted');
+      if (entries.length) {
+        const headers = ['Import', 'Bucăți', 'Șters de', 'Data ștergerii', 'Ștergere definitivă', ''];
+        const {wrap, body} = table(headers, 'imports-register-table');
+        for (const entry of entries) {
+          const row = body.insertRow();
+          const first = row.insertCell();
+          first.textContent = 'Import ' + entry.reference;
+          if (entry.title) first.append(node('span', entry.title, 'imports-subtext'));
+          for (const value of [metric(entry.units), entry.deletedBy, confirmationTime.format(new Date(entry.deletedAt)),
+              confirmationTime.format(new Date(entry.expiresAt))]) {
+            const cell = row.insertCell();
+            cell.dataset.label = headers[cell.cellIndex];
+            cell.textContent = value;
+          }
+          const restore = button('Restabilește', async () => {
+            holder.inert = true;
+            try {
+              const saved = await request(endpoint() + '/imports/' + encodeURIComponent(entry.id) + '/restore',
+                'POST', {revision: entry.revision});
+              await openTrash(saved.document);
+            } catch (error) {
+              signal(error.message, () => openTrash());
+            } finally {
+              holder.inert = false;
+            }
+          });
+          restore.setAttribute('aria-label', 'Restabilește importul ' + entry.reference);
+          row.insertCell().append(restore);
+        }
+        holder.replaceChildren(wrap);
+      } else {
+        holder.replaceChildren(node('p', 'Nu există importuri șterse în acest grup.', 'imports-empty'));
+      }
+      byId('importsTrash').hidden = false;
+      signal('');
+      if (restored) {
+        const link = node('a', 'Deschide dosarul');
+        link.href = pageLink(group.key, restored.id);
+        notice.replaceChildren('Import ' + restored.fields.reference + ' restabilit · ', link);
+      }
+    } catch (error) {
+      signal(error.message, () => openTrash(restored));
     }
   }
 
@@ -413,12 +485,14 @@ function main() {
         input.step = key === 'transitDays' ? '1' : 'any';
       }
     }
-    input.value = owner[key] ?? '';
+    const automaticReference = owner === draft.fields && key === 'reference' && !draft.id;
+    input.value = owner[key] ?? (automaticReference ? referenceSuggestion : '');
+    if (automaticReference) input.placeholder = referenceSuggestion || 'Automat';
     input.name = key;
     input.required = key === 'reference' && draft.invoices.includes(owner);
     label.append(input);
     input.addEventListener(type === 'select' ? 'change' : 'input', () => {
-      if (input.value === '') delete owner[key];
+      if (input.value === '' || (automaticReference && input.value.trim() === referenceSuggestion)) delete owner[key];
       else owner[key] = input.value;
       after?.();
       changed();
@@ -814,9 +888,17 @@ function main() {
     signal('Se încarcă importul…');
     try {
       if (id === 'new') {
-        draft = newDocument();
-        if (group.key === 'S') draft.fields.vatRate = '0.21';
-        if (group.companies.length === 1) draft.fields.sellingCompany = group.companies[0];
+        pendingCreate = JSON.parse(sessionStorage.getItem(pendingKey()));
+        if (pendingCreate) {
+          draft = pendingCreate.document;
+          sections.inert = true;
+          setSavedState('Salvarea anterioară nu a fost confirmată. Apasă „Salvează” pentru același import.');
+        } else {
+          draft = newDocument();
+          if (group.key === 'S') draft.fields.vatRate = '0.21';
+          if (group.companies.length === 1) draft.fields.sellingCompany = group.companies[0];
+          referenceSuggestion = (await request(endpoint() + '/imports/next-reference')).reference;
+        }
       } else {
         const saved = await request(endpoint() + '/imports/' + encodeURIComponent(id));
         readStored(saved);
@@ -829,15 +911,46 @@ function main() {
       if (!draft.id) scheduleCalculation();
       updateWorkflow();
     } catch (error) {
-      signal(error.message, () => openDocument(id));
+      if (error.status === 404 && id !== 'new') {
+        signal(error.message + ' ');
+        const deleted = node('a', 'Vezi importurile șterse');
+        deleted.href = trashLink(group.key);
+        notice.append(deleted);
+      } else {
+        signal(error.message, () => openDocument(id));
+      }
     }
   }
 
   async function save(event) {
     event.preventDefault();
-    if (!dirty || saving || conflict || workflow?.state === 'finalized') return;
+    if ((!dirty && draft.id) || saving || conflict || workflow?.state === 'finalized') return;
     const url = endpoint() + '/imports' + (draft.id ? '/' + encodeURIComponent(draft.id) : '');
     await submitChange(url, draft.id ? 'PUT' : 'POST', draft, 'Se salvează…', 'Salvat');
+  }
+
+  async function deleteImport() {
+    if (!draft.id || dirty || saving || conflict) return;
+    const identity = 'importul ' + draft.fields.reference + ' (' + metric(savedUnits) + ' buc.)';
+    if (!window.confirm('Ștergi ' + identity + '? Poți restabili dosarul din „Importuri șterse” timp de trei luni.')) return;
+    saving = true;
+    editor.inert = groupSelect.disabled = true;
+    setSavedState('Se șterge importul…');
+    try {
+      await request(endpoint() + '/imports/' + encodeURIComponent(draft.id) + '/delete', 'POST', {revision: draft.revision});
+      saving = false;
+      location.replace(trashLink(group.key));
+    } catch (error) {
+      saveStatus.textContent = error.message + ' ';
+      const link = node('a', 'Vezi importurile șterse');
+      link.href = trashLink(group.key);
+      saveStatus.append(link);
+      saveStatus.dataset.error = '';
+    } finally {
+      saving = false;
+      editor.inert = groupSelect.disabled = false;
+      updateWorkflow();
+    }
   }
 
   async function changeWorkflow() {
@@ -850,6 +963,7 @@ function main() {
   }
 
   async function submitChange(url, method, payload, pendingText, successText) {
+    const creating = !draft.id;
     saving = true;
     clearTimeout(timer);
     ++calcVersion;
@@ -857,7 +971,15 @@ function main() {
     groupSelect.disabled = true;
     setSavedState(pendingText);
     try {
-      const stored = await request(url, method, payload);
+      if (creating && !pendingCreate) {
+        pendingCreate = {requestId: crypto.randomUUID(), document: payload};
+        sessionStorage.setItem(pendingKey(), JSON.stringify(pendingCreate));
+      }
+      const stored = await request(url, method, payload, creating ? pendingCreate.requestId : undefined);
+      if (creating) {
+        sessionStorage.removeItem(pendingKey());
+        pendingCreate = null;
+      }
       readStored(stored);
       dirty = false;
       history.replaceState(null, '', pageLink(group.key, draft.id));
@@ -866,8 +988,13 @@ function main() {
       showCalculation(stored.calculation);
       setSavedState(successText);
     } catch (error) {
-      conflict = error.status === 409;
-      saveStatus.textContent = error.message;
+      if (creating && error.status >= 400 && error.status < 500 && error.status !== 408) {
+        sessionStorage.removeItem(pendingKey());
+        pendingCreate = null;
+      }
+      conflict = !creating && error.status === 409;
+      saveStatus.textContent = creating && pendingCreate
+        ? 'Salvarea nu a fost confirmată. Apasă din nou „Salvează” pentru același import.' : error.message;
       if (conflict && draft.id) {
         saveStatus.append(document.createTextNode(' '));
         const reload = node('a', 'Deschide versiunea salvată într-o filă nouă');
@@ -880,6 +1007,7 @@ function main() {
     } finally {
       saving = false;
       editor.inert = false;
+      sections.inert = Boolean(pendingCreate);
       groupSelect.disabled = false;
       updateWorkflow();
     }
@@ -903,8 +1031,10 @@ function main() {
       }
       groupSelect.value = group.key;
       const id = params.get('import');
-      if (!requestedGroup) history.replaceState(null, '', pageLink(group.key, id));
+      const deleted = !id && params.get('view') === 'deleted';
+      if (!requestedGroup) history.replaceState(null, '', deleted ? trashLink(group.key) : pageLink(group.key, id));
       if (id) await openDocument(id);
+      else if (deleted) await openTrash();
       else await openRegister();
     } catch (error) {
       signal(error.message, start);
@@ -915,12 +1045,13 @@ function main() {
     const next = groupSelect.value;
     if (!next) return;
     groupSelect.value = group?.key || '';
-    location.assign(pageLink(next));
+    location.assign(params.get('view') === 'deleted' ? trashLink(next) : pageLink(next));
   });
   search.addEventListener('input', showRegister);
   for (const [state, label] of Object.entries(WORKFLOW_LABELS)) filter.add(new Option(label, state));
   filter.addEventListener('change', showRegister);
   transitionButton.addEventListener('click', changeWorkflow);
+  deleteButton.addEventListener('click', deleteImport);
   editor.addEventListener('submit', save);
   editor.addEventListener('invalid', e => {
     const section = e.target.closest('details');
@@ -930,6 +1061,11 @@ function main() {
   }, true);
   window.addEventListener('beforeunload', e => {
     if (dirty || saving) { e.preventDefault(); e.returnValue = ''; }
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted || !group) return;
+    if (!byId('importsRegister').hidden) openRegister();
+    else if (!byId('importsTrash').hidden) openTrash();
   });
   start();
 }

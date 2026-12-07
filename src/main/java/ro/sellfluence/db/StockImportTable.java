@@ -22,6 +22,15 @@ public final class StockImportTable {
 
     public StockImportTable(DB db) { this.db = db; }
 
+    public StockImportTrash trash() { return new StockImportTrash(db); }
+
+    public String nextReference(String group) throws SQLException {
+        return db.readTX(c -> {
+            requireGroup(c,group);
+            return StockImportReferences.next(c,group);
+        });
+    }
+
     public static class NotFound extends IllegalArgumentException {
         public NotFound() { super("Importul nu a fost găsit în grupul selectat."); }
     }
@@ -37,7 +46,59 @@ public final class StockImportTable {
         return db.readTX(c -> preview(c, group, doc));
     }
     public Stored save(String group, Document doc) throws SQLException {
-        return writeTransaction(c -> save(c, group, doc));
+        return createOrSave(group,doc,null);
+    }
+
+    public Stored create(String group, Document doc, UUID requestId) throws SQLException {
+        if (doc == null || doc.id() != null || doc.revision() != 0)
+            throw new IllegalArgumentException("Un import nou trebuie să aibă revizia 0 și să nu aibă un ID.");
+        return createOrSave(group,doc,requestId);
+    }
+
+    private Stored createOrSave(String group, Document doc, UUID requestId) throws SQLException {
+        return writeTransaction(c -> {
+            c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            StockImportReferences.lock(c,group);
+            if (requestId == null) return saveWithGroupLocked(c,group,doc);
+            byte[] fingerprint;
+            try (var s = c.prepareStatement("SELECT sha256(convert_to((?::jsonb)::text,'UTF8'))")) {
+                s.setString(1,GSON.toJson(doc));
+                try (var r = s.executeQuery()) { r.next(); fingerprint = r.getBytes(1); }
+            }
+            try (var s = c.prepareStatement("""
+                    SELECT id,vendor_group,create_request_hash,deleted_at FROM stock_import WHERE create_request_id=?
+                    """)) {
+                s.setObject(1,requestId);
+                try (var r = s.executeQuery()) {
+                    if (r.next()) {
+                        if (!group.equals(r.getString("vendor_group")) || !Arrays.equals(fingerprint,r.getBytes("create_request_hash")))
+                            throw new Conflict("Această cerere a fost folosită pentru alt import.");
+                        if (r.getTimestamp("deleted_at") != null) throw deletedRequest();
+                        return get(c,group,r.getObject("id",UUID.class));
+                    }
+                }
+            }
+            rejectPurgedRequest(c,requestId);
+            var saved = saveWithGroupLocked(c,group,doc);
+            try (var s = c.prepareStatement("UPDATE stock_import SET create_request_id=?,create_request_hash=? WHERE id=?")) {
+                s.setObject(1,requestId);
+                s.setBytes(2,fingerprint);
+                s.setObject(3,saved.document().id());
+                s.executeUpdate();
+            }
+            return saved;
+        });
+    }
+
+    static Conflict deletedRequest() {
+        return new Conflict("Importul creat prin această cerere a fost șters.");
+    }
+
+    static void rejectPurgedRequest(Connection c, UUID key) throws SQLException {
+        try (var s = c.prepareStatement("SELECT 1 FROM stock_import_deleted_request WHERE request_id=?")) {
+            s.setObject(1,key);
+            try (var r = s.executeQuery()) { if (r.next()) throw deletedRequest(); }
+        }
     }
 
     public Stored setFinalized(String group, UUID id, long revision, String employee, boolean finalize) throws SQLException {
@@ -68,7 +129,7 @@ public final class StockImportTable {
         return result.entrySet().stream().map(e -> new Group(e.getKey(), List.copyOf(e.getValue()))).toList();
     }
 
-    private static Group requireGroup(Connection c, String group) throws SQLException {
+    static Group requireGroup(Connection c, String group) throws SQLException {
         return groups(c).stream().filter(g -> g.key().equals(group)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Grupul selectat nu există."));
     }
@@ -111,9 +172,11 @@ public final class StockImportTable {
         var tracking = ImportTrackingTable.views(c, group);
         var result = new ArrayList<Summary>();
         try (var s = c.prepareStatement("""
-                SELECT id,revision,fields,units,eta,total_ron,finalized_by,finalized_at
-                FROM stock_import WHERE vendor_group=?
-                ORDER BY NULLIF(fields->>'orderDate','') DESC NULLS LAST, fields->>'reference' DESC, id
+                SELECT id,revision,fields,units,eta,total_ron,finalized_by,finalized_at,
+                       to_char(s.month,'YYYY-MM') AS planned_month
+                FROM stock_import i LEFT JOIN stock_category_shipment s ON s.import_id=i.id
+                WHERE i.vendor_group=? AND i.deleted_at IS NULL
+                ORDER BY i.register_position DESC
                 """)) {
             s.setString(1, group);
             try (var r = s.executeQuery()) {
@@ -126,7 +189,7 @@ public final class StockImportTable {
                     result.add(new Summary(id, document.revision(), fields.get("title"), fields.get("reference"),
                             fields.get("sellingCompany"), fields.get("orderDate"), fields.get("status"), fields.get("method"),
                             r.getBigDecimal("units"), fields.get("arrivalDate"), r.getString("eta"),
-                            r.getBigDecimal("total_ron"), workflow, tracking.get(id)));
+                            r.getBigDecimal("total_ron"), workflow, tracking.get(id), r.getString("planned_month")));
                 }
             }
         }
@@ -159,7 +222,7 @@ public final class StockImportTable {
                                                           String columns, Row<T> read) throws SQLException {
         var result = new HashMap<UUID,List<T>>();
         String sql = "SELECT " + columns + ",import_id FROM " + table +
-                " JOIN stock_import i ON i.id=import_id WHERE i.vendor_group=?" + (id == null ? "" : " AND i.id=?") +
+                " JOIN stock_import i ON i.id=import_id WHERE i.vendor_group=? AND i.deleted_at IS NULL" + (id == null ? "" : " AND i.id=?") +
                 " ORDER BY import_id,position";
         try (var s = c.prepareStatement(sql)) {
             s.setString(1,group);
@@ -185,8 +248,12 @@ public final class StockImportTable {
     public static Stored get(Connection c, String group, UUID id) throws SQLException {
         final long revision;
         final Map<String,String> fields;
-        final String employee, confirmationTime;
-        try (var s = c.prepareStatement("SELECT revision,fields,finalized_by,finalized_at FROM stock_import WHERE vendor_group=? AND id=?")) {
+        final String employee, confirmationTime, plannedMonth;
+        try (var s = c.prepareStatement("""
+                SELECT revision,fields,finalized_by,finalized_at,to_char(s.month,'YYYY-MM') AS planned_month
+                FROM stock_import i LEFT JOIN stock_category_shipment s ON s.import_id=i.id
+                WHERE i.vendor_group=? AND i.id=? AND i.deleted_at IS NULL
+                """)) {
             s.setString(1,group);
             s.setObject(2,id);
             try (var r = s.executeQuery()) {
@@ -195,6 +262,7 @@ public final class StockImportTable {
                 fields = GSON.fromJson(r.getString(2), FIELDS);
                 employee = r.getString("finalized_by");
                 confirmationTime = finalizedAt(r);
+                plannedMonth = r.getString("planned_month");
             }
         }
         var lines = productLines(c,group,id).get(id);
@@ -207,7 +275,7 @@ public final class StockImportTable {
                 """, r -> new Invoice(r.getString(1),r.getString(2)));
         var doc = new Document(id,revision,fields,lines,transfers,taric,invoices);
         var tracking = ImportTrackingReference.enrolled(fields) ? ImportTrackingTable.view(c, id) : null;
-        return new Stored(doc,calculate(doc, employee, confirmationTime), tracking);
+        return new Stored(doc,calculate(doc, employee, confirmationTime), tracking, plannedMonth);
     }
 
     private static boolean blank(String value) { return value == null || value.isBlank(); }
@@ -288,6 +356,11 @@ public final class StockImportTable {
 
     public static Stored save(Connection c, String group, Document doc) throws SQLException {
         if (c.getAutoCommit()) throw new SQLException("Import writes require a transaction.");
+        StockImportReferences.lock(c,group);
+        return saveWithGroupLocked(c,group,doc);
+    }
+
+    private static Stored saveWithGroupLocked(Connection c, String group, Document doc) throws SQLException {
         validate(doc,false);
         var allowed = requireGroup(c,group);
         var existing = doc.id() == null ? null : get(c,group,doc.id());
@@ -296,8 +369,9 @@ public final class StockImportTable {
         validateMembership(c,allowed,doc,existing == null ? null : existing.document());
         if ((existing == null ? 0 : existing.document().revision()) != doc.revision())
             throw new Conflict("Alt utilizator a modificat acest import. Reîncărcați datele.");
+        doc = StockImportReferences.assign(c,group,doc);
         var ref = ImportTrackingReference.enrolled(doc.fields()) ? ImportTrackingReference.from(doc.fields()) : null;
-        var saved = write(c,group,doc);
+        var saved = write(c,group,doc,existing == null ? null : existing.plannedMonth());
         if (ref == null && (existing == null || !ImportTrackingReference.enrolled(existing.document().fields())))
             return saved;
         var previousArrival = existing == null ? null : existing.document().fields().get("arrivalDate");
@@ -317,7 +391,7 @@ public final class StockImportTable {
         }
     }
 
-    private static Stored write(Connection c, String group, Document doc) throws SQLException {
+    private static Stored write(Connection c, String group, Document doc, String plannedMonth) throws SQLException {
         doc = StockImportCosts.snapshot(doc);
         var result = calculate(doc);
         boolean create = doc.id() == null;
@@ -326,7 +400,7 @@ public final class StockImportTable {
                 INSERT INTO stock_import(fields,units,eta,total_ron,id,vendor_group,revision) VALUES (?::jsonb,?,?,?,?,?,1)
                 """ : """
                 UPDATE stock_import SET fields=?::jsonb,units=?,eta=?,total_ron=?,revision=revision+1
-                WHERE id=? AND vendor_group=? AND revision=? AND finalized_at IS NULL
+                WHERE id=? AND vendor_group=? AND revision=? AND deleted_at IS NULL AND finalized_at IS NULL
                 """;
         try (var s = c.prepareStatement(sql)) {
             s.setString(1,GSON.toJson(doc.fields()));
@@ -339,7 +413,7 @@ public final class StockImportTable {
             if (s.executeUpdate() != 1) throw new Conflict("Importul a fost modificat simultan.");
         }
         writeChildren(c,saved,create);
-        return new Stored(saved,result);
+        return new Stored(saved,result,null,plannedMonth);
     }
 
     static Stored setFinalized(Connection c, String group, UUID id, long revision, String employee, boolean finalize)
@@ -356,9 +430,9 @@ public final class StockImportTable {
 
         String sql = finalize
                 ? "UPDATE stock_import SET finalized_by=?,finalized_at=CURRENT_TIMESTAMP,revision=revision+1 " +
-                  "WHERE id=? AND vendor_group=? AND revision=? AND finalized_at IS NULL"
+                  "WHERE id=? AND vendor_group=? AND revision=? AND deleted_at IS NULL AND finalized_at IS NULL"
                 : "UPDATE stock_import SET finalized_by=NULL,finalized_at=NULL,revision=revision+1 " +
-                  "WHERE id=? AND vendor_group=? AND revision=? AND finalized_at IS NOT NULL";
+                  "WHERE id=? AND vendor_group=? AND revision=? AND deleted_at IS NULL AND finalized_at IS NOT NULL";
         try (var s = c.prepareStatement(sql)) {
             int position = 1;
             if (finalize) s.setString(position++, employee);
@@ -413,7 +487,7 @@ public final class StockImportTable {
     }
 
     private record Existing(UUID id,long revision, String key, String fingerprint, Long sourceRevision,
-                            String reference, int column, boolean finalized, boolean trackingPilot, String arrivalDate) {}
+                            String reference, int column, boolean finalized, boolean trackingPilot, String arrivalDate, boolean deleted) {}
     private record Action(Source source, Existing target, boolean changed) {}
 
     /** Plan the complete set before writing anything. Caller commits one transaction for the whole workbook. */
@@ -428,15 +502,17 @@ public final class StockImportTable {
         requireGroup(c,group);
         if (blank(workbookId) || tabId < 0) throw new IllegalArgumentException("Identificator sursă nevalid.");
         if (apply) {
+            StockImportReferences.lock(c,group);
             // Serialize source cutovers and employee writes while checking identities and replacing ordered children.
             try (var lock = c.createStatement()) { lock.execute("LOCK TABLE stock_import IN SHARE ROW EXCLUSIVE MODE"); }
         }
+        var purgedSources = StockImportTrash.purgedSources(c,group,workbookId,tabId);
         var byKey = new HashMap<String,Existing>();
         var byReference = new HashMap<String,Existing>();
         try (var s = c.prepareStatement("""
                 SELECT id,revision,source_book,source_tab,source_key,source_fingerprint,source_revision,
                        btrim(fields->>'reference'),source_column,finalized_at IS NOT NULL,
-                       fields->>'trackingPilot'='true',fields->>'arrivalDate'
+                       fields->>'trackingPilot'='true',fields->>'arrivalDate',deleted_at IS NOT NULL
                 FROM stock_import WHERE vendor_group=?
                 """)) {
             s.setString(1,group);
@@ -444,7 +520,7 @@ public final class StockImportTable {
                 while (r.next()) {
                     var existing = new Existing(r.getObject(1,UUID.class),r.getLong(2),r.getString(5),r.getString(6),
                             r.getObject(7,Long.class),r.getString(8),r.getInt(9),r.getBoolean(10),
-                            r.getBoolean(11),r.getString(12));
+                            r.getBoolean(11),r.getString(12),r.getBoolean(13));
                     if (workbookId.equals(r.getString(3)) && tabId == r.getInt(4)) byKey.put(existing.key(),existing);
                     if (!blank(existing.reference())) byReference.put(existing.reference(),existing);
                 }
@@ -472,6 +548,10 @@ public final class StockImportTable {
                 continue;
             }
             var target = byKey.get(src.key());
+            if (purgedSources.contains(src.key()) || target != null && target.deleted()) {
+                unchanged++;
+                continue;
+            }
             var owner = byReference.get(ref);
             if (owner != null && !owner.equals(target)) {
                 conflicts.add(group+" — referință deja folosită în registru, coloana "+src.column()+": "+ref);
@@ -509,7 +589,7 @@ public final class StockImportTable {
                         // in the same transaction so later updates cannot land on the replacement.
                         if (ImportTrackingReference.enrolled(doc.fields()))
                             throw new IllegalArgumentException("Urmărirea prin API se activează din fișa importului.");
-                        id = write(c,group,doc).document().id();
+                        id = write(c,group,doc,null).document().id();
                         if (target != null && target.trackingPilot()) {
                             String arrival = doc.fields().get("arrivalDate");
                             ImportTrackingTable.noteArrivalEdit(c, id, blank(arrival) ? target.arrivalDate() : null, arrival);
@@ -522,7 +602,7 @@ public final class StockImportTable {
                 s.executeBatch();
             }
         }
-        var missing = byKey.keySet().stream().filter(key -> !keys.contains(key)).sorted().toList();
+        var missing = byKey.keySet().stream().filter(key -> !byKey.get(key).deleted() && !keys.contains(key)).sorted().toList();
         return new Reconcile(inserted, updated, unchanged, List.copyOf(conflicts), missing, List.copyOf(changes));
     }
 }

@@ -19,11 +19,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,6 +46,8 @@ class StockCategoryBrowserTest {
         var planned = new AtomicReference<JsonObject>();
         var offset = new AtomicReference<JsonObject>();
         var conflict = new AtomicBoolean();
+        var shipments = new LinkedHashMap<UUID, JsonObject>();
+        var loseFirstResponse = new AtomicBoolean(true);
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();
             page.setDefaultTimeout(5000);
@@ -63,6 +67,8 @@ class StockCategoryBrowserTest {
                     route.fulfill(response.setPath(Path.of("src/main/resources/static").resolve(path.substring(1))));
                 } else if (path.equals("/app/stocuri/categories")) {
                     route.fulfill(response.setContentType("application/json").setBody(CATEGORIES));
+                } else if (path.equals("/app/stocuri/S/imports/next-reference")) {
+                    route.fulfill(response.setContentType("application/json").setBody("{\"reference\":\"56\"}"));
                 } else if (path.equals(REPORT + "/observations")) {
                     assertEquals("PUT", route.request().method());
                     saved.set(JsonParser.parseString(route.request().postData()).getAsJsonObject());
@@ -76,6 +82,21 @@ class StockCategoryBrowserTest {
                     assertEquals(revision, payload.get("revision").getAsLong());
                     planned.set(payload);
                     route.fulfill(response.setContentType("application/json").setBody("{\"revision\":" + (revision + 1) + "}"));
+                } else if (path.equals(REPORT + "/shipments")) {
+                    assertEquals("POST", route.request().method());
+                    var payload = JsonParser.parseString(route.request().postData()).getAsJsonObject();
+                    var key = UUID.fromString(payload.get("requestId").getAsString());
+                    assertEquals("PNK1", payload.get("pnk").getAsString());
+                    assertEquals("2027-05", payload.get("month").getAsString());
+                    var previous = shipments.putIfAbsent(key, payload);
+                    if (previous != null) assertEquals(previous, payload);
+                    if (loseFirstResponse.getAndSet(false)) {
+                        route.abort("connectionreset");
+                    } else {
+                        var reference = payload.has("reference") ? payload.get("reference").getAsString() : "56";
+                        route.fulfill(response.setContentType("application/json").setBody(
+                                new Gson().toJson(Map.of("id", key, "reference", reference))));
+                    }
                 } else if (path.equals(REPORT + "/offset")) {
                     assertEquals("PUT", route.request().method());
                     var payload = JsonParser.parseString(route.request().postData()).getAsJsonObject();
@@ -86,18 +107,19 @@ class StockCategoryBrowserTest {
                     offset.set(payload);
                     route.fulfill(response.setContentType("application/json").setBody("{\"revision\":" + (revision + 1) + "}"));
                 } else if (path.equals(REPORT)) {
-                    route.fulfill(response.setContentType("application/json").setBody(report(uri, saved.get(), planned.get(), offset.get())));
+                    route.fulfill(response.setContentType("application/json")
+                            .setBody(report(uri, saved.get(), planned.get(), offset.get(), shipments)));
                 } else {
                     route.fulfill(response.setStatus(404).setBody(""));
                 }
             });
-            page.navigate("http://stock.test" + PAGE);
+            page.navigate("https://stock.test" + PAGE);
             page.waitForURL("**/private/stocuri-categorii?group=S&category=738816649&month=2026-12");
             assertThat(page.locator("#scView")).hasValue("summary");
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).isVisible();
             var incoming = cell(page, "PNK1", "2027-05", "stockEom");
             assertThat(incoming).hasAttribute("data-import", "true");
-            assertThat(incoming).containsText("Import +50");
+            assertThat(incoming).containsText("Intrări 50 buc.");
             assertThat(page.locator("th[scope='colgroup'][data-month]")).hasCount(7);
             var arrivalMonth = page.locator("th[scope='colgroup'][data-month='2027-05']");
             assertThat(arrivalMonth).containsText("Import");
@@ -116,7 +138,8 @@ class StockCategoryBrowserTest {
             var receipt = cell(page, "PNK1", "2027-05", "imports");
             assertThat(receipt).containsText("50");
             assertThat(receipt).hasAttribute("data-import", "true");
-            var importButton = receipt.locator(".sc-edit-import");
+            receipt.locator("summary").click();
+            var importButton = receipt.locator(".sc-edit-base");
             importButton.click();
             assertThat(page.locator("#scImportQty")).hasValue("50");
             page.locator("#scImportQty").fill("0");
@@ -143,6 +166,7 @@ class StockCategoryBrowserTest {
             assertThat(receipt).hasAttribute("data-import", "true");
             assertTrue(planned.get().get("plannedImports").isJsonNull());
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "low");
+            assertShipments(page, receipt, shipments);
             var sales = cell(page, "PNK1", "2026-12", "usedSales");
             assertThat(sales.locator("strong")).hasText("30");
             assertThat(sales).containsText("Finalizate · 3");
@@ -195,6 +219,55 @@ class StockCategoryBrowserTest {
             assertEquals(true, page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
             assertEquals(true, page.locator(".sc-table-wrap").evaluate("el => el.scrollWidth > el.clientWidth"));
         }
+    }
+
+    private static void assertShipments(Page page, Locator receipt, Map<UUID, JsonObject> shipments) {
+        var add = receipt.locator(".sc-edit-import");
+        var qty = page.locator("#scShipmentQty");
+        var save = page.locator("#scShipmentSave");
+        add.click();
+        qty.fill("0");
+        assertThat(save).isDisabled();
+        qty.fill("350");
+        page.locator("#scShipmentCancel").click();
+        assertTrue(shipments.isEmpty());
+
+        add.click();
+        assertThat(qty).hasValue("");
+        assertThat(page.locator("#scShipmentReference")).hasValue("56");
+        qty.fill("350");
+        save.click();
+        assertThat(page.locator("#scShipmentMessage")).containsText("Salvarea nu a fost confirmată");
+        assertEquals(1, shipments.size());
+        page.reload();
+        add.click();
+        assertThat(qty).hasValue("350");
+        save.click();
+        assertThat(receipt.locator("summary")).hasText("Intrări 400 buc.");
+        assertEquals(1, shipments.size());
+        assertFalse(shipments.values().iterator().next().has("reference"));
+        assertThat(page.locator("#scShipmentConfirmation")).containsText("Import 56 creat");
+        assertThat(page.locator("#scShipmentConfirmation a")).hasAttribute("href", "/private/importuri?group=S&import=" + shipments.keySet().iterator().next());
+        assertThat(receipt.locator("a")).hasText("Transport · 350 buc.");
+        assertThat(receipt.locator("a")).hasAttribute("href", "/private/importuri?group=S&import=" + shipments.keySet().iterator().next());
+        add.click();
+        assertThat(qty).hasValue("");
+        qty.fill("50");
+        page.locator("#scShipmentReference").fill("56B");
+        save.click();
+        assertThat(receipt.locator("summary")).hasText("Intrări 450 buc.");
+        assertEquals(2, shipments.size());
+        assertThat(page.locator("#scShipmentConfirmation")).containsText("Import 56B creat");
+        assertThat(receipt.locator("a")).hasCount(2);
+        assertThat(receipt).containsText("Bază din foaie · 50 buc.");
+        receipt.locator(".sc-edit-base").click();
+        assertThat(page.locator("#scImportQty")).hasValue("50");
+        page.locator("#scImportCancel").click();
+
+        // Returning from the register can restore the grid from the browser's back/forward cache.
+        shipments.values().iterator().next().addProperty("quantity", 340);
+        page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))");
+        assertThat(receipt.locator("summary")).hasText("Intrări 440 buc.");
     }
 
     private static void assertStockColours(Page page, Locator arrivalMonth) {
@@ -305,7 +378,8 @@ class StockCategoryBrowserTest {
         return page.locator(".sc-edit[data-pnk='%s'][data-month='%s']".formatted(pnk, month));
     }
 
-    private static String report(URI request, JsonObject saved, JsonObject planned, JsonObject adjustment) {
+    private static String report(URI request, JsonObject saved, JsonObject planned, JsonObject adjustment,
+                                 Map<UUID, JsonObject> shipments) {
         var query = new LinkedHashMap<String, String>();
         if (request.getQuery() != null) {
             for (var pair : request.getQuery().split("&")) {
@@ -353,6 +427,14 @@ class StockCategoryBrowserTest {
                 point.put("imports", mayImports);
                 point.put("observationRevision", planned.get("revision").getAsInt() + 1);
             }
+            int shipmentUnits = shipments.values().stream().mapToInt(s -> s.get("quantity").getAsInt()).sum();
+            if (key.equals("2027-05")) {
+                point.put("baseImports", mayImports);
+                point.put("imports", mayImports + shipmentUnits);
+                point.put("shipments", shipments.entrySet().stream().map(e -> Map.of("id", e.getKey(), "title", "Transport",
+                        "quantity", e.getValue().get("quantity").getAsInt())).toList());
+            }
+            mayImports += shipmentUnits;
             point.put("withdrawals", 0);
             point.put("offset", 0);
             switch (key) {

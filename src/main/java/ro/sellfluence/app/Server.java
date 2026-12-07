@@ -687,6 +687,14 @@ public class Server {
                 1,
                 TimeUnit.MINUTES
         );
+        var importTrash = mirrorDB.stockImports().trash();
+        dispatcher.scheduleWithFixedDelay(() -> {
+            try {
+                importTrash.purgeExpired();
+            } catch (Exception e) {
+                logger.log(SEVERE, "Failed to remove expired stock imports.", e);
+            }
+        }, 0, 1, TimeUnit.HOURS);
 
         var rp = WebAuthnServer.create(new MyCredentialRepo(mirrorDB));
 

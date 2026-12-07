@@ -6,6 +6,7 @@ import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Observation;
 import ro.sellfluence.db.StockCategoryReport.Point;
 import ro.sellfluence.db.StockCategoryReport.QuantityOverride;
+import ro.sellfluence.db.StockCategoryReport.Shipment;
 import ro.sellfluence.db.StockCategoryReport.Source;
 import ro.sellfluence.db.StockCategoryReport.SourceProduct;
 
@@ -14,6 +15,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static ro.sellfluence.db.StockCategoryReport.QuantityOverride.NONE;
@@ -94,6 +96,37 @@ class StockCategoryReportTest {
     }
 
     @Test
+    void shipmentsAddToTheExistingBaseAndCarryThroughMonthsOutsideTheVisibleRange() {
+        var source = source(Map.of(
+                NOV.toString(), new Movement(null, null, null, n(100), null),
+                DEC.toString(), new Movement(n(20), null, null, null, null),
+                JAN.toString(), new Movement(n(7), null, null, null, null)));
+        var updatedBase = new Observation(null, null, 1, null, null, null, null,
+                new QuantityOverride(12L, "employee", null), NONE);
+        var first = new Shipment(UUID.randomUUID(), "Transport A", n(350));
+        var second = new Shipment(UUID.randomUUID(), "Transport B", n(50));
+        var following = new Shipment(UUID.randomUUID(), "Transport C", n(5));
+        var shipments = Map.of("PNK", Map.of(DEC, List.of(first, second), JAN, List.of(following)));
+        var observations = Map.of("PNK", Map.of(DEC, updatedBase));
+
+        var report = StockCategoryReport.calculate(CATEGORY, source, DEC.atDay(3), DEC, JAN, NOV.atDay(1),
+                Map.of(), observations, shipments);
+        var december = report.products().getFirst().months().getFirst();
+        number(20, december.sheetImports());
+        number(12, december.baseImports());
+        assertEquals(List.of(first, second), december.shipments());
+        number(412, december.imports());
+        number(512, december.stockEom());
+
+        var januaryOnly = StockCategoryReport.calculate(CATEGORY, source, DEC.atDay(3), JAN, JAN, NOV.atDay(1),
+                Map.of(), observations, shipments).products().getFirst().months().getFirst();
+        number(7, januaryOnly.baseImports());
+        assertEquals(List.of(following), januaryOnly.shipments());
+        number(12, januaryOnly.imports());
+        number(524, januaryOnly.stockEom());
+    }
+
+    @Test
     void firstDaysForecastIsAtLeastTheQuantityAlreadyFinalized() {
         var points = points(source(Map.of()), DEC.atDay(3), NOV.atDay(1),
                 Map.of(NOV.atDay(1), 0L, DEC.atDay(1), 25L), Map.of());
@@ -125,7 +158,7 @@ class StockCategoryReportTest {
     private static List<Point> points(Source source, LocalDate today, LocalDate coverage,
                                       Map<LocalDate, Long> sales, Map<YearMonth, Observation> observations) {
         return StockCategoryReport.calculate(CATEGORY, source, today, NOV, JAN, coverage,
-                Map.of("PNK", sales), Map.of("PNK", observations)).products().getFirst().months();
+                Map.of("PNK", sales), Map.of("PNK", observations), Map.of()).products().getFirst().months();
     }
 
     private static BigDecimal n(long value) { return BigDecimal.valueOf(value); }

@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static java.math.BigDecimal.ZERO;
 
@@ -49,12 +50,14 @@ public final class StockCategoryReport {
     private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null,
             QuantityOverride.NONE, QuantityOverride.NONE);
     public record Month(String month, BigDecimal marketUnits) {}
+    public record Shipment(UUID id, String title, BigDecimal quantity) {}
     public record Point(String month, Long actualSales, BigDecimal projectedSales, BigDecimal manualSales,
                         String salesBasis, BigDecimal imports, BigDecimal withdrawals, BigDecimal offset,
                         BigDecimal openingStock, BigDecimal calculatedClosingStock, BigDecimal stockEom, String stockBasis,
                         Long observedSales, Long observedClosingStock, long observationRevision, String observedBy,
                         String observedAt, String observationSalesDate, BigDecimal effectiveSales,
                         BigDecimal sheetImports, Long plannedImports, String plannedBy, String plannedAt,
+                        BigDecimal baseImports, List<Shipment> shipments,
                         BigDecimal sheetOffset, Long offsetOverride, String offsetBy, String offsetAt) {}
     public record Product(String name, String company, String pnk, boolean withdrawn, List<Point> months) {}
     public record Report(String group, int id, String title, String firstMonth, String lastMonth, String from,
@@ -97,7 +100,8 @@ public final class StockCategoryReport {
 
     static Report calculate(Category category, Source source, LocalDate today, YearMonth from, YearMonth to,
                             LocalDate coverageStart, Map<String, Map<LocalDate, Long>> actuals,
-                            Map<String, Map<YearMonth, Observation>> observations) {
+                            Map<String, Map<YearMonth, Observation>> observations,
+                            Map<String, Map<YearMonth, List<Shipment>>> shipments) {
         var months = new ArrayList<Month>();
         for (var m = from; !m.isAfter(to); m = m.plusMonths(1)) {
             months.add(new Month(m.toString(), source.marketUnits().get(m.toString())));
@@ -106,7 +110,8 @@ public final class StockCategoryReport {
         for (var p : source.products()) {
             String key = p.pnk() == null ? "" : p.pnk();
             products.add(product(source, p, today, from, to, coverageStart,
-                    actuals.getOrDefault(key, Map.of()), observations.getOrDefault(key, Map.of())));
+                    actuals.getOrDefault(key, Map.of()), observations.getOrDefault(key, Map.of()),
+                    shipments.getOrDefault(key, Map.of())));
         }
         return new Report(category.group(), category.id(), category.title(), source.firstMonth(), source.lastMonth(),
                 from.toString(), to.toString(), today.toString(), coverageStart == null ? null : coverageStart.toString(),
@@ -118,7 +123,7 @@ public final class StockCategoryReport {
 
     private static Product product(Source source, SourceProduct product, LocalDate today, YearMonth from, YearMonth to,
                                    LocalDate coverageStart, Map<LocalDate, Long> actuals,
-                                   Map<YearMonth, Observation> observations) {
+                                   Map<YearMonth, Observation> observations, Map<YearMonth, List<Shipment>> shipments) {
         var points = new ArrayList<Point>();
         var current = YearMonth.from(today);
         BigDecimal previousDemand = null;
@@ -143,7 +148,9 @@ public final class StockCategoryReport {
             BigDecimal sheetImports = zero(movement.imports());
             var plan = obs.importPlan();
             var adjustment = obs.stockOffset();
-            BigDecimal imports = plan.effective(sheetImports);
+            BigDecimal baseImports = plan.effective(sheetImports);
+            var monthlyShipments = shipments.getOrDefault(m, List.of());
+            BigDecimal imports = monthlyShipments.stream().map(Shipment::quantity).reduce(baseImports, BigDecimal::add);
             BigDecimal sheetOffset = zero(movement.offset());
             BigDecimal offset = adjustment.effective(sheetOffset);
             BigDecimal calculated = null;
@@ -170,7 +177,7 @@ public final class StockCategoryReport {
                         physicalOpening, calculated, closing, basis, obs.observedSales(), obs.observedClosingStock(),
                         obs.revision(), obs.observedBy(), obs.observedAt(),
                         obs.salesMeasuredOn() == null ? null : obs.salesMeasuredOn().toString(), effective,
-                        sheetImports, plan.units(), plan.author(), plan.timestamp(),
+                        sheetImports, plan.units(), plan.author(), plan.timestamp(), baseImports, monthlyShipments,
                         sheetOffset, adjustment.units(), adjustment.author(), adjustment.timestamp()));
             }
         }

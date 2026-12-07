@@ -9,7 +9,10 @@ import ro.sellfluence.db.StockImportTable;
 import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
@@ -53,7 +56,10 @@ class StockImportRoutesIntegrationTest {
                 }
                 EmagMirrorDBVersion55.version55(db);
                 EmagMirrorDBVersion56.version56(db);
+                EmagMirrorDBVersion57.version57(db);
                 EmagMirrorDBVersion59.version59(db);
+                EmagMirrorDBVersion62.version62(db);
+                EmagMirrorDBVersion63.version63(db);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(credentials);
@@ -153,6 +159,45 @@ class StockImportRoutesIntegrationTest {
         var removed = JSON.readTree(call(client, pilotPath, "PUT", savedAgain.get("document").toString()
                 .replace("\"trackingPilot\":\"true\"", "\"trackingPilot\":\"false\""), 200));
         assertTrue(removed.path("tracking").isNull());
+        verifyNumbering(client,imports);
+    }
+
+    private static void verifyNumbering(HttpClient client, String imports) throws Exception {
+        var next = imports + "/next-reference";
+        call(client, imports, "POST", "{\"fields\":{\"reference\":\"49B\"}}", 201);
+        assertEquals("50", JSON.readTree(call(client,next,"GET",null,200)).get("reference").asString());
+        String create = "{\"fields\":{\"title\":\"Transport\"}}";
+        var firstKey = UUID.randomUUID().toString();
+        var request = newRequest(imports,create,firstKey);
+        var other = newRequest(imports,create,UUID.randomUUID().toString());
+        var first = client.sendAsync(request,HttpResponse.BodyHandlers.ofString());
+        var replay = client.sendAsync(request,HttpResponse.BodyHandlers.ofString());
+        var another = client.sendAsync(other,HttpResponse.BodyHandlers.ofString());
+        var one = first.join();
+        var two = another.join();
+        assertEquals(201,one.statusCode(),one::body);
+        assertEquals(201,two.statusCode(),two::body);
+        assertEquals(201,replay.join().statusCode(),replay.join()::body);
+        var doc = JSON.readTree(one.body()).get("document");
+        assertEquals(doc,JSON.readTree(replay.join().body()).get("document"));
+        var doc2 = JSON.readTree(two.body()).get("document");
+        assertEquals(java.util.Set.of("50","51"),java.util.Set.of(doc.at("/fields/reference").asString(),
+                doc2.at("/fields/reference").asString()));
+        assertEquals("52", JSON.readTree(call(client,next,"GET",null,200)).get("reference").asString());
+
+        var latest = doc.at("/fields/reference").asString().equals("51") ? doc : doc2;
+        String edit = latest.toString().replace("\"reference\":\"51\"", "\"reference\":\"49C\"");
+        call(client,imports + "/" + latest.get("id").asString(),"PUT",edit,200);
+        // 50 still exists, so the allocator skips it. A preview never consumes 51.
+        assertEquals("51", JSON.readTree(call(client,next,"GET",null,200)).get("reference").asString());
+        var mismatched = newRequest(imports,create.replace("Transport","Alt dosar"),firstKey);
+        assertEquals(409,client.send(mismatched,HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    private static HttpRequest newRequest(String imports,String body,String key) {
+        return HttpRequest.newBuilder(URI.create(imports)).header("Content-Type","application/json")
+                .header("X-Test-Principal","employee").header("Idempotency-Key",key)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
     private static String call(HttpClient client, String url, String method, String body, int expected) throws Exception {

@@ -18,6 +18,8 @@
 #stockImports .imports-add:hover { background: var(--primary-hover); }
 #importNotice:not(:empty) { margin-block: 1rem; }
 #importsRetry { margin-bottom: 1rem; }
+#importsTrash > p { margin: .5rem 0 1rem; color: var(--muted); }
+#deleteImport { color: var(--danger); }
 .imports-register-tools { margin-bottom: .9rem; align-items: end; justify-content: flex-end; }
 #stockImports .imports-register-tools h2 { margin-inline-end: auto; }
 #stockImports h2 { font-size: 1.2rem; line-height: 1.35; letter-spacing: -.025em; }

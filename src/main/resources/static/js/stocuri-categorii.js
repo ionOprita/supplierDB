@@ -1,4 +1,5 @@
 import {GROUP_NAMES} from './stock-groups.js';
+import {pageLink} from './importuri.js';
 
 const API = '/app/stocuri';
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -84,18 +85,30 @@ function editButton(product, point, text, label, className, action) {
   return button;
 }
 
-function receipt(cell, product, point, current, editImport) {
-  const incoming = point?.imports;
-  const hasImport = incoming > 0;
-  if (hasImport) cell.dataset.import = 'true';
-  const label = hasImport ? 'Import +' + units(incoming) : incoming < 0 ? 'Import ' + units(incoming)
-    : point?.plannedImports === 0 ? 'Import 0' : '+ Import';
-  if (point && product.pnk && point.month >= current) {
-    cell.append(editButton(product, point, label, 'Modifică importul', 'sc-edit-import', editImport));
-  } else if (hasImport || cell.dataset.metric === 'imports') {
-    cell.append(element('span', hasImport ? label : units(incoming), 'sc-receipt'));
+function receipt(cell, product, point, current, editors) {
+  const canEdit = point && product.pnk && point.month >= current;
+  const shipments = point?.shipments ?? [];
+  if (point?.imports > 0) cell.dataset.import = 'true';
+  if (canEdit || shipments.length || point?.imports) {
+    const details = element('details', null, 'sc-import-details');
+    const base = point.baseImports ?? point.plannedImports ?? point.sheetImports;
+    details.append(element('summary', 'Intrări ' + units(point.imports) + ' buc.', 'sc-receipt'),
+      element('small', (point.plannedImports != null ? 'Bază ajustată' : 'Bază din foaie') + ' · ' + units(base) + ' buc.'));
+    if (canEdit) {
+      details.append(editButton(product, point, 'Modifică baza', 'Modifică baza', 'sc-edit-base', editors.base));
+    }
+    for (const shipment of shipments) {
+      const link = element('a', shipment.title + ' · ' + units(shipment.quantity) + ' buc.');
+      link.href = pageLink(editors.group, shipment.id);
+      details.append(link);
+    }
+    cell.append(details);
+  } else if (cell.dataset.metric === 'imports') {
+    cell.textContent = units(point?.imports);
   }
-  if (point?.plannedImports != null) cell.append(element('small', 'Plan modificat'));
+  if (canEdit) {
+    cell.append(editButton(product, point, '+ Import', 'Adaugă un transport', 'sc-edit-import', editors.imports));
+  }
 }
 
 function closing(cell, balance, sales, month) {
@@ -149,7 +162,7 @@ function productCell(row, metric, product, month, point, current, sheet, editors
         cell.append(element('small', 'Calculat · ' + units(point.calculatedClosingStock)));
       }
     } else {
-      receipt(cell, product, point, current, editors.imports);
+      receipt(cell, product, point, current, editors);
       correction(cell, product, point, current, editors.offset);
     }
     if (product.pnk && point && month <= current) {
@@ -158,7 +171,7 @@ function productCell(row, metric, product, month, point, current, sheet, editors
   } else if (metric === 'usedSales') {
     salesDetails(cell, point);
   } else if (metric === 'imports') {
-    receipt(cell, product, point, current, editors.imports);
+    receipt(cell, product, point, current, editors);
   } else if (metric === 'offset') {
     correction(cell, product, point, current, editors.offset);
   } else {
@@ -360,7 +373,7 @@ function setupObservations(find, endpoint, refresh) {
   });
 }
 
-function setupImports(find, endpoint, refresh) {
+function setupBase(find, endpoint, refresh) {
   const qty = find('scImportQty');
   return setupEditor({
     dialog: find('scImportDialog'), form: find('scImportForm'), inputs: [qty],
@@ -372,11 +385,93 @@ function setupImports(find, endpoint, refresh) {
     values: remove => ({plannedImports: remove ? null : reading(qty)}),
     render(product, point) {
       find('scImportContext').textContent = contextLabel(product, point.month);
-      qty.value = point.imports ?? '';
+      qty.value = point.baseImports ?? point.plannedImports ?? point.sheetImports ?? '';
       find('scImportSource').textContent = 'Cantitate din foaie · ' + units(point.sheetImports) + ' buc.';
       return point.plannedImports != null;
     }
   });
+}
+
+function setupShipment(find, endpoint, getGroup, refresh) {
+  const dialog = find('scShipmentDialog'), form = find('scShipmentForm');
+  const qty = find('scShipmentQty'), save = find('scShipmentSave'), cancel = find('scShipmentCancel');
+  const reference = find('scShipmentReference'), message = find('scShipmentMessage');
+  let product, point, path, storageKey, pending, suggestion, opening = 0, saving = false;
+
+  function updateForm() {
+    qty.readOnly = saving || pending != null;
+    reference.readOnly = qty.readOnly;
+    save.disabled = saving || !Number.isSafeInteger(reading(qty)) || reading(qty) < 1;
+    cancel.disabled = saving;
+  }
+
+  form.addEventListener('input', updateForm);
+  cancel.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (saving || save.disabled || !form.reportValidity()) return;
+    saving = true;
+    message.removeAttribute('data-error');
+    message.textContent = 'Se salvează transportul…';
+    updateForm();
+    try {
+      if (!pending) {
+        pending = {pnk: product.pnk, month: point.month, quantity: reading(qty), requestId: crypto.randomUUID()};
+        const custom = reference.value.trim();
+        if (custom && custom !== suggestion) pending.reference = custom;
+        sessionStorage.setItem(storageKey, JSON.stringify(pending));
+      }
+      const saved = await request(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(pending)});
+      sessionStorage.removeItem(storageKey);
+      pending = null;
+      dialog.close();
+      const link = element('a', 'Deschide dosarul');
+      link.href = pageLink(getGroup(), saved.id);
+      find('scShipmentConfirmation').replaceChildren('Import ' + saved.reference + ' creat · ', link);
+      await refresh(product.pnk, point.month);
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+        sessionStorage.removeItem(storageKey);
+        pending = null;
+      }
+      message.setAttribute('data-error', '');
+      message.textContent = pending
+        ? 'Salvarea nu a fost confirmată. Apasă din nou „Salvează” pentru același transport.'
+        : error.message;
+    } finally {
+      saving = false;
+      updateForm();
+    }
+  });
+  return async (selectedProduct, selectedPoint) => {
+    const currentOpening = ++opening;
+    product = selectedProduct;
+    point = selectedPoint;
+    path = endpoint() + '/shipments';
+    storageKey = path + '?' + new URLSearchParams({pnk: product.pnk, month: point.month});
+    pending = JSON.parse(sessionStorage.getItem(storageKey));
+    qty.value = pending?.quantity ?? '';
+    suggestion = '';
+    reference.value = pending?.reference ?? '';
+    find('scShipmentContext').textContent = contextLabel(product, point.month);
+    message.removeAttribute('data-error');
+    message.textContent = pending ? 'Salvarea anterioară nu a fost confirmată. Apasă „Salvează” pentru a o verifica.' : '';
+    updateForm();
+    dialog.showModal();
+    (pending ? save : qty).focus();
+    if (!pending) {
+      try {
+        const next = await request(API + '/' + encodeURIComponent(getGroup()) + '/imports/next-reference');
+        if (opening === currentOpening && dialog.open && !reference.value && !saving && !pending) {
+          suggestion = next.reference;
+          reference.value = suggestion;
+        }
+      } catch {
+        // The server can still allocate the number at save time.
+      }
+    }
+  };
 }
 
 function setupOffset(find, endpoint, refresh) {
@@ -430,17 +525,19 @@ function main() {
   const query = new URLSearchParams(location.search);
   let entries = [], report = null, displayedMonth = '', controller;
   const endpoint = () => API + '/' + encodeURIComponent(group.value) + '/categories/' + encodeURIComponent(category.value);
-  const refreshEditor = selector => async (pnk, selectedMonth) => {
+  const refreshEditor = (selector, showImports = false) => async (pnk, selectedMonth) => {
     const scroll = find('scProducts').querySelector('.sc-table-wrap');
     const left = scroll?.scrollLeft || 0, top = scroll?.scrollTop || 0;
     await loadReport(displayedMonth, true, true);
     const grid = find('scProducts').querySelector('.sc-table-wrap');
     grid?.scrollTo(left, top);
-    grid?.querySelector(selector + '[data-pnk="' + CSS.escape(pnk) + '"][data-month="' + selectedMonth + '"]')
-      ?.focus({preventScroll: true});
+    const button = grid?.querySelector(selector + '[data-pnk="' + CSS.escape(pnk) + '"][data-month="' + selectedMonth + '"]');
+    if (button && showImports) button.closest('td').querySelector('.sc-import-details').open = true;
+    button?.focus({preventScroll: true});
   };
   const edit = setupObservations(find, endpoint, refreshEditor('.sc-edit'));
-  const editImport = setupImports(find, endpoint, refreshEditor('.sc-edit-import'));
+  const addShipment = setupShipment(find, endpoint, () => group.value, refreshEditor('.sc-edit-import', true));
+  const editBase = setupBase(find, endpoint, refreshEditor('.sc-edit-base', true));
   const editOffset = setupOffset(find, endpoint, refreshEditor('.sc-edit-offset'));
   find('scLowDays').textContent = LOW_STOCK_DAYS;
   view.value = query.get('view') === 'sheet' ? 'sheet' : 'summary';
@@ -482,10 +579,10 @@ function main() {
           .format(new Date(report.coverageStart + 'T00:00:00Z')) + '.'
         : 'Istoricul comenzilor pentru acest grup nu este disponibil.';
     }
-    find('scImportRegister').href = '/private/importuri?' + new URLSearchParams({group: group.value});
+    find('scImportRegister').href = pageLink(group.value);
     find('scProducts').replaceChildren(report.products.length ? worksheet(report, months, view.value === 'sheet', {
       observation: (product, point) => edit(product, point, report.asOf),
-      imports: editImport,
+      group: group.value, imports: addShipment, base: editBase,
       offset: (product, point) => editOffset(product, point, report.asOf)
     })
       : element('p', 'Categoria nu conține produse pentru grupul ales.', 'sc-empty'));
@@ -494,6 +591,7 @@ function main() {
   }
 
   async function loadReport(preferredMonth, sameCategory = false, force = false) {
+    if (!sameCategory) find('scShipmentConfirmation').replaceChildren();
     controller?.abort();
     const current = new AbortController();
     controller = current;
@@ -561,6 +659,9 @@ function main() {
   view.addEventListener('change', () => render(displayedMonth));
   prev.addEventListener('click', () => loadReport(shiftMonth(displayedMonth, -1), true));
   next.addEventListener('click', () => loadReport(shiftMonth(displayedMonth, 1), true));
+  window.addEventListener('pageshow', event => {
+    if (event.persisted && report) loadReport(displayedMonth, true, true);
+  });
   init();
 }
 
