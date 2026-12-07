@@ -63,6 +63,7 @@ public class SetupDB {
                 EmagMirrorDBVersion55::version55,
                 EmagMirrorDBVersion56::version56,
                 EmagMirrorDBVersion57::version57,
-                EmagMirrorDBVersion58::version58);
+                EmagMirrorDBVersion58::version58,
+                EmagMirrorDBVersion59::version59);
     }
 }

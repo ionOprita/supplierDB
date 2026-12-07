@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {applyPacking, pageLink, searchRegister, trackingUrl} from '../../main/resources/static/js/importuri.js';
+import {applyPacking, deliveryDates, pageLink, searchRegister, trackingReference, trackingUrl} from '../../main/resources/static/js/importuri.js';
 
 test('company and record remain distinct URL parameters', () => {
   for (const [group, id] of [['S', 'new'], ['Z', null], ['K', 'a&b']]) {
@@ -30,6 +30,10 @@ test('register combines workflow state with text and keeps delivery distinct fro
   assert.deepEqual(searchRegister(rows, 'livrat', 'ready'), [rows[1]]);
   assert.deepEqual(searchRegister(rows, 'in curs'), [rows[2]]);
   assert.deepEqual(searchRegister(rows, '', 'finalized'), [rows[3]]);
+  const sea = {tracking: {number: 'CSQU3054383', port: 'Constanța', etaTo: '2027-01-03'}};
+  for (const search of ['constanta', 'csqu3054383', '2027-01-03']) {
+    assert.deepEqual(searchRegister([...rows, sea], search), [sea]);
+  }
   assert.deepEqual(searchRegister(rows, '12', 'finalized'), []);
 });
 
@@ -45,11 +49,64 @@ test('switching mode copies the new packing snapshot and clears unsupported meas
   assert.equal(line.quantity, '0');
 });
 
-test('tracking uses an explicit web URL or the current carrier and tracking number', () => {
-  assert.equal(trackingUrl({carrier: 'DHL', tracking: '1&2'}), 'https://www.dhl.com/ro-ro/home/tracking/tracking-express.html?submit=1&tracking-id=1%262');
-  assert.equal(trackingUrl({carrier: 'FedEx', tracking: '42'}), 'https://www.fedex.com/fedextrack/?trknbr=42');
-  assert.equal(trackingUrl({carrier: 'GLS'}), 'https://gls-group.com/GROUP/en/parcel-tracking');
-  assert.equal(trackingUrl({carrier: 'FedEx'}), null);
-  assert.equal(trackingUrl({carrier: 'GLS', trackingLink: 'https://transport.example/1'}), 'https://transport.example/1');
-  assert.equal(trackingUrl({trackingLink: 'javascript:void(0)'}), null);
+test('a safe manual link wins even for historical multiline numbers and unsafe links stay inert', () => {
+  const fields = {carrier: 'GLS', tracking: 'ABC123\nDEF456', trackingLink: ' https://transport.example/track/1?a=2 '};
+  assert.equal(trackingUrl(fields), 'https://transport.example/track/1?a=2');
+  for (const bad of ['javascript:alert(1)', '//transport.example/1', 'data:text/html,test', 'https:wrong', 'x']) {
+    assert.equal(trackingUrl({...fields, tracking: '00123456', trackingLink: bad}), null);
+  }
+  assert.equal(trackingUrl({trackingLink: 'http://example.test/'}), 'http://example.test/');
+});
+
+test('one known parcel generates a number-specific link while ambiguous numbers require an explicit type', () => {
+  for (const [carrier, url] of [
+    ['GLS România', 'https://gls-group.com/RO/en/parcel-tracking/?match='],
+    ['DHL Express', 'https://www.dhl.com/ro-ro/home/tracking.html?tracking-id='],
+    ['Federal Express', 'https://www.fedex.com/fedextrack/?trknbr='],
+    ['UPS Romania', 'https://www.ups.com/track?tracknum=']
+  ]) assert.equal(trackingUrl({carrier, tracking: '00001234'}), url + '00001234');
+  assert.equal(trackingUrl({tracking: '1z999aa10123456784'}), 'https://www.ups.com/track?tracknum=1Z999AA10123456784');
+  assert.equal(trackingUrl({carrier: 'Europrim', tracking: '00001234'}), null);
+  assert.equal(trackingUrl({carrier: 'GLS'}), null);
+  assert.equal(trackingUrl({carrier: 'GLS', tracking: '0123'}), null);
+  assert.equal(trackingUrl({tracking: '00001234', trackingType: 'AWB'}), 'https://t.17track.net/en#nums=00001234');
+});
+
+test('container checksum, house bills, compound numbers, and SCAC are checked before offering enrollment', () => {
+  assert.deepEqual(trackingReference({tracking: ' csqu 305438-3 ', carrier: 'Europrim', trackingShippingLine: 'mscu'}),
+    {kind: 'CONTAINER', number: 'CSQU3054383', carrier: null});
+  for (const tracking of ['HBL123456', 'House B/L 12345', 'VOYAGE123', 'NAVĂ TEST QX999W',
+    'ABC123,DEF456', 'ABC123\nDEF456', 'ABC123 / DEF456', 'ABC123;DEF456']) {
+    assert.ok(trackingReference({tracking, trackingType: 'BOOKING'}).message);
+    assert.equal(trackingUrl({tracking, carrier: 'FedEx'}), null);
+  }
+  assert.ok(trackingReference({tracking: 'CSQU3054384'}).message);
+  assert.ok(trackingReference({tracking: 'CSQU3054383', trackingType: 'AWB'}).message);
+  for (const kind of ['MBL', 'BOOKING']) {
+    const fields = {tracking: 'MSCU123456', trackingType: kind};
+    assert.equal(trackingReference({...fields, trackingShippingLine: 'SG_MSCU'}).kind, kind);
+    assert.ok(trackingReference({...fields, trackingShippingLine: 'Europrim'}).message);
+    assert.equal(trackingReference({...fields, tracking: 'ABC/000123'}).kind, kind);
+    assert.equal(trackingUrl(fields), null);
+    const snapshot = {kind, number: fields.tracking, trackingUrl: 'https://ocean.example/ship/1'};
+    assert.equal(trackingUrl(fields, snapshot), snapshot.trackingUrl);
+    assert.equal(trackingUrl({...fields, trackingLink: 'https://manual.example/'}, snapshot), 'https://manual.example/');
+    assert.equal(trackingUrl(fields, {...snapshot, number: 'OTHER100'}), null);
+    assert.equal(trackingUrl(fields, {...snapshot, trackingUrl: 'javascript:alert(1)'}), null);
+  }
+});
+
+test('port and parcel ETAs, actual receipt and transit estimates retain their meanings', () => {
+  const ship = {provider: 'SHIPSGO', etaFrom: '2027-01-03', etaTo: '2027-01-03', port: 'Constanța', deliveredOn: '2027-01-03'};
+  const parcel = {provider: '17TRACK', etaFrom: '2027-01-03', etaTo: '2027-01-05'};
+  const fallback = ['Livrare estimată prin tranzit', '10.01.2027'];
+  assert.deepEqual(deliveryDates(null, '2027-01-10', ship), [['ETA în port · Constanța', '03.01.2027'], fallback]);
+  assert.deepEqual(deliveryDates(null, '2027-01-10', parcel), [['ETA la destinatar', '03.01.2027 – 05.01.2027']]);
+  assert.deepEqual(deliveryDates('2027-01-08', '2027-01-10', parcel), [['Data livrării', '08.01.2027']]);
+  const delivered = {...parcel, deliveredOn: '2027-01-05'};
+  assert.deepEqual(deliveryDates(null, '2027-01-10', delivered, true), [['Etapă livrată de curier', '05.01.2027'], fallback]);
+  assert.deepEqual(deliveryDates('2027-01-08', null, delivered, true), [
+    ['Data livrării', '08.01.2027'], ['Etapă livrată de curier', '05.01.2027']
+  ]);
+  assert.deepEqual(deliveryDates(null, '2027-01-10', {provider: '17TRACK', state: 'PENDING'}), [fallback]);
 });

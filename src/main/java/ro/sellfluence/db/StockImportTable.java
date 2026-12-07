@@ -4,6 +4,7 @@ import ch.claudio.db.DB;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import ro.sellfluence.db.StockImport.*;
+import ro.sellfluence.tracking.ImportTrackingReference;
 
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
@@ -107,6 +108,7 @@ public final class StockImportTable {
         requireGroup(c, group);
         var lines = productLines(c, group, null);
         var transfers = payments(c, group, null);
+        var tracking = ImportTrackingTable.views(c, group);
         var result = new ArrayList<Summary>();
         try (var s = c.prepareStatement("""
                 SELECT id,revision,fields,units,eta,total_ron,finalized_by,finalized_at
@@ -124,7 +126,7 @@ public final class StockImportTable {
                     result.add(new Summary(id, document.revision(), fields.get("title"), fields.get("reference"),
                             fields.get("sellingCompany"), fields.get("orderDate"), fields.get("status"), fields.get("method"),
                             r.getBigDecimal("units"), fields.get("arrivalDate"), r.getString("eta"),
-                            r.getBigDecimal("total_ron"), workflow));
+                            r.getBigDecimal("total_ron"), workflow, tracking.get(id)));
                 }
             }
         }
@@ -204,7 +206,8 @@ public final class StockImportTable {
                 SELECT kind,reference FROM stock_import_invoice WHERE import_id=? ORDER BY position
                 """, r -> new Invoice(r.getString(1),r.getString(2)));
         var doc = new Document(id,revision,fields,lines,transfers,taric,invoices);
-        return new Stored(doc,calculate(doc, employee, confirmationTime));
+        var tracking = ImportTrackingReference.enrolled(fields) ? ImportTrackingTable.view(c, id) : null;
+        return new Stored(doc,calculate(doc, employee, confirmationTime), tracking);
     }
 
     private static boolean blank(String value) { return value == null || value.isBlank(); }
@@ -293,7 +296,25 @@ public final class StockImportTable {
         validateMembership(c,allowed,doc,existing == null ? null : existing.document());
         if ((existing == null ? 0 : existing.document().revision()) != doc.revision())
             throw new Conflict("Alt utilizator a modificat acest import. Reîncărcați datele.");
-        return write(c,group,doc);
+        var ref = ImportTrackingReference.enrolled(doc.fields()) ? ImportTrackingReference.from(doc.fields()) : null;
+        var saved = write(c,group,doc);
+        if (ref == null && (existing == null || !ImportTrackingReference.enrolled(existing.document().fields())))
+            return saved;
+        var previousArrival = existing == null ? null : existing.document().fields().get("arrivalDate");
+        var arrival = doc.fields().get("arrivalDate");
+        // Stopping updates on the same shipment keeps its confirmed receipt in the import.
+        if (ref == null && !blank(arrival) && sameShipment(existing.document(), doc)) previousArrival = null;
+        ImportTrackingTable.noteArrivalEdit(c, saved.document().id(), previousArrival, arrival);
+        ImportTrackingTable.bind(c, saved.document().id(), ref);
+        return get(c, group, saved.document().id());
+    }
+
+    private static boolean sameShipment(Document previous, Document current) {
+        try {
+            return ImportTrackingReference.from(previous.fields()).equals(ImportTrackingReference.from(current.fields()));
+        } catch (IllegalArgumentException incompleteReference) {
+            return false;
+        }
     }
 
     private static Stored write(Connection c, String group, Document doc) throws SQLException {
@@ -392,7 +413,7 @@ public final class StockImportTable {
     }
 
     private record Existing(UUID id,long revision, String key, String fingerprint, Long sourceRevision,
-                            String reference, int column, boolean finalized) {}
+                            String reference, int column, boolean finalized, boolean trackingPilot, String arrivalDate) {}
     private record Action(Source source, Existing target, boolean changed) {}
 
     /** Plan the complete set before writing anything. Caller commits one transaction for the whole workbook. */
@@ -414,14 +435,16 @@ public final class StockImportTable {
         var byReference = new HashMap<String,Existing>();
         try (var s = c.prepareStatement("""
                 SELECT id,revision,source_book,source_tab,source_key,source_fingerprint,source_revision,
-                       btrim(fields->>'reference'),source_column,finalized_at IS NOT NULL
+                       btrim(fields->>'reference'),source_column,finalized_at IS NOT NULL,
+                       fields->>'trackingPilot'='true',fields->>'arrivalDate'
                 FROM stock_import WHERE vendor_group=?
                 """)) {
             s.setString(1,group);
             try (var r = s.executeQuery()) {
                 while (r.next()) {
                     var existing = new Existing(r.getObject(1,UUID.class),r.getLong(2),r.getString(5),r.getString(6),
-                            r.getObject(7,Long.class),r.getString(8),r.getInt(9),r.getBoolean(10));
+                            r.getObject(7,Long.class),r.getString(8),r.getInt(9),r.getBoolean(10),
+                            r.getBoolean(11),r.getString(12));
                     if (workbookId.equals(r.getString(3)) && tabId == r.getInt(4)) byKey.put(existing.key(),existing);
                     if (!blank(existing.reference())) byReference.put(existing.reference(),existing);
                 }
@@ -482,7 +505,16 @@ public final class StockImportTable {
                     UUID id = target == null ? null : target.id();
                     if (action.changed()) {
                         var doc = src.document().version(id, target == null ? 0 : target.revision());
+                        // Sheet reconciliation can replace an employee's edits. Detach the prior shipment
+                        // in the same transaction so later updates cannot land on the replacement.
+                        if (ImportTrackingReference.enrolled(doc.fields()))
+                            throw new IllegalArgumentException("Urmărirea prin API se activează din fișa importului.");
                         id = write(c,group,doc).document().id();
+                        if (target != null && target.trackingPilot()) {
+                            String arrival = doc.fields().get("arrivalDate");
+                            ImportTrackingTable.noteArrivalEdit(c, id, blank(arrival) ? target.arrivalDate() : null, arrival);
+                            ImportTrackingTable.bind(c,id,null);
+                        }
                     }
                     s.setString(1,workbookId); s.setInt(2,tabId); s.setString(3,src.key()); s.setInt(4,src.column());
                     s.setString(5,src.fingerprint()); s.setString(6,group); s.setObject(7,id); s.addBatch();

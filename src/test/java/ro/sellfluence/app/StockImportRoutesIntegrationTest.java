@@ -9,6 +9,7 @@ import ro.sellfluence.db.StockImportTable;
 import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
@@ -52,6 +53,7 @@ class StockImportRoutesIntegrationTest {
                 }
                 EmagMirrorDBVersion55.version55(db);
                 EmagMirrorDBVersion56.version56(db);
+                EmagMirrorDBVersion59.version59(db);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(credentials);
@@ -132,6 +134,25 @@ class StockImportRoutesIntegrationTest {
         call(client, record+"/reopen", "POST", "{\"revision\":3}", 409);
         var reopened = JSON.readTree(call(client, record+"/reopen", "POST", "{\"revision\":4}", 200));
         assertEquals("ready", reopened.at("/calculation/workflow/state").asString());
+
+        String pilot = """
+                {"fields":{"reference":"Pilot","tracking":"001234567890","carrier":"FedEx","trackingPilot":"true"}}
+                """;
+        call(client, imports, "POST", pilot.replace("001234567890", "HBL 12345"), 400);
+        call(client, base + "/S/calculate", "POST", pilot, 200);
+        var tracked = JSON.readTree(call(client, imports, "POST", pilot, 201));
+        assertEquals("17TRACK", tracked.at("/tracking/provider").asString());
+        assertEquals("001234567890", tracked.at("/tracking/number").asString());
+        assertEquals("AWB", tracked.at("/tracking/kind").asString());
+        assertEquals(1, JSON.readTree(call(client, imports + "?q=001234567890", "GET", null, 200)).size());
+        String pilotPath = imports + "/" + tracked.at("/document/id").asString();
+        assertEquals(tracked.get("tracking"), JSON.readTree(call(client, imports + "?q=Pilot", "GET", null, 200))
+                .get(0).get("tracking"));
+        var savedAgain = JSON.readTree(call(client, pilotPath, "PUT", tracked.get("document").toString(), 200));
+        assertEquals(tracked.get("tracking"), savedAgain.get("tracking"));
+        var removed = JSON.readTree(call(client, pilotPath, "PUT", savedAgain.get("document").toString()
+                .replace("\"trackingPilot\":\"true\"", "\"trackingPilot\":\"false\""), 200));
+        assertTrue(removed.path("tracking").isNull());
     }
 
     private static String call(HttpClient client, String url, String method, String body, int expected) throws Exception {

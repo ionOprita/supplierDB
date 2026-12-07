@@ -100,6 +100,69 @@ class StockImportBrowserTest {
     }
 
     @Test
+    void trackingRequiresAnExplicitOptInAndDiscardsStaleDetailsWhenTheNumberChanges() {
+        var html = new StringOutput();
+        Server.createJteEngine().render("importuri.jte", Map.of("userName", "Ana", "userRole", "user", "pageTitle", "Importuri"), html);
+        var saved = new AtomicReference<Document>();
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            page.setDefaultTimeout(5000);
+            route(page, html.toString(), saved);
+            page.route("**/S/imports/" + ID, route -> {
+                var doc = JSON.fromJson(route.request().postData(), Document.class);
+                saved.set(doc.version(doc.id(), doc.revision() + 1));
+                var body = JSON.toJsonTree(new Stored(saved.get(), StockImportCosts.calculate(saved.get()))).getAsJsonObject();
+                if ("true".equals(doc.fields().get("trackingPilot"))) {
+                    body.add("tracking", JSON.toJsonTree(Map.of("provider", "SHIPSGO", "kind", "CONTAINER", "number", "CSQU3054383",
+                            "state", "ACTIVE", "etaFrom", "2027-01-03", "port", "Constanța")));
+                }
+                route.fulfill(new Route.FulfillOptions().setContentType("application/json").setBody(body.toString()));
+            });
+            page.navigate(BASE + "/private/importuri?group=S&import=new");
+            page.getByLabel("Referință import").fill("Test maritim");
+            var number = page.getByLabel("Număr de urmărire");
+            var pilot = page.locator("[name=trackingPilot]");
+            var detailsButton = page.locator("button[aria-controls=trackingDetail]");
+            var link = page.locator(".imports-tracking a");
+            number.fill("1z999aa10123456784");
+            assertThat(link).hasAttribute("href", "https://www.ups.com/track?tracknum=1Z999AA10123456784");
+            number.fill("00001234");
+            assertThat(pilot).isDisabled();
+            page.getByLabel("Tipul numărului").selectOption("AWB");
+            assertThat(link).hasAttribute("href", "https://t.17track.net/en#nums=00001234");
+            page.getByLabel("Tipul numărului").selectOption("");
+            number.fill("csqu 305438-3");
+            detailsButton.click();
+            assertThat(page.locator("#trackingDetail")).containsText("Container · CSQU3054383");
+            assertThat(link).isHidden();
+            assertFalse(pilot.isChecked());
+            page.locator("#saveImport").click();
+            page.waitForURL("**/private/importuri?group=S&import=" + ID);
+            assertNull(saved.get().fields().get("trackingPilot"));
+            pilot.check();
+            assertNull(saved.get().fields().get("trackingPilot"));
+            page.locator("#saveImport").click();
+            assertThat(page.locator("#importCosts")).containsText("ETA în port · Constanța");
+            assertEquals("true", saved.get().fields().get("trackingPilot"));
+            assertEquals("", page.getByLabel("Data livrării").inputValue());
+            number.fill("ABC123\nDEF456");
+            assertEquals("ABC123\nDEF456", number.inputValue());
+            assertFalse(pilot.isChecked());
+            assertThat(pilot).isDisabled();
+            assertThat(detailsButton).isHidden();
+            page.getByLabel("Link de urmărire").fill("https://forwarder.example/track/1");
+            assertThat(link).hasAttribute("href", "https://forwarder.example/track/1");
+            page.getByLabel("Data livrării").fill("2027-01-08");
+            page.locator("#saveImport").click();
+            assertThat(page.locator("#importSaveStatus")).hasText("Salvat");
+            assertNull(saved.get().fields().get("trackingPilot"));
+            assertEquals("2027-01-08", saved.get().fields().get("arrivalDate"));
+            assertEquals("https://forwarder.example/track/1", saved.get().fields().get("trackingLink"));
+            assertThat(page.locator("#importCosts")).not().containsText("ETA în port");
+        }
+    }
+
+    @Test
     void employeesCanFindCreateAndEditCompanyScopedRecords() {
         var html = new StringOutput();
         Server.createJteEngine().render("importuri.jte", Map.of("userName", "Ana", "userRole", "user", "pageTitle", "Importuri"), html);
