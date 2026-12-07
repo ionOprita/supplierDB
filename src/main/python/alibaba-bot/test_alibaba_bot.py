@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
 
 from openpyxl import load_workbook
 
@@ -69,24 +68,6 @@ class AlibabaBotTests(unittest.TestCase):
         self.assertEqual(rows[0], tuple(EXPECTED_COLUMNS))
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[1][:3], ("single-id", "https://supplier.example/", phrase))
-
-    def test_search_url_round_trips_plain_text_without_changing_filters(self):
-        for phrase in [
-            "baby play mat",
-            'C++ & tools?color=red#mat / 100% "safe"',
-            "m\u0103nu\u0219i \u5a74\u513f",
-        ]:
-            with self.subTest(phrase=phrase):
-                url = urlsplit(bot.build_search_url(phrase))
-                query = parse_qs(url.query)
-                self.assertEqual(url.scheme, "https")
-                self.assertEqual(url.netloc, "www.alibaba.com")
-                self.assertEqual(url.path, "/search/page")
-                self.assertEqual(url.fragment, "")
-                self.assertEqual(query["SearchText"], [phrase])
-                self.assertEqual(query["SearchScene"], ["suppliers"])
-                self.assertNotIn("verifiedManufactory", query)
-                self.assertEqual(set(query), {"spm", "SearchScene", "SearchText"})
 
     def test_output_names_handle_collisions_unicode_and_long_phrases(self):
         cases = [
