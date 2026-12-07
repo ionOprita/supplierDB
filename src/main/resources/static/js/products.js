@@ -1,4 +1,5 @@
 const vendorFilter = document.getElementById('productVendorFilterSelect');
+const productSearch = document.getElementById('productSearch');
 const productsBody = document.getElementById('productsBody');
 const noRows = document.getElementById('productsNoRows');
 const addRowButton = document.getElementById('addProductRowButton');
@@ -13,6 +14,8 @@ const revertButton = document.getElementById('revertProductChangesButton');
 const continueButton = document.getElementById('continueProductEditingButton');
 
 const originalValues = new WeakMap();
+const searchFields = new Set(['name', 'pnk', 'productCode', 'ean', 'supplierProductCode']);
+const searchInputsByRow = new WeakMap();
 let saveInProgress = false;
 
 function productRows() {
@@ -143,14 +146,19 @@ function collectChanges() {
   return changes;
 }
 
-function applyVendorFilter() {
-  if (!vendorFilter) return;
+function normalizeSearchText(value) {
+  return value.trim().normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('ro');
+}
 
-  const selectedVendor = vendorFilter.value;
+function applyProductFilters() {
+  const selectedVendor = vendorFilter?.value ?? '';
+  const query = normalizeSearchText(productSearch?.value ?? '');
   let visibleRows = 0;
 
   for (const row of productRows()) {
-    const matches = row.dataset.newRow === 'true' || !selectedVendor || row.dataset.vendor === selectedVendor;
+    const matchesVendor = !selectedVendor || row.dataset.vendor === selectedVendor;
+    const matchesSearch = !query || searchInputsByRow.get(row).some(input => normalizeSearchText(input.value).includes(query));
+    const matches = row.dataset.newRow === 'true' || (matchesVendor && matchesSearch);
     row.hidden = !matches;
     if (matches) visibleRows += 1;
   }
@@ -173,9 +181,11 @@ function handleProductInput(event) {
   const row = event.target.closest('.product-sheet-row');
   if (!row) return;
 
-  updateRowVendor(row);
+  if (event.target.dataset.field === 'vendor') {
+    updateRowVendor(row);
+    applyProductFilters();
+  }
   refreshRowState(row);
-  applyVendorFilter();
   updateReviewButton();
 }
 
@@ -184,7 +194,9 @@ function initializeRow(row) {
   updateRowVendor(row);
   refreshRowState(row);
 
-  for (const input of rowInputs(row)) {
+  const inputs = rowInputs(row);
+  searchInputsByRow.set(row, inputs.filter(input => searchFields.has(input.dataset.field)));
+  for (const input of inputs) {
     const eventName = input.tagName === 'SELECT' || input.type === 'checkbox' ? 'change' : 'input';
     input.addEventListener(eventName, handleProductInput);
   }
@@ -244,7 +256,7 @@ function revertChanges() {
   }
 
   reviewDialog.close();
-  applyVendorFilter();
+  applyProductFilters();
   updateReviewButton();
 }
 
@@ -296,7 +308,7 @@ function addProductRow() {
   const row = rowTemplate.content.firstElementChild.cloneNode(true);
   productsBody.appendChild(row);
   initializeRow(row);
-  applyVendorFilter();
+  applyProductFilters();
   updateReviewButton();
 
   findInput(row, 'productCode')?.focus();
@@ -307,9 +319,8 @@ for (const row of productRows()) {
   initializeRow(row);
 }
 
-if (vendorFilter) {
-  vendorFilter.addEventListener('change', applyVendorFilter);
-}
+vendorFilter?.addEventListener('change', applyProductFilters);
+productSearch?.addEventListener('input', applyProductFilters);
 
 addRowButton?.addEventListener('click', addProductRow);
 reviewButton?.addEventListener('click', openReviewDialog);
@@ -325,5 +336,5 @@ window.addEventListener('beforeunload', (event) => {
   event.returnValue = '';
 });
 
-applyVendorFilter();
+applyProductFilters();
 updateReviewButton();

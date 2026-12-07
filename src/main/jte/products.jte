@@ -28,6 +28,8 @@
                 <option value="${vendor.name()}">${vendor.name()}</option>
             @endfor
         </select>
+        <label for="productSearch">Search products</label>
+        <input id="productSearch" type="search" placeholder="Name, PNK, product code, EAN or supplier code" size="40" autocomplete="off" aria-controls="productsTable">
         <button type="button" id="addProductRowButton">Add row</button>
         <button type="button" id="reviewProductChangesButton" class="primary-action" hidden>Review</button>
     </div>

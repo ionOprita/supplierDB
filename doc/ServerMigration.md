@@ -1,29 +1,23 @@
 # Move SupplierDB from Windows to the VPS
 
-Use this runbook to move production `server.sellfusion.ro` to the VPS currently serving `testserver.sellfusion.ro` at `81.181.199.108`. Keep the production hostname exactly as written, including `.ro`, so existing passkeys continue to use the same identity.
+Use this runbook for a cutover from Windows to the rehearsed SiteBunker VPS. Keep `server.sellfusion.ro` as the production hostname and WebAuthn relying party so existing passkeys continue to work. The preview uses `testserver.sellfusion.ro`, Nginx on 80/443 and Java on 8080/8443. Production Java takes ports 80/443 directly. Keep one production writer throughout the move. For routine releases use [Deploy application changes from IntelliJ](SiteBunkerDeployment.md#deploy-application-changes-from-intellij).
 
-The installed `supplierdb-server` package is sufficient. Today Nginx serves the test hostname on ports 80 and 443 and proxies HTTPS to SupplierDB on 8443. After cutover, the packaged systemd service gives Java permission to bind ports 80 and 443 directly while running as `supplierdb`. The migration uses the existing Windows certificate to make HTTPS work before DNS moves, then sets up renewal on the VPS.
+## Prepare the maintenance window
 
-## 1. Prepare before the maintenance window
-
-- Confirm that you can log in from your Mac with `ssh testserver` and that the VPS address is still `81.181.199.108`.
-- In the DNS control panel, record the existing `server.sellfusion.ro` A record and its TTL for rollback. The last observed TTL was four hours. If possible, lower it to 300 seconds at least one **old** TTL before cutover. Verify whether a production AAAA record exists. If there is one, it must also route to the VPS or be removed for this IPv4-only cutover.
-- Confirm that the VPS provider allows inbound TCP 80 and 443. Review `sudo nginx -T` on the VPS before the window. The stop command later assumes Nginx serves only the SupplierDB preview. If you find another site, resolve how it will be served before proceeding.
-- Confirm the production application revision, the tested PostgreSQL restore procedure, and who will run it. The VPS must have the production integration credentials in `/var/lib/supplierdb/Secrets/`, readable by `supplierdb`. Use the [database backup instructions](../Readme.md#backup) for the final dump. Use the rehearsed restore procedure for the VPS so that the restored `emag` database belongs to `supplierdb`.
-- On Windows, locate `server.sellfusion.ro.pfx` and its matching `server.sellfusion.ro.pw` in `C:\Users\Oprita\Desktop\JavaServer\certs`. Keep the originals in place. If either file is unavailable, arrange a trusted production certificate before scheduling the DNS switch. [Windows certificate setup](../Readme.md#windows-production-with-lets-encrypt) · [Let's Encrypt validation options](https://letsencrypt.org/docs/challenge-types/)
-
-Transfer the two certificate files to the VPS using a trusted machine and SSH. The PFX contains the private key. Keep both files outside the Git checkout. For example, if the files are in a private folder on your Mac, open a terminal **in that folder** and run these commands.
+- Rehearse the full restore, confirm the approved commit SHA and verify the host and address behind `ssh testserver`. Examples below use the original VPS IPv4 address, `81.181.199.108`. Record the current production A/AAAA records and TTL for rollback. Lower the TTL to 300 seconds at least one previous TTL before the switch if possible. Ensure every published production address will reach the VPS.
+- Allow inbound TCP 80/443 and keep PostgreSQL local. Add the VPS outbound IP to the eMAG allowlist and retain the Windows IP through rollback. Inspect `sudo nginx -T`. The stop step assumes Nginx serves only the preview.
+- Locate `server.sellfusion.ro.pfx` and its matching `server.sellfusion.ro.pw` in `C:\Users\Oprita\Desktop\JavaServer\certs`. Keep the originals and transfer private copies from a trusted machine outside the repository. Arrange a trusted production certificate first if these files are unavailable. [Windows certificate setup](../Readme.md#windows-production-with-lets-encrypt)
 
 ```sh
 ssh testserver 'umask 077; mkdir "$HOME/.supplierdb-cutover-cert"' &&
   scp server.sellfusion.ro.pfx server.sellfusion.ro.pw testserver:.supplierdb-cutover-cert/
 ```
 
-If the upload directory already exists, check its contents and permissions before reusing it. Keep DNS pointing to Windows throughout the preparation.
+If that directory exists, check its ownership, permissions and contents before reuse. Leave DNS on Windows during preparation.
 
-## 2. Freeze Windows and restore the final data
+## Freeze Windows and restore production data
 
-1. Start the maintenance window. On Windows, open PowerShell as Administrator and disable and stop the scheduled task.
+1. On Windows, stop all database writers, including the scheduled Java task. Run in Administrator PowerShell and confirm the last command shows no listeners.
 
    ```powershell
    Disable-ScheduledTask -TaskName 'Java Web App'
@@ -31,66 +25,42 @@ If the upload directory already exists, check its contents and permissions befor
    Get-NetTCPConnection -State Listen -LocalPort 8080,8443 -ErrorAction SilentlyContinue
    ```
 
-   The last command should show no listeners. Also stop any separate jobs or integrations that can write to the Windows database. Keep the Windows task disabled through the cutover.
-2. Take the final PostgreSQL dump after the writes have stopped. On the VPS, stop SupplierDB and back up the rehearsal database before restoring the final dump.
+2. Record source counts, including `app_user` and `webauthn_credential`, and `SELECT max(version) FROM version_info`. Take and verify a fresh full custom-format dump with authentication tables included. Retain the dump off-host and preserve the Windows database. [Database backup](../Readme.md#backup)
+3. On the VPS, stop `supplierdb.service` and back up the rehearsal database. Once the **VPS rehearsal copy** is confirmed expendable and the backup verified, recreate an empty `emag` database owned by `supplierdb`.
 
    ```sh
    sudo systemctl stop supplierdb.service
+   sudo -u postgres dropdb emag
+   sudo /usr/lib/supplierdb/setup-systemd-service.sh
    ```
 
-3. Restore into the VPS's `emag` database using the rehearsed procedure. Check that the restore succeeded, that the expected production data is present, and that `supplierdb` can connect. Complete these checks before starting the VPS service in live mode.
+4. Restore the final dump using the [two-pass VPS restore](SiteBunkerDeployment.md#stream-the-restore-in-two-passes). Compare the authentication and business counts, schema version and populated views with the source. Keep Windows disabled.
 
-## 3. Back up the preview configuration and set the production name
+## Switch the VPS to production
 
-On the VPS, save the preview configuration, keystore, and systemd override. Record the printed directory so you can find it during rollback.
+On the VPS, back up the preview configuration, keystore and systemd override. Record the printed backup directory. If the preview uses the `zz-supplierdb-test-nginx` Certbot deploy hook, move it into this backup before cutover so a later renewal cannot reload the retired proxy.
 
 ```sh
 BACKUP_DIR=$(sudo mktemp -d /root/supplierdb-cutover.XXXXXX) &&
-  sudo cp -a /etc/supplierdb/supplierdb.conf \
-    /etc/supplierdb/tls/server.p12 \
+  sudo cp -a /etc/supplierdb/supplierdb.conf /etc/supplierdb/tls/server.p12 \
     /etc/systemd/system/supplierdb.service.d/rehearsal.conf "$BACKUP_DIR/" &&
   printf 'Preview backup: %s\n' "$BACKUP_DIR"
 ```
 
-Open the VPS configuration with `sudoedit /etc/supplierdb/supplierdb.conf`. Replace the existing hostname and origin assignments with these values.
+Use `sudoedit /etc/supplierdb/supplierdb.conf`. Set `RP_ID=server.sellfusion.ro` and both `ORIGIN` and `PUBLIC_HTTPS_ORIGIN` to `https://server.sellfusion.ro`. Set a monitored `CERTBOT_EMAIL`, retain the approved full `APP_REF` and remove the preview `PORT=8080` and `PORT_SECURE=8443` overrides. Leave `SUPPLIERDB_BACKGROUND_JOBS=false` until live startup.
 
-```ini
-RP_ID=server.sellfusion.ro
-ORIGIN=https://server.sellfusion.ro
-PUBLIC_HTTPS_ORIGIN=https://server.sellfusion.ro
-```
-
-- Remove the `PORT=8080` and `PORT_SECURE=8443` lines so the service uses ports 80 and 443.
-- Set `CERTBOT_EMAIL` to a monitored email address.
-- Keep `APP_REF` pinned to the full commit SHA approved for this migration.
-- Leave `SUPPLIERDB_BACKGROUND_JOBS=false` until you have imported the certificate and are ready to start live mode.
-
-## 4. Import the production certificate and start SupplierDB
-
-With SupplierDB still stopped and the production hostname saved, run this on the VPS as the SSH user who uploaded the files.
+Stage the production `userpws.txt` and `googleServiceAccount.json` in `/var/lib/supplierdb/Secrets/` with owner `root:supplierdb` and mode `0640`. Keep the VPS-generated `dbpass.txt` for its local database. Import the production certificate as the SSH user who uploaded it. Once import succeeds, remove only the temporary copies.
 
 ```sh
 sudo /usr/lib/supplierdb/renew-certificate.sh import \
   "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pfx" \
-  "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pw"
+  "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pw" &&
+  rm -- "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pfx" \
+        "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pw" &&
+  rmdir -- "$HOME/.supplierdb-cutover-cert"
 ```
 
-Proceed only if the import succeeds. It validates the certificate for `server.sellfusion.ro` and creates the Java keystore using the VPS's own keystore password. Remove the temporary upload copies once the import succeeds.
-
-```sh
-rm -- "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pfx" \
-      "$HOME/.supplierdb-cutover-cert/server.sellfusion.ro.pw"
-rmdir -- "$HOME/.supplierdb-cutover-cert"
-```
-
-When the final restore and production credential checks have passed, disable the preview Nginx service so it releases ports 80 and 443 and stays off at reboot.
-
-```sh
-sudo systemctl disable --now nginx.service
-sudo ss -ltnp '( sport = :80 or sport = :443 )'
-```
-
-The listener list should be empty. If any process still owns either port, resolve that before continuing. Set `SUPPLIERDB_BACKGROUND_JOBS=true` with `sudoedit /etc/supplierdb/supplierdb.conf`, then run the packaged setup.
+Stop preview Nginx with `sudo systemctl disable --now nginx.service`. Confirm `sudo ss -ltnp '( sport = :80 or sport = :443 )'` shows neither port in use. Set `SUPPLIERDB_BACKGROUND_JOBS=true` and start production. This removes rehearsal restrictions and enables live integrations, including before DNS switches.
 
 ```sh
 sudo /usr/lib/supplierdb/setup-systemd-service.sh --start
@@ -98,68 +68,47 @@ sudo systemctl is-active supplierdb.service
 sudo ss -ltnp '( sport = :80 or sport = :443 )'
 ```
 
-Expect `active` and Java listeners on both ports. The setup removes the rehearsal restrictions and starts the live application, including background jobs. If it fails, leave DNS pointing to Windows and inspect `sudo journalctl -u supplierdb.service -n 100 --no-pager` before continuing.
+Expect `active` and Java listeners on both ports. If startup fails, leave DNS in place and inspect `sudo journalctl -u supplierdb.service -n 100 --no-pager`.
 
-## 5. Verify HTTPS, then change DNS
+## Verify HTTPS and change DNS
 
-From your Mac, test the VPS using the production hostname before touching DNS. Keep TLS verification enabled.
+From a separate machine, verify the production certificate and health on the intended VPS IP before changing DNS. The body must be `ok`.
 
 ```sh
 curl --fail --silent --show-error --max-time 15 --noproxy '*' \
-  --resolve server.sellfusion.ro:443:81.181.199.108 \
-  https://server.sellfusion.ro/health
+  --resolve server.sellfusion.ro:443:81.181.199.108 https://server.sellfusion.ro/health
 ```
 
-The response should be `ok`. If it fails or reports a certificate error, stop here. A successful check confirms that the VPS presents a trusted certificate for the production hostname.
-
-In the DNS control panel, change the **production** A record for `server.sellfusion.ro` to `81.181.199.108`. Cached DNS may continue pointing some clients at Windows until the old record expires. Keep the Windows app and its writers stopped.
-
-From your Mac, check where ordinary HTTPS requests now go.
+Change the production A record to the verified VPS address. Update or remove stale AAAA records. Keep Windows writers stopped while cached DNS expires. Confirm ordinary HTTPS reaches the VPS, then sign in with an existing production passkey. Check representative reports and eMAG API, Ads, Offers, Reviews and Google Sheets jobs on the Tasks page.
 
 ```sh
 dig +short server.sellfusion.ro A
 curl --fail --silent --show-error --max-time 15 --noproxy '*' \
-  --write-out '\nConnected to %{remote_ip}\n' \
-  https://server.sellfusion.ro/health
+  --write-out '\nConnected to %{remote_ip}\n' https://server.sellfusion.ro/health
 ```
 
-Expect `ok` and `Connected to 81.181.199.108`. Once public DNS resolves to the VPS, sign in with an existing production passkey and check that the expected data appears.
-
-## 6. Set up certificate renewal on the VPS
-
-After public DNS routes `server.sellfusion.ro` to the VPS, run these commands on the VPS in order. Stop and investigate if any command fails.
+Once public port 80 reaches the VPS, enable and test production renewal. Verify the HTTP redirect and trusted HTTPS health again after issuance. Keep TCP 80 reachable for HTTP-01. Retire preview certificate renewal once the preview hostname is no longer needed.
 
 ```sh
 sudo /usr/lib/supplierdb/renew-certificate.sh issue
-sudo certbot renew --cert-name server.sellfusion.ro --dry-run
+sudo certbot renew --cert-name server.sellfusion.ro --dry-run --run-deploy-hooks
 systemctl is-active certbot.timer
 ```
 
-The first command gets a production certificate from Let's Encrypt and loads it into Java. The dry run checks future renewal, and the timer should report `active`. Keep public TCP 80 reachable so Let's Encrypt can repeat HTTP-01 validation. If issuance fails, check public DNS and port 80 first. The imported Windows certificate keeps HTTPS available while it is valid. [Let's Encrypt HTTP-01](https://letsencrypt.org/docs/challenge-types/)
+## Roll back
 
-Repeat the ordinary HTTPS health check after issuance. The old test certificate uses a separate renewal configuration tied to the preview Nginx webroot. Retire that renewal configuration separately once you have confirmed the preview hostname is no longer needed.
+1. Stop further VPS writes with `sudo systemctl stop supplierdb.service`. If the VPS accepted production writes, ran production jobs or its state is uncertain, reconcile its database and external effects before restarting Windows.
+2. When Windows has the authoritative data, restore its saved production DNS records if changed. Run `Enable-ScheduledTask -TaskName 'Java Web App'` and `Start-ScheduledTask -TaskName 'Java Web App'` in Administrator PowerShell. Verify production HTTPS and sign-in after DNS propagation.
+3. To reinstate the VPS preview, restore its rehearsal database first. Set `BACKUP_DIR` to the recorded directory. Restore the staging Certbot hook if it was moved. Restore the config and override before starting Java so the rehearsal remains isolated.
 
-## If you need to roll back
+```sh
+BACKUP_DIR=/root/supplierdb-cutover.REPLACE_ME
+sudo cp -a "$BACKUP_DIR/supplierdb.conf" /etc/supplierdb/supplierdb.conf &&
+  sudo cp -a "$BACKUP_DIR/server.p12" /etc/supplierdb/tls/server.p12 &&
+  sudo cp -a "$BACKUP_DIR/rehearsal.conf" /etc/systemd/system/supplierdb.service.d/rehearsal.conf &&
+  sudo systemctl daemon-reload &&
+  sudo systemctl enable --now nginx.service &&
+  sudo systemctl start supplierdb.service
+```
 
-1. Run `sudo systemctl stop supplierdb.service` on the VPS to prevent further writes or background jobs.
-2. Determine whether the VPS has accepted any production writes or run any production jobs. If it has, or if you are unsure, keep Windows stopped and reconcile the data and job effects before reopening it.
-3. If Windows still has the authoritative data, restore the saved production DNS record if you changed it. On Windows, run the following commands in Administrator PowerShell, then check production HTTPS and sign-in, allowing for cached DNS.
-
-   ```powershell
-   Enable-ScheduledTask -TaskName 'Java Web App'
-   Start-ScheduledTask -TaskName 'Java Web App'
-   ```
-
-4. If you need the VPS preview back, restore its rehearsal database first. In the following commands, replace `/root/supplierdb-cutover.REPLACE_ME` with the directory printed in step 3. The saved override restores the preview's restrictions before SupplierDB starts.
-
-   ```sh
-   BACKUP_DIR=/root/supplierdb-cutover.REPLACE_ME
-   sudo cp -a "$BACKUP_DIR/supplierdb.conf" /etc/supplierdb/supplierdb.conf &&
-     sudo cp -a "$BACKUP_DIR/server.p12" /etc/supplierdb/tls/server.p12 &&
-     sudo cp -a "$BACKUP_DIR/rehearsal.conf" /etc/systemd/system/supplierdb.service.d/rehearsal.conf &&
-     sudo systemctl daemon-reload &&
-     sudo systemctl enable --now nginx.service &&
-     sudo systemctl start supplierdb.service
-   ```
-
-   Verify that `https://testserver.sellfusion.ro/health` returns `ok`.
+Verify `https://testserver.sellfusion.ro/health` returns `ok`.

@@ -1,0 +1,138 @@
+# Stocuri
+
+Open **Stocuri → Categorii** to see how many units of a product are expected to remain each month. Open **Stocuri → Importuri** to record a shipment, track its delivery, and calculate its landed cost. To include incoming units in the forecast, save the planned total in the product's month cell, or update the category worksheet and reimport its snapshot. [Category report inputs](../src/main/java/ro/sellfluence/db/StockCategoryTable.java) · [Shipment register](../src/main/java/ro/sellfluence/db/StockImportTable.java)
+
+## Stock categories and monthly estimates
+
+Choose the vendor group, category and starting month. **Sinteză lunară** shows that month and up to six subsequent months within the category's date range. **Detalii ca în foaie** breaks out sales, arrivals, withdrawals, corrections and closing stock. Quantities are in pieces. A product's PNK connects its category row to finalized sales across the selected group's eMAG seller accounts.
+
+### Where the closing stock comes from
+
+| Field | Source or calculation |
+| --- | --- |
+| Opening stock | The previous month's employee closing count takes priority. Otherwise use the physical count for the first of this month from the workbook's `Stoc la data` tab, then the previous closing balance. Only inventory dates already reached qualify. |
+| Importuri | Incoming units from the category sheet, replaced by the employee's planned total when present. |
+| Retrageri and Corecții | Signed worksheet withdrawals and stock corrections. A saved employee correction replaces the sheet correction. Unspecified movements contribute zero. |
+| Calculated closing | `opening stock + imports + signed withdrawals + signed correction − demand`. It stays blank if either opening stock or demand is unknown. |
+| Stoc final | The employee's physical closing count takes priority, followed by the physical count at the start of the next month when that date has arrived. Otherwise use the calculated closing. A physical count establishes a new starting point for the following projections. |
+
+For example, 22 opening units, 10 incoming, a withdrawal of −2, a correction of +1 and demand of 6 give a calculated closing of **25 units**. A physical closing count of 24 makes **24** the following month's opening. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
+
+### Sales, forecasts and risk colors
+
+Actual sales sum line quantities for orders whose latest applicable eMAG status is **Finalizată** (4), grouped by the original order month. A later cancellation or reversal removes the sale from that month. The database shows zero for a PNK with no qualifying sales in a covered month. Missing PNK or absent history gives a blank. The category sheet's manually entered sales plan is displayed for comparison. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
+
+| Period | Demand used for closing stock |
+| --- | --- |
+| Completed month | Use verified sales if supplied, otherwise finalized quantities for a fully covered month. Partial database history alone leaves demand blank. |
+| Current month, early estimate | Multiply the preceding month's demand by `this month's market units / preceding month's market units`, with known sales to date as a lower bound. A missing input or zero denominator leaves this estimate blank. |
+| Current month, after the waiting period | Starting on the first day plus `startAfterDays`, use `effective sales to date × days in month / elapsed days` when a verified count or full history exists. Elapsed days are `floor(day of month − 1 − delayDays)`. If that denominator is zero or negative, or the required sales data is unavailable, use the market-ratio rule. |
+| Future month | Carry the preceding month's demand forward using the new month's market ratio. An unknown prior demand or unusable ratio leaves demand blank. |
+
+Green marks an incoming shipment. Red marks zero or negative closing stock. Yellow marks a positive closing balance covering at most 30 days, using the unrounded balance and that month's demand divided by its calendar days. A missing balance or missing/zero demand cannot establish low-stock coverage. A category total stays blank if any included product's quantity is unknown. [Forecast rules](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Coverage and overview totals](../src/main/resources/static/js/stocuri-categorii.js)
+
+### Updating a product's month
+
+| Edit | When and how it takes effect |
+| --- | --- |
+| **Import** · Planned arrivals | Current or future month. Enter the **total incoming units**. Zero means no arrival. Restore the worksheet value to discard an override. |
+| **Corecție** · Signed stock correction | Current or past month. Enter the **replacement total**. If the current correction is −2 and three more damaged units must be removed, enter −5. Include each movement once. Zero cancels the correction, and restoring the worksheet value discards the override. |
+| **Valori reale** · Verified sales | Past or current month. For a count recorded during the current month, effective sales become `verified count + current database sales − database sales at measurement`, floored at zero. The raw eMAG total remains visible. |
+| **Valori reale** · Physical closing stock | Enter a nonnegative count beginning on the last calendar day of that month. Clearing a measurement restores the underlying calculation or worksheet count. |
+
+Edits apply to one group, category, PNK and month. If another employee saves first, reload the newer revision before editing. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
+
+## Import dossiers and landed cost
+
+In **Importuri**, select the group and the selling company, give the shipment a reference, then save its dossier. The form groups inputs into transport details, products and packing, payments and invoices, and customs and receiving. Product quantities are pieces, purchase prices are USD per piece, and the saved packing measurements belong to this shipment. Use signed quantities for product corrections and signed transfer amounts for refunds. Transfers record purchase, freight, duty or VAT, with a date, reference and RON/USD rate. Customs fields include DVI, NIR and TARIC entries. [Editor fields](../src/main/resources/static/js/importuri.js) · [Document and line fields](../src/main/java/ro/sellfluence/db/StockImport.java)
+
+**De completat** lists the missing data. An undelivered dossier becomes **În curs** when it has a reference, company, order date, transport status and at least one product. Every line needs a model, PNK or product code, plus a quantity and unit price. For **Livrat**, enter the actual delivery date and NIR and complete the cost calculation. **De finalizat** means an employee can confirm the saved dossier. **Finalizat** records the employee and time and locks edits until the dossier is reopened. [Dossier rules](../src/main/java/ro/sellfluence/db/StockImportWorkflow.java)
+
+| Calculation | Inputs and rule |
+| --- | --- |
+| Purchase | `quantity × unit USD` gives the line's purchase value in USD. Multiply by the purchase RON/USD rate for RON. Effective purchase and freight rates each use their own `total paid RON / total paid USD`, falling back to the entered rate. A transfer with one currency and a rate supplies the other currency. |
+| Packing | `cartons = quantity / pieces per carton`. Multiply cartons by kg per carton and m³ per carton for line weight and volume. Shipment totals sum the available measurements. |
+| Freight | Paid freight in RON takes priority over billed freight for costing. With both measures, allocate by weight if shipment kg/m³ **exceeds** the method's threshold, otherwise by volume. When only one positive measure is available, use it. `freight per unit = shipment freight × line share of selected measure / line quantity`. |
+| Duty and VAT | For each unit, duty applies to purchase plus allocated freight. Use the line duty rate, or allocate an actual duty payment in proportion to this base. Apply VAT to purchase, freight and duty at the entered VAT rate, or allocate the actual VAT payment in proportion to the pre-VAT amount. Rates are fractions, e.g. `0.21` for 21%. |
+| Landed cost and balances | Unit landed cost in RON includes purchase, freight, duty and VAT. Shipment total in RON sums the same four amounts. For each payment kind the balance is due minus paid. Freight balances use the billed invoice amount when recorded, falling back to transferred freight. |
+| Dates | Transit ETA is dispatch date plus transit days. Production duration is dispatch date minus order date. Actual transit duration is receipt date minus dispatch date. All durations use calendar days. |
+
+The default density thresholds (kg/m³) and transit days are **AIR** 200 / 12, **RAIL** 0 / 42, **SEA** 1000 / 90 and **TRUCK** 167 / 25. An entered or imported setting takes precedence. A missing denominator leaves the corresponding calculation blank. If shipment freight is known but a line lacks the selected packing measure, its freight cell can be blank while its landed cost uses zero allocated freight. Enter `0` for known free freight. Historical worksheet imports preserve the source's zero treatment for some missing sums, while finalization still checks for a recorded freight cost and a usable purchase rate when required. [Defaults, allocations and blank-value rules](../src/main/java/ro/sellfluence/db/StockImportCosts.java)
+
+### Tracking and delivery dates
+
+Under **Urmărirea transportului**, enter one reference. A recognized parcel opens its carrier link. For an ambiguous parcel reference select **AWB de colet**. Sea freight accepts a container, the shipping line's master bill of lading (MBL), or its booking number. With only a house bill or vessel name, ask the forwarder for one of those references. An explicit HTTP(S) link takes precedence and can also represent a shipment with several numbers.
+
+Select **Activează sincronizarea pilot pentru acest import** and save to enroll it. ShipsGo can supply the discharge port, port ETA and a shipment map link. A new ShipsGo registration uses one tracking credit. 17TRACK can supply a courier delivery window and populate **Data livrării** from a dated final delivery to the recipient. For a two-stage shipment the employee confirms final receipt. An employee-edited receipt date takes priority. When a provider estimate is unavailable, the register can show the transit-based estimate. [Reference rules](../src/main/java/ro/sellfluence/tracking/ImportTrackingReference.java) · [Receipt date safeguards](../src/main/java/ro/sellfluence/db/ImportTrackingTable.java)
+
+For the pilot, set `TRACK17_API_TOKEN` or `SHIPSGO_API_TOKEN` in the process environment or the service account's existing `~/Secrets/apikeys.txt` (`/var/lib/supplierdb/Secrets/apikeys.txt` on SiteBunker). In the file, put one exact alias and its token on each line, separated by one tab. File changes take effect when the tracking task next checks a shipment. [ShipsGo API](https://shipsgo.com/ocean/container-tracking-api) · [17TRACK API](https://api.17track.net/en/doc)
+
+## Refreshing the source data
+
+Use a database with the Stocuri migrations applied, including migration 61 for category plans and stock corrections. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
+
+### Importuri register
+
+The **ImportStocuriFromSheets** IntelliJ run configuration previews the `Importuri` tab of `S. Stocuri` against `emagLocal`. For a live preview of missing dossiers, run the following command. An alternate workbook requires its exact name and group. [Run configuration](../.run/ImportStocuriFromSheets.run.xml) · [Importer options](../src/main/java/ro/sellfluence/app/ImportStocuriFromSheets.java)
+
+```sh
+mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ImportStocuriFromSheets -Dexec.args="--db=emagLocal --missing-only --dry-run"
+```
+
+For historical backfill use the same snapshot files locally and on the VPS, one per register. Each file contains `spreadsheetName`, the original `spreadsheetId`, the numeric `Importuri` `tabId`, and a `snapshot` of unformatted values. Its `imports` array starts with the label range (column 1), then whole shipment blocks from column 7, each with a one-based `firstColumn` and `rows`. The other grids are `products`, `cartons`, `transit` and `vat`. Preserve numeric Sheets date serials, numeric quantities and string identifiers. [Grid layout](../src/main/java/ro/sellfluence/googleapi/StockImportSheetReader.java) · [Field mapping](../src/main/java/ro/sellfluence/apphelper/StockImportSheetParser.java)
+
+```sh
+(
+set -e
+for group in S K Z; do
+    mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ImportStocuriFromSheets \
+        "-Dexec.args=--db=emagLocal --group=$group --spreadsheet-name='$group. Stocuri' --snapshot='/private/path/$group.json' --missing-only --dry-run"
+done
+)
+```
+
+Review counts, skipped templates, warnings and reference collisions. Replace `--dry-run` with `--apply` to insert missing shipments in one transaction per register. `--missing-only` preserves existing employee edits and confirmations on reruns. A reference collision blocks that register. App-created shipments and earlier copies absent from the source remain available. Running reconciliation without `--missing-only` can replace employee edits on eligible previously copied imports. [Reconciliation rules](../src/main/java/ro/sellfluence/db/StockImportTable.java)
+
+### Category snapshots
+
+For each of `S. Stocuri`, `K. Stocuri` and `Z. Stocuri`, export its numbered category tabs to a separate private file. The exporter reads forecast settings from `Setari`, effective market and movement values, literal numeric sales entries for comparison, and first-of-month physical counts from `Stoc la data`. Named categories can contain zero products. The output is replaced atomically once the complete workbook validates. [Category exporter](../src/main/java/ro/sellfluence/app/ExportStockCategoriesFromSheets.java)
+
+```sh
+mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ExportStockCategoriesFromSheets \
+    "-Dexec.args=--group=S --output='/private/path/S-categories.json'"
+```
+
+The envelope contains the vendor `group`, original Google `spreadsheetId` and a `categories` array. Each category supplies its numeric `sheetId`, original `title`, tab `position` and `source`. Months use `YYYY-MM`. Quantities are JSON numbers and movements retain their worksheet signs.
+
+```json
+{
+  "group": "S",
+  "spreadsheetId": "example_workbook_id",
+  "categories": [{
+    "sheetId": 123,
+    "title": "Trimmers",
+    "position": 3,
+    "source": {
+      "firstMonth": "2026-01",
+      "lastMonth": "2027-12",
+      "startAfterDays": 5,
+      "delayDays": 0.5,
+      "marketUnits": {"2026-02": 240, "2026-03": 300},
+      "products": [{
+        "name": "Example product",
+        "company": "Example seller",
+        "pnk": "EXAMPLEPNK",
+        "withdrawn": false,
+        "months": {"2026-03": {"openingStock": 22, "imports": 10, "withdrawals": -2, "offset": 1}}
+      }]
+    }
+  }]
+}
+```
+
+Preview the category counts before replacing `--dry-run` with `--apply` to commit one workbook. Reruns update only changed tab metadata and source data. Omitted tabs remain available. Employee observations, plans and corrections survive reimport. A sheet ID already tied to a different source workbook in the same group blocks the transaction. [Category snapshot importer](../src/main/java/ro/sellfluence/app/ImportStockCategoriesFromSnapshot.java)
+
+```sh
+mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ImportStockCategoriesFromSnapshot \
+    "-Dexec.args=--db=emagLocal --snapshot='/private/path/S-categories.json' --dry-run"
+```

@@ -1,69 +1,27 @@
-# Task execution history and offers coverage
+# Task execution history and daily coverage
 
-System → Tasks contains an expandable **Execution history and daily coverage** panel.
-It initially shows the last 30 calendar days in Europe/Bucharest. Task, date and execution
-status filters are available; execution history is paginated in groups of 50. Queries can
-span up to 366 days, and older date ranges remain accessible. There is no automatic history
-deletion.
+Open **System → Tasks → Execution history and daily coverage** to inspect a run or diagnose a gap. The default range is the last 30 days in Europe/Bucharest. Select a task and dates for up to 366 days per query. Expand an error to read or download it.
 
-## Attempts and retries
+## Scheduling and retries
 
-Every background task start records a permanent attempt in `task_runs`. Completion marks
-it `SUCCESS` or `FAILED` and retains its error. A later successful attempt does not erase
-earlier failures. Server startup marks unfinished attempts `INTERRUPTED`; a subsequent
-attempt starts a new record. The existing latest-task status and history update together
-in a database transaction.
+Attempts record `RUNNING`, `SUCCESS`, `FAILED` or `INTERRUPTED`. A restart marks unfinished attempts interrupted. Both success and retry intervals are measured from the preceding attempt's **start**. Tasks in the same lane run one at a time. Administrators can use **Run** to bypass the schedule, pause and dependencies when the lane is free. **Pause for 1 hour** suspends automatic starts. Renewing extends the pause to one hour from now. Restarting clears pauses.
 
-Offers collection uses the existing hourly schedule and hourly retry interval, measured
-from the preceding attempt's start. Tasks sharing an account's dashboard lane run serially;
-an occupied lane or paused task can delay the next attempt. The existing administrator
-Run action requests collection now, subject to the lane being available. It collects the
-current rolling counters, not missing historical data.
+| Task | When it runs and what it changes |
+| --- | --- |
+| Product import and employee tabs | The hourly product import reads `Cons. Date Prod.` and preserves `employee_sheet_tab`. **Update employee sheet tabs in product table** resolves tabs from employees' `Setari` sheets. Successful workbooks commit independently. |
+| Ads | Before 07:00 server-local time, for the preceding 31 completed dates. Campaigns and ad sets run before dependent reports. A successful run waits one day, a failed run one hour. |
+| Offers | Hourly per seller account, in the same lane as its Ads tasks. The last successful complete fetch replaces that day's snapshot. A manual run captures the current counters. |
+| Reviews | Fetches active, non-retracted product PNKs between 19:00 and midnight server-local time. The Sheets transfer runs before 07:00 and replaces values from B3 in `Date Recenzii → Introducere date`. Both retry after one hour on failure. |
 
-**Pause for 1 hour** suspends automatic scheduling for the selected task. **Renew for 1 hour**
-sets the deadline to one hour from the latest press. The status shows the deadline in Bucharest
-time. **Pause all for 1 hour** applies the same rule across every lane. **Resume now** and
-**Resume all now** end pauses early. The server enforces the deadlines even when the browser
-is closed. Restarting the server clears its pauses. Once eligible, each task runs according
-to its normal schedule and lane availability.
+Dashboard tasks are registered at startup for configured OTP accounts. Each Ads alias must map to a unique `vendor.account`. Collectors need Chromium under the server account. Cache-backed Ads diagnostics use `ads.offline=true` and `AdsJSON/<alias>/`. Offers require live data. [Scheduling definitions](../src/main/java/ro/sellfluence/apphelper/BackgroundJob.java) · [Dashboard snapshots](EmagDashboardAPI.md)
 
-## Daily offers coverage
+## Read offers coverage
 
-Coverage is tracked per configured offers task/vendor from its registration date in
-`offer_collection_sources`. Registration requires a unique vendor account match and is
-retried at task start if that mapping was unavailable at startup. The date is preserved
-across restarts. Days before registration are not labelled missing.
+| Status | Meaning for this seller and Bucharest date |
+| --- | --- |
+| Collected | At least one complete live snapshot was saved. Later failures do not remove it. |
+| Pending | Today has no successful snapshot or attempted start. |
+| Retrying | Today has an attempted start and no successful snapshot. |
+| Missing | A monitored day ended without a successful snapshot, including days when the server was offline. |
 
-| Status | Meaning |
-|---|---|
-| Collected | A complete live offers/visits snapshot was saved on this date. |
-| Pending | Today has no successful snapshot and no attempt started today. |
-| Retrying | Today has attempts but no successful snapshot yet. |
-| Missing | A past monitored date has no successful snapshot, including days with no attempts while the server was offline. |
-
-One successful snapshot makes the day Collected even if a later retry fails. Each row
-shows its latest saved collection timestamp, attempt count and latest failure/interruption
-error. Attempt counts and errors belong to the date the attempt started; a fetch crossing
-midnight saves its snapshot on the date it finishes. Thus a completed snapshot can exist
-on a date with zero attempts started that day.
-
-Coverage uses the date and task filters, independently of the execution status filter.
-Missing days remain missing after collection resumes: tomorrow's rolling counters cannot
-recover yesterday's observation. The last successful snapshot remains available to the
-Product Performance panel with its original timestamp and stale label.
-
-## API and rollout
-
-- `GET /app/tasks/history`: optional `taskName`, `status`, `from`, `to`, `page`, `pageSize`;
-  returns `items`, `total`, `page`, `pageSize`. Status is one of `RUNNING`, `SUCCESS`,
-  `FAILED`, `INTERRUPTED`. Page size is 1–200.
-- `GET /app/tasks/coverage`: optional `taskName`, `from`, `to`; returns `days`.
-- Both endpoints require the existing signed-in application access, return no-store
-  responses, use inclusive Bucharest date filters, and serialize dates/timestamps as ISO
-  strings. Error details are rendered as text in expandable UI controls.
-
-Database migrations 47 and 48 add attempt history, monitored sources and nullable visit
-fields. Existing offer snapshots are preserved and do not acquire invented visit timestamps.
-History begins after rollout; previous attempts cannot be reconstructed from the old
-latest-status table. The first successful live collection supplies the initial visit panel
-values. Updating the application/database on the server is required to activate the feature.
+Coverage begins when the seller's task is registered. Attempts count on their start date and snapshots on their completion date, so a midnight-crossing run can appear on two dates. Later rolling counters cannot recreate a missed day. Signed-in clients can query `GET /app/tasks/history` for attempts and `GET /app/tasks/coverage` for daily coverage. [Report interpretation](ProductPerformance.md)
