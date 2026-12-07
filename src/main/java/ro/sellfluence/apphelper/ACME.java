@@ -19,7 +19,7 @@ public final class ACME {
     private ACME() {
     }
 
-    public static Javalin startAcmeListener(Arguments arguments) {
+    public static Javalin startAcmeListener(Arguments arguments, String publicHttpsOrigin) {
         int port = Integer.parseInt(System.getProperty("PORT",
                 System.getenv().getOrDefault("PORT", arguments.getOption("port", "8080"))));
         String webRoot = System.getProperty("ACME_CHALLENGE_WEBROOT");
@@ -29,12 +29,28 @@ public final class ACME {
         Path root = webRoot == null || webRoot.isBlank()
                 ? homeDirectory().resolve("Secrets").resolve("Certs").resolve("acme-challenge-webroot")
                 : Paths.get(webRoot);
-        return startAcmeListener(root, port);
+        return startAcmeListener(root, port, publicHttpsOrigin);
     }
 
     public static Javalin startAcmeListener(Path webRoot, int port) {
-        return Javalin.create(config -> config.routes.get(CHALLENGE_PREFIX + "{token}",
-                ctx -> serveChallenge(ctx, webRoot))).start(port);
+        return startAcmeListener(webRoot, port, null);
+    }
+
+    public static Javalin startAcmeListener(Path webRoot, int port, String publicHttpsOrigin) {
+        return Javalin.create(config -> {
+            config.routes.get(CHALLENGE_PREFIX + "{token}", ctx -> serveChallenge(ctx, webRoot));
+            if (publicHttpsOrigin != null) {
+                String origin = publicHttpsOrigin.replaceFirst("/$", "");
+                config.routes.get("/health", ctx -> ctx.contentType("text/plain").result("ok"));
+                config.routes.before(ctx -> {
+                    String path = ctx.req().getRequestURI();
+                    if (path.startsWith(CHALLENGE_PREFIX) || "/health".equals(path)) return;
+                    String query = ctx.req().getQueryString();
+                    ctx.status(308).header("Location", origin + path + (query == null ? "" : "?" + query)).result("");
+                    ctx.skipRemainingHandlers();
+                });
+            }
+        }).start(port);
     }
 
     private static void serveChallenge(Context ctx, Path webRoot) throws IOException {

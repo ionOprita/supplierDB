@@ -9,7 +9,6 @@ import ro.sellfluence.db.AdsCampaignTable.AdsTargetedProductTableData;
 import ro.sellfluence.db.AdsReportPeriod;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.GMV;
-import ro.sellfluence.db.OffersTable.DailyProductOffer;
 import ro.sellfluence.db.OffersTable.ProductHotness;
 import ro.sellfluence.db.OffersTable.ProductVisits;
 import ro.sellfluence.db.OverviewTable.OverviewData;
@@ -20,8 +19,9 @@ import ro.sellfluence.db.ProductTable.ProductInfo;
 import ro.sellfluence.db.ProductTable.ProductWithVendor;
 import ro.sellfluence.db.ProductPerformanceTable.DailyAdset;
 import ro.sellfluence.db.ProductPerformanceSource;
+import ro.sellfluence.db.ProductPerformanceSource.ProductSales;
+import ro.sellfluence.db.ProductPerformanceSource.ReviewHistory;
 import ro.sellfluence.db.ProductPerformanceHistoryTable.Observation;
-import ro.sellfluence.db.ReviewsTable.ReviewHistory;
 import ro.sellfluence.db.Task;
 import ro.sellfluence.db.TaskHistory;
 import ro.sellfluence.support.DoubleWindow;
@@ -38,6 +38,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
@@ -47,6 +48,7 @@ import java.util.Map;
 import java.util.logging.Logger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static java.math.RoundingMode.HALF_EVEN;
 import static java.util.logging.Level.SEVERE;
@@ -159,6 +161,74 @@ public class API {
         return ProductPerformanceOptions.create(mirrorDB.getAllVendors(), mirrorDB.readProducts());
     }
 
+    public ProfitCalculatorOptions.Response getProfitCalculatorOptions() throws SQLException {
+        return ProfitCalculatorOptions.create(mirrorDB.readVendorGroupCategories());
+    }
+
+    public ProfitCalculatorCategory.Response getProfitCalculatorCategory(String vendorGroup, String category)
+            throws SQLException {
+        return getProfitCalculatorCategory(vendorGroup, category, Clock.systemUTC());
+    }
+
+    ProfitCalculatorCategory.Response getProfitCalculatorCategory(String vendorGroup, String category, Clock clock)
+            throws SQLException {
+        var previousMonth = profitCalculatorPreviousMonth(clock);
+        var data = mirrorDB.readProfitCalculatorCategoryData(vendorGroup, category, previousMonth);
+        return ProfitCalculatorCategory.create(vendorGroup, category, data);
+    }
+
+    public ProfitCalculatorCategory.Response previewProfitCalculatorCategory(ProfitCalculatorOverrides.Request request)
+            throws SQLException {
+        return previewProfitCalculatorCategory(request, Clock.systemUTC());
+    }
+
+    ProfitCalculatorCategory.Response previewProfitCalculatorCategory(
+            ProfitCalculatorOverrides.Request request, Clock clock) throws SQLException {
+        var previousMonth = profitCalculatorPreviousMonth(clock);
+        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), previousMonth);
+        return ProfitCalculatorCategory.preview(request.vendorGroup(), request.category(), data, request.changes());
+    }
+
+    static YearMonth profitCalculatorPreviousMonth(Clock clock) {
+        return YearMonth.from(overviewDate(clock)).minusMonths(1);
+    }
+
+    public void saveProfitCalculatorOverrides(ProfitCalculatorOverrides.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorOverrides(request.changes());
+    }
+
+    public ProfitCalculatorFbeTariffs.Response getProfitCalculatorFbeTariffs() throws SQLException {
+        return new ProfitCalculatorFbeTariffs.Response(mirrorDB.readProfitCalculatorFbeTariffs());
+    }
+
+    public void saveProfitCalculatorFbeTariffs(ProfitCalculatorFbeTariffs.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorFbeTariffs(request.changes());
+    }
+
+    public ProfitCalculatorSettings.Response getProfitCalculatorSettings(String vendorGroup) throws SQLException {
+        return getProfitCalculatorSettings(vendorGroup, Clock.systemUTC());
+    }
+
+    public ProfitCalculatorSettings.Response getProfitCalculatorSettings(String vendorGroup, Clock clock) throws SQLException {
+        var group = ProfitCalculatorSettings.requireGroup(vendorGroup);
+        var previousMonth = profitCalculatorPreviousMonth(clock);
+        return ProfitCalculatorSettings.create(group, previousMonth, mirrorDB.readProfitCalculatorSettings(group, previousMonth));
+    }
+
+    public void saveProfitCalculatorSettings(ProfitCalculatorSettings.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorSettings(request.change());
+    }
+
+    public ProfitCalculatorSharedSettings.Response getProfitCalculatorSharedSettings() throws SQLException {
+        var settings = mirrorDB.readProfitCalculatorSharedSettings();
+        var rate = settings.turnoverTaxVatRate();
+        return new ProfitCalculatorSharedSettings.Response(settings.revision(), rate == null ? null : rate.toPlainString());
+    }
+
+    public void saveProfitCalculatorSharedSettings(ProfitCalculatorSharedSettings.Request request) throws SQLException {
+        mirrorDB.saveProfitCalculatorSharedSettings(request.expectedRevision(), request.turnoverTaxVatRate());
+    }
+
     /** Retained compatibility endpoint for the most recent rolling observation. */
     public Optional<ProductVisits> getProductVisits(UUID vendorId, String productCode)
             throws SQLException {
@@ -203,56 +273,66 @@ public class API {
         var today = overviewDate(clock);
         var snapshots = metadata.pnk() == null ? List.<DailyAdset>of()
                 : source.getProductPerformanceAdsets(vendorId, metadata.pnk());
-        var history = source.getProductPerformanceHistory(vendorId, productCode);
-        var firstActivity = source.getFirstProductPerformanceActivity(vendorId, productCode, metadata.pnk());
-        var firstAd = snapshots.stream().map(it -> it.key().reportDate()).min(LocalDate::compareTo);
-        if (firstAd.isPresent() && (firstActivity.isEmpty() || firstAd.get().isBefore(firstActivity.get()))) {
-            firstActivity = firstAd;
-        }
-        // Explicit blanks supersede old source values but do not establish product activity.
-        // Keep them in history for report selection; only exclude them from period boundaries.
-        var firstHistorical = history.stream().filter(Observation::hasMetricValues)
-                .map(Observation::observationDate).min(LocalDate::compareTo);
-        if (firstHistorical.isPresent() && (firstActivity.isEmpty() || firstHistorical.get().isBefore(firstActivity.get()))) {
-            firstActivity = firstHistorical;
-        }
-        var latestSnapshot = source.getLatestCompletedProductVisitsSnapshotDate(vendorId, today);
-        var latestHistorical = history.stream().filter(Observation::hasMetricValues)
-                .map(Observation::observationDate).filter(it -> it.isBefore(today))
-                .max(LocalDate::compareTo);
-        if (latestHistorical.isPresent() && (latestSnapshot.isEmpty() || latestHistorical.get().isAfter(latestSnapshot.get()))) {
-            latestSnapshot = latestHistorical;
-        }
-        var periods = ProductPerformancePeriods.create(period, firstActivity.orElse(null), today,
-                latestSnapshot.orElse(null));
-        List<DailyProductOffer> offers = List.of();
-        Map<LocalDate, BigDecimal> gmvByPeriod = Map.of();
-        Map<LocalDate, BigDecimal> totalSalesByPeriod = Map.of();
-        Map<LocalDate, Long> ordersByPeriod = Map.of();
-        Map<LocalDate, ProductVisits> visitsByEndDate = Map.of();
-        Map<LocalDate, ProductHotness> hotnessByEndDate = Map.of();
-        var reviews = ReviewHistory.unavailable();
+        var history = source.getProductPerformanceHistory(vendorId, productCode).stream()
+                .filter(observation -> "organic".equals(observation.domain()) || "ads".equals(observation.domain()))
+                .toList();
+        var reviews = metadata.pnk() == null ? ReviewHistory.empty()
+                : source.getProductPerformanceReviews(metadata.pnk(), null, today);
+        // Imported blank corrections supersede earlier values but do not establish activity.
+        var firstActivity = Stream.of(
+                        source.getFirstProductPerformanceActivity(vendorId, productCode, metadata.pnk()).stream(),
+                        snapshots.stream().map(snapshot -> snapshot.key().reportDate()),
+                        history.stream().filter(Observation::hasMetricValues).map(Observation::observationDate),
+                        reviews.days().keySet().stream())
+                .flatMap(Function.identity()).min(LocalDate::compareTo);
+        var periods = ProductPerformancePeriods.create(period, firstActivity.orElse(null), today);
         var periodEnds = new TreeMap<LocalDate, LocalDate>();
-        for (var interval : periods) periodEnds.put(interval.startDate(), interval.endDate());
-        java.util.Set<LocalDate> adsReportDates = java.util.Set.of();
-        if (!periodEnds.isEmpty()) {
-            adsReportDates = source.getProductPerformanceAdsReportDates(vendorId,
-                    periodEnds.firstKey(), periodEnds.lastEntry().getValue());
-            offers = source.getProductPerformanceOffers(vendorId, metadata.pnk(),
-                    periodEnds.firstKey(), periodEnds.lastEntry().getValue());
-            gmvByPeriod = source.computeGMVForProductPeriods(vendorId, productCode, periodEnds);
-            totalSalesByPeriod = source.computeNetSalesForProductPeriods(vendorId, productCode, periodEnds);
-            // Preserve Order Table's quantity rules, within the same selected account as Ads.
-            if (metadata.pnk() != null) {
-                ordersByPeriod = source.countOrdersForProductPeriods(vendorId, metadata.pnk(), periodEnds);
+        var snapshotDates = new HashSet<LocalDate>();
+        var missedCloseFallbackDates = new HashSet<LocalDate>();
+        for (var interval : periods) {
+            var end = interval.endDate();
+            periodEnds.put(interval.startDate(), end);
+            if (interval.provisional()) continue;
+            snapshotDates.add(end);
+            var nextDay = end.plusDays(1);
+            if (nextDay.isBefore(today)) {
+                missedCloseFallbackDates.add(nextDay);
+                snapshotDates.add(nextDay);
             }
-            visitsByEndDate = source.getProductVisitsForDates(vendorId, metadata.pnk(), periodEnds.values());
-            hotnessByEndDate = source.getProductHotnessForDates(vendorId, metadata.pnk(), periodEnds.values());
-            reviews = source.readProductReviews(metadata.pnk());
         }
-        var nativeReport = ProductPerformanceData.create(metadata, periods, snapshots, offers, gmvByPeriod,
-                ordersByPeriod, visitsByEndDate, totalSalesByPeriod, hotnessByEndDate, reviews);
-        return ProductPerformanceHistory.apply(nativeReport, history, adsReportDates);
+        if (periods.isEmpty()) {
+            return ProductPerformanceData.createNativeReport(metadata, periods, List.of(), List.of(), Map.of(),
+                    Map.of(), Map.of(), Map.of(), Map.of(), missedCloseFallbackDates, reviews);
+        }
+        var firstDay = periodEnds.firstKey();
+        var adsReportDates = source.getProductPerformanceAdsReportDates(vendorId, firstDay, today);
+        var offers = source.getProductPerformanceOffers(vendorId, metadata.pnk(), firstDay, today);
+        var gmvByPeriod = new HashMap<>(source.getObservedGMVForProductPeriods(vendorId, productCode, periodEnds));
+        var productSales = metadata.pnk() == null ? Map.<LocalDate, ProductSales>of()
+                : source.getProductPerformanceSales(vendorId, metadata.pnk(), periodEnds);
+        var totalSalesByPeriod = new HashMap<LocalDate, BigDecimal>();
+        var ordersByPeriod = new HashMap<LocalDate, Long>();
+        for (var interval : periods) {
+            var start = interval.startDate();
+            var sale = productSales.get(start);
+            if (sale != null) {
+                ordersByPeriod.put(start, sale.units());
+                totalSalesByPeriod.put(start, sale.netSales());
+            } else if (!interval.provisional() && metadata.pnk() != null) {
+                ordersByPeriod.put(start, 0L);
+                totalSalesByPeriod.put(start, BigDecimal.ZERO.setScale(2));
+            }
+            if (!interval.provisional()) {
+                gmvByPeriod.putIfAbsent(start, BigDecimal.ZERO.setScale(2));
+            }
+        }
+        Map<LocalDate, ProductVisits> visitsByDate = snapshotDates.isEmpty() ? Map.of()
+                : source.getProductVisitsForDates(vendorId, metadata.pnk(), snapshotDates);
+        Map<LocalDate, ProductHotness> hotnessByDate = snapshotDates.isEmpty() ? Map.of()
+                : source.getProductHotnessForDates(vendorId, metadata.pnk(), snapshotDates);
+        var nativeReport = ProductPerformanceData.createNativeReport(metadata, periods, snapshots, offers, gmvByPeriod,
+                ordersByPeriod, visitsByDate, totalSalesByPeriod, hotnessByDate, missedCloseFallbackDates, reviews);
+        return ProductPerformanceHistory.apply(ProductPerformanceData.omitEmptyPreview(nativeReport), history, adsReportDates, offers);
     }
 
     record ProductForFrontend(String name, String id) {

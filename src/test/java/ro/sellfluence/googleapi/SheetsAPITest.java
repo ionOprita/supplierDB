@@ -1,15 +1,47 @@
 package ro.sellfluence.googleapi;
 
+import com.google.api.client.json.gson.GsonFactory;
+import com.google.api.client.testing.http.MockHttpTransport;
+import com.google.api.client.testing.http.MockLowLevelHttpResponse;
+import com.google.api.services.sheets.v4.Sheets;
 import com.google.api.services.sheets.v4.model.CellData;
 import org.junit.jupiter.api.Test;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SheetsAPITest {
+    @Test
+    void columnReadQuotesTabNamesAndPreservesEmptyRowPositions() {
+        var response = new MockLowLevelHttpResponse().setContentType("application/json")
+                .setContent("{\"values\":[[\"Header\",\"\",\"123\"]]}");
+        var transport = new MockHttpTransport.Builder().setLowLevelHttpResponse(response).build();
+        var sheets = new Sheets.Builder(transport, GsonFactory.getDefaultInstance(), null)
+                .setApplicationName("test").build();
+        var api = new SheetsAPI("test", "id", "employee", sheets, _ -> {});
+
+        assertEquals(List.of("Header", "", "123"), api.getColumn("Employee's orders", "A"));
+        String url = URLDecoder.decode(transport.getLowLevelHttpRequest().getUrl(), StandardCharsets.UTF_8);
+        assertTrue(url.contains("'Employee''s orders'!A:A"), url);
+    }
+
+    @Test
+    void emptyColumnReadHandlesAnOmittedValuesArray() {
+        var response = new MockLowLevelHttpResponse().setContentType("application/json").setContent("{}");
+        var transport = new MockHttpTransport.Builder().setLowLevelHttpResponse(response).build();
+        var sheets = new Sheets.Builder(transport, GsonFactory.getDefaultInstance(), null)
+                .setApplicationName("test").build();
+        var api = new SheetsAPI("test", "id", "employee", sheets, _ -> {});
+
+        assertEquals(List.of(), api.getColumn("Orders", "G"));
+    }
+
     @Test
     void replacementRequestsKeepProtectedEdgesAndWriteLiteralValues() {
         var clear = SheetsAPI.clearValues(42, 2, null, 1, null).getRepeatCell();

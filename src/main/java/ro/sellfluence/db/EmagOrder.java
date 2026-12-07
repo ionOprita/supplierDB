@@ -130,6 +130,9 @@ public class EmagOrder {
             }
             updateOrderDependents(db, order, oldOrder, orderInserted.surrogateId);
         }
+        if ((order.status() == 4 || order.status() == 5) && !order.products().isEmpty()) {
+            ProductSaleEvents.capture(db, orderInserted.surrogateId, order.modified());
+        }
         return 0;
     }
 
@@ -217,7 +220,7 @@ public class EmagOrder {
             s.setString(34, or.reason_cancellation() == null ? null : or.reason_cancellation().name());
             int insertedRows = s.executeUpdate();
             if (insertedRows == 0) {
-                var surrogateId = selectSurrogateId(db, or.id(), or.vendor_name(), or.status());
+                var surrogateId = selectSurrogateId(db, or.id(), vendorId, or.status());
                 return new InsertResult(false, surrogateId);
             } else if (insertedRows == 1) {
                 try (var generatedKeys = s.getGeneratedKeys()) {
@@ -611,7 +614,8 @@ public class EmagOrder {
                             toLocalDateTime(rs.getTimestamp("created")),
                             toLocalDateTime(rs.getTimestamp("modified")),
                             enforcedVendorCourierAccounts,
-                            "" // TODO: currency
+                            "", // TODO: currency
+                            "" //TODO Payment_processor
                     );
                     orders
                             .computeIfAbsent(
@@ -681,7 +685,8 @@ public class EmagOrder {
                             toLocalDateTime(rs.getTimestamp("created")),
                             toLocalDateTime(rs.getTimestamp("modified")),
                             enforcedVendorCourierAccounts,
-                            "" //TODO Currency
+                            "", //TODO Currency
+                            "" //TODO Payment_processor
                     );
                 }
             }
@@ -690,31 +695,25 @@ public class EmagOrder {
     }
 
     /**
-     * Find the surrogate ID for a given (orderId, vendorName, status).
+     * Find the existing row using the same account key as the insert.
      *
      * @param db the database.
      * @param orderId the ID from emag.
-     * @param vendorName the name of the vendor.
+     * @param vendorId the selling account.
      * @param status the status.
-     * @return The surrogate ID or null.
+     * @return The existing surrogate ID.
      * @throws SQLException if anything goes wrong.
      */
-    private static Integer selectSurrogateId(Connection db, String orderId, String vendorName, int status) throws SQLException {
-        Integer result = null;
-        try (var s = db.prepareStatement("SELECT surrogate_id FROM emag_order AS o INNER JOIN vendor AS v ON o.vendor_id = v.id WHERE o.id = ? AND v.vendor_name = ? AND o.status = ?")) {
+    private static int selectSurrogateId(Connection db, String orderId, UUID vendorId, int status) throws SQLException {
+        try (var s = db.prepareStatement("SELECT surrogate_id FROM emag_order WHERE id = ? AND vendor_id = ? AND status = ?")) {
             s.setString(1, orderId);
-            s.setString(2, vendorName);
+            s.setObject(2, vendorId);
             s.setInt(3, status);
             try (var rs = s.executeQuery()) {
-                if (rs.next()) {
-                    result = rs.getInt(1);
-                }
-                if (rs.next()) {
-                    throw new RuntimeException("Found two orders with ID=%s, vendor=%s and status=%d.".formatted(orderId, vendorName, status));
-                }
+                if (!rs.next()) throw new SQLException("Conflicting order row could not be found in the selected account.");
+                return rs.getInt(1);
             }
         }
-        return result;
     }
 
     private static void reportIssue(OrderResult order) {

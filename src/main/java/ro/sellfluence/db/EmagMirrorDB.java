@@ -103,6 +103,18 @@ public class EmagMirrorDB implements ProductPerformanceSource {
 
     private final DB database;
 
+    public StockImportTable stockImports() {
+        return new StockImportTable(database);
+    }
+
+    public ImportTrackingTable importTracking() {
+        return new ImportTrackingTable(database);
+    }
+
+    public StockCategoryTable stockCategories() {
+        return new StockCategoryTable(database);
+    }
+
     public record ProductWrite(ProductInfo productInfo, boolean insert) {
     }
 
@@ -121,7 +133,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     public record CategoryWriteResult(int inserted, int updated) {
     }
 
-    private EmagMirrorDB(DB database) {
+    EmagMirrorDB(DB database) {
         this.database = database;
     }
 
@@ -182,6 +194,11 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.readTX(db -> ProductPerformanceHistoryTable.getProductPerformanceHistory(db, vendorId, productCode));
     }
 
+    @Override
+    public ReviewHistory getProductPerformanceReviews(String pnk, LocalDate from, LocalDate to) throws SQLException {
+        return database.readTX(db -> ReviewsTable.readPublishedReviewDays(db, pnk, from, to));
+    }
+
     public Set<LocalDate> getProductPerformanceAdsReportDates(UUID vendorId, LocalDate start, LocalDate end)
             throws SQLException {
         return database.readTX(db -> ProductPerformanceHistoryTable.getProductPerformanceAdsReportDates(db, vendorId, start, end));
@@ -236,15 +253,9 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.readTX(db -> OffersTable.getProductHotnessForDates(db, vendorId, pnk, dates));
     }
 
-    public Optional<LocalDate> getLatestCompletedProductVisitsSnapshotDate(UUID vendorId, LocalDate today)
-            throws SQLException {
-        return database.readTX(db -> OffersTable.getLatestCompletedProductVisitsSnapshotDate(db, vendorId, today));
-    }
-
     /**
-     * Earliest offer or qualifying order observation for row generation, including zero-stock offers
-     * from the selected vendor. The caller also considers its already-loaded eligible Ads report dates.
-     * Internal product-code attribution mirrors GMV even if the caller has no PNK metadata.
+     * Earliest offer or dated sales event for the selected account, including zero-stock offers.
+     * Also checks the PNK stored for the internal product code when locating sales events.
      */
     public Optional<LocalDate> getFirstProductPerformanceActivity(UUID vendorId, String productCode, String pnk)
             throws SQLException {
@@ -263,19 +274,18 @@ public class EmagMirrorDB implements ProductPerformanceSource {
                     UNION
                     SELECT emag_pnk FROM product WHERE product_code = ?
                 ), activity AS (
-                    SELECT MIN(fetch_date) AS activity_date
-                    FROM offers_offer
-                    WHERE vendor_id = ? AND regexp_replace(doc_product_part_number_key,
+                    SELECT MIN(o.fetch_date) AS activity_date
+                    FROM offers_offer AS o
+                    JOIN vendor AS v ON v.id = o.vendor_id
+                    WHERE %s AND o.vendor_id = ? AND regexp_replace(o.doc_product_part_number_key,
                         '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
                     UNION ALL
-                    SELECT MIN(o.date)::date
-                    FROM product_in_order AS pio
-                    JOIN emag_order AS o ON o.surrogate_id = pio.emag_order_surrogate_id
-                    WHERE o.status IN (4, 5) AND o.vendor_id = ?
-                      AND pio.part_number_key IN (SELECT pnk FROM requested_pnks)
+                    SELECT MIN(event_date)
+                    FROM product_performance_sale_event
+                    WHERE vendor_id = ? AND pnk IN (SELECT pnk FROM requested_pnks)
                 )
                 SELECT MIN(activity_date) FROM activity
-                """)) {
+                """.formatted(OffersTable.REPORT_SELLER_MATCH))) {
             statement.setString(1, normalizedPnk);
             statement.setString(2, productCode);
             statement.setObject(3, vendorId);
@@ -297,12 +307,6 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     /** Reads all retained and current reviews as a consistent snapshot for the review sheet. */
     public List<ReviewsTable.ExportReview> readReviewExportRows() throws SQLException {
         return database.readTX(ReviewsTable::readReviewExportRows);
-    }
-
-    /** Reads one product's publication history and distinguishes unfetched from known empty history. */
-    @Override
-    public ReviewsTable.ReviewHistory readProductReviews(String pnk) throws SQLException {
-        return database.readTX(db -> ReviewsTable.readProductReviews(db, pnk));
     }
 
     public int addOrUpdateAdsAndCampaigns(UUID vendorId, List<AdsCampaignSnapshot> campaigns) throws SQLException {
@@ -814,6 +818,93 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.readTX(ProductTable::getProducts);
     }
 
+    public List<ProfitCalculatorTable.CategoryProduct> readProfitCalculatorProducts(String vendorGroup, String category,
+                                                                                   YearMonth previousMonth)
+            throws SQLException {
+        return database.readTX(db -> ProfitCalculatorTable.getCategoryProducts(db, vendorGroup, category, previousMonth));
+    }
+
+    public ProfitCalculatorTable.CategoryData readProfitCalculatorCategoryData(String vendorGroup, String category,
+                                                                              YearMonth previousMonth)
+            throws SQLException {
+        return database.readTX(db -> {
+            var products = ProfitCalculatorTable.getCategoryProducts(db, vendorGroup, category, previousMonth);
+            return new ProfitCalculatorTable.CategoryData(products, ProfitCalculatorFbeTariffTable.readTariffs(db),
+                    ProfitCalculatorTable.readReturnRates(db, products, previousMonth.plusMonths(1)),
+                    ProfitCalculatorSettingsTable.readCategorySettings(db, vendorGroup, previousMonth),
+                    ProfitCalculatorReplacementRateTable.read(db, products));
+        });
+    }
+
+    public int replaceProfitCalculatorReplacementRates(Map<String, BigDecimal> rates, Instant capturedAt)
+            throws SQLException {
+        var snapshot = Map.copyOf(rates);
+        return database.writeTX(db -> ProfitCalculatorReplacementRateTable.replace(db, snapshot, capturedAt));
+    }
+
+    public void saveProfitCalculatorOverrides(List<ProfitCalculatorTable.OverrideChange> changes) throws SQLException {
+        database.writeTX(db -> {
+            ProfitCalculatorTable.saveOverrides(db, changes);
+            return true;
+        });
+    }
+
+    public List<ProfitCalculatorFbeTariffTable.Tariff> readProfitCalculatorFbeTariffs() throws SQLException {
+        return database.readTX(ProfitCalculatorFbeTariffTable::readTariffs);
+    }
+
+    public void saveProfitCalculatorFbeTariffs(List<ProfitCalculatorFbeTariffTable.Change> changes) throws SQLException {
+        database.writeTX(db -> {
+            ProfitCalculatorFbeTariffTable.saveChanges(db, changes);
+            return true;
+        });
+    }
+
+    public ProfitCalculatorSettingsTable.Data readProfitCalculatorSettings(String vendorGroup, YearMonth previousMonth)
+            throws SQLException {
+        return database.readTX(db -> ProfitCalculatorSettingsTable.read(db, vendorGroup, previousMonth));
+    }
+
+    public void saveProfitCalculatorSettings(ProfitCalculatorSettingsTable.Change change) throws SQLException {
+        database.writeTX(db -> {
+            ProfitCalculatorSettingsTable.save(db, change);
+            return true;
+        });
+    }
+
+    public ProfitCalculatorSettingsTable.SharedSettings readProfitCalculatorSharedSettings() throws SQLException {
+        return database.readTX(ProfitCalculatorSettingsTable::readSharedSettings);
+    }
+
+    public void saveProfitCalculatorSharedSettings(long expectedRevision, BigDecimal turnoverTaxVatRate)
+            throws SQLException {
+        database.writeTX(db -> {
+            ProfitCalculatorSettingsTable.saveSharedSettings(db, expectedRevision, turnoverTaxVatRate);
+            return true;
+        });
+    }
+
+    public record VendorGroupCategory(String vendorGroup, String category) {
+    }
+
+    /** Read selector metadata without loading complete product records or dropping empty vendor groups. */
+    public List<VendorGroupCategory> readVendorGroupCategories() throws SQLException {
+        return database.readTX(db -> {
+            var rows = new ArrayList<VendorGroupCategory>();
+            try (var statement = db.prepareStatement("""
+                    SELECT DISTINCT v.vendor_group, p.category
+                    FROM vendor v
+                    LEFT JOIN product p ON p.vendor = v.id
+                    """);
+                 var result = statement.executeQuery()) {
+                while (result.next()) {
+                    rows.add(new VendorGroupCategory(result.getString("vendor_group"), result.getString("category")));
+                }
+            }
+            return rows;
+        });
+    }
+
     public Optional<ProductInfo> readProduct(String productCode) throws SQLException {
         return database.readTX(db -> ProductTable.getProducts(db).stream()
                 .filter(product -> productCode.equals(product.productCode()))
@@ -875,7 +966,6 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     /** VAT-inclusive product sales restricted to the exact selected selling-account vendor. */
-    @Override
     public Map<LocalDate, BigDecimal> computeGMVForProductPeriods(
             UUID vendorId, String productCode, Map<LocalDate, LocalDate> periodEnds) throws SQLException {
         Objects.requireNonNull(vendorId, "vendorId");
@@ -910,7 +1000,6 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     /** Net product sales restricted to the exact selected selling-account vendor. */
-    @Override
     public Map<LocalDate, BigDecimal> computeNetSalesForProductPeriods(
             UUID vendorId, String productCode, Map<LocalDate, LocalDate> periodEnds) throws SQLException {
         Objects.requireNonNull(vendorId, "vendorId");
@@ -925,6 +1014,27 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return computeProductSalesForPeriods(db, productCode, periodEnds, SalesTaxBasis.EXCLUDING_VAT, vendorId);
     }
 
+    @Override
+    public Map<LocalDate, BigDecimal> getObservedGMVForProductPeriods(
+            UUID vendorId, String productCode, Map<LocalDate, LocalDate> periodEnds) throws SQLException {
+        return getObservedProductSalesForPeriods(vendorId, productCode, periodEnds, SalesTaxBasis.INCLUDING_VAT);
+    }
+
+    public Map<LocalDate, BigDecimal> getObservedNetSalesForProductPeriods(
+            UUID vendorId, String productCode, Map<LocalDate, LocalDate> periodEnds) throws SQLException {
+        return getObservedProductSalesForPeriods(vendorId, productCode, periodEnds, SalesTaxBasis.EXCLUDING_VAT);
+    }
+
+    private Map<LocalDate, BigDecimal> getObservedProductSalesForPeriods(
+            UUID vendorId, String productCode, Map<LocalDate, LocalDate> periodEnds, SalesTaxBasis taxBasis)
+            throws SQLException {
+        Objects.requireNonNull(vendorId, "vendorId");
+        validateGMVPeriods(productCode, periodEnds);
+        if (periodEnds.isEmpty()) return Map.of();
+        return database.readTX(db -> GMV.computeObservedGMVForPeriods(
+                getOrderDataByProduct(db, productCode, taxBasis, vendorId), periodEnds));
+    }
+
     private static Map<LocalDate, BigDecimal> computeProductSalesForPeriods(
             Connection db, String productCode, Map<LocalDate, LocalDate> periodEnds, SalesTaxBasis taxBasis,
             UUID vendorId)
@@ -932,8 +1042,8 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         validateGMVPeriods(productCode, periodEnds);
         if (periodEnds.isEmpty()) return Map.of();
         var orders = getOrderDataByProduct(db, productCode, taxBasis, vendorId);
-        var result = new HashMap<LocalDate, BigDecimal>();
-        periodEnds.forEach((start, end) -> result.put(start, GMV.computeGMVForPeriod(orders, start, end)));
+        var result = new HashMap<>(GMV.computeObservedGMVForPeriods(orders, periodEnds));
+        periodEnds.keySet().forEach(start -> result.putIfAbsent(start, BigDecimal.ZERO.setScale(2)));
         return Map.copyOf(result);
     }
 
@@ -1184,7 +1294,8 @@ public class EmagMirrorDB implements ProductPerformanceSource {
                                 toLocalDateTime(rs.getTimestamp("created")),
                                 toLocalDateTime(rs.getTimestamp("modified")),
                                 null,
-                                "" //TODO Currency
+                                "", //TODO Currency
+                                "" //TODO Payment processor
                         );
                         results.add(order);
                     }
@@ -1690,13 +1801,27 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     /** Ordered units for one selling account, preserving the Orders table's snapshot and quantity rules. */
-    @Override
     public Map<LocalDate, Long> countOrdersForProductPeriods(
             UUID vendorId, String pnk, Map<LocalDate, LocalDate> inclusivePeriodEnds) throws SQLException {
         Objects.requireNonNull(vendorId, "vendorId");
         OrderQuantityTable.validatePeriods(pnk, inclusivePeriodEnds);
         if (inclusivePeriodEnds.isEmpty()) return Map.of();
         return database.readTX(db -> OrderQuantityTable.countForProductPeriods(db, vendorId, pnk, inclusivePeriodEnds));
+    }
+
+    @Override
+    public Map<LocalDate, ProductSales> getProductPerformanceSales(
+            UUID vendorId, String pnk, Map<LocalDate, LocalDate> periods) throws SQLException {
+        return database.readTX(db -> ProductPerformanceSalesTable.read(db, vendorId, pnk, periods));
+    }
+
+    public Map<LocalDate, ProductOrders> getProductPerformanceOrders(
+            UUID vendorId, String pnk, Map<LocalDate, LocalDate> inclusivePeriodEnds) throws SQLException {
+        Objects.requireNonNull(vendorId, "vendorId");
+        OrderQuantityTable.validatePeriods(pnk, inclusivePeriodEnds);
+        if (inclusivePeriodEnds.isEmpty()) return Map.of();
+        return database.readTX(db -> OrderQuantityTable.readProductOrdersForPeriods(
+                db, vendorId, pnk, inclusivePeriodEnds));
     }
 
     /**
@@ -1727,20 +1852,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
      */
     public @NonNull Map<String, Map<YearMonth, Integer>> countStornoByMonth(@NonNull YearMonth startMonth,
                                                                              @NonNull YearMonth endMonth) throws SQLException {
-        return countByMonthRange(startMonth, endMonth, """
-                SELECT
-                  p.part_number_key AS pnk,
-                  DATE_TRUNC('month', s.storno_date)::date AS month_start,
-                  SUM(s.quantity) AS quantity
-                FROM storno AS s
-                JOIN emag_order AS o ON o.id = s.order_id
-                JOIN product_in_order AS p ON p.id = s.product_id AND p.emag_order_surrogate_id = o.surrogate_id
-                WHERE o.status = 5
-                  AND s.storno_date >= ?
-                  AND s.storno_date < ?
-                GROUP BY p.part_number_key, month_start
-                ORDER BY p.part_number_key, month_start;
-                """);
+        return countByMonthRange(startMonth, endMonth, MonthlyUnitCounts.STORNO_SQL);
     }
 
     /**
@@ -1774,27 +1886,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
      */
     public @NonNull Map<String, Map<YearMonth, Integer>> countReturnByMonth(@NonNull YearMonth startMonth,
                                                                              @NonNull YearMonth endMonth) throws SQLException {
-        return countByMonthRange(startMonth, endMonth, """
-                SELECT
-                  pio.part_number_key AS pnk,
-                  DATE_TRUNC('month', r.date)::date AS month_start,
-                  SUM(rp.quantity) AS quantity
-                FROM rma_result AS r
-                INNER JOIN emag_returned_products AS rp ON r.emag_id = rp.emag_id
-                    INNER JOIN (
-                        SELECT DISTINCT ON (id) id, surrogate_id, vendor_id
-                        FROM emag_order
-                        ORDER BY id, status DESC
-                    ) AS o ON r.order_id = o.id
-                INNER JOIN product_in_order AS pio ON o.surrogate_id = pio.emag_order_surrogate_id
-                WHERE r.request_status = 7
-                  AND rp.product_id = pio.product_id
-                  AND rp.product_emag_id = pio.mkt_id
-                  AND r.date >= ?
-                  AND r.date < ?
-                GROUP BY pnk, month_start
-                ORDER BY pnk, month_start
-                """);
+        return countByMonthRange(startMonth, endMonth, MonthlyUnitCounts.RETURN_SQL);
     }
 
     /**
@@ -1973,27 +2065,11 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         );
     }
 
-    private @NonNull HashMap<String, Map<YearMonth, Integer>> countByMonthRange(@NonNull final YearMonth startMonth,
-                                                                                  @NonNull final YearMonth endMonth,
-                                                                                  @NonNull final String sql) throws SQLException {
+    private @NonNull Map<String, Map<YearMonth, Integer>> countByMonthRange(@NonNull YearMonth startMonth,
+                                                                           @NonNull YearMonth endMonth,
+                                                                           @NonNull String sql) throws SQLException {
         require(startMonth.isBefore(endMonth), () -> "Invalid month interval: [%s, %s).".formatted(startMonth, endMonth));
-        return database.singleReadTX(db -> {
-                    var result = new HashMap<String, Map<YearMonth, Integer>>();
-                    try (var s = db.prepareStatement(sql)) {
-                        s.setTimestamp(1, toTimestamp(startMonth.atDay(1).atStartOfDay()));
-                        s.setTimestamp(2, toTimestamp(endMonth.atDay(1).atStartOfDay()));
-                        try (var rs = s.executeQuery()) {
-                            while (rs.next()) {
-                                var pnk = rs.getString("pnk");
-                                var month = toYearMonth(rs.getDate("month_start"));
-                                var oldValue = result.computeIfAbsent(pnk, _ -> new HashMap<>()).put(month, rs.getInt("quantity"));
-                                require(oldValue == null, () -> "Unexpected duplicate for PNK %s in month %s".formatted(pnk, month));
-                            }
-                        }
-                    }
-                    return result;
-                }
-        );
+        return database.singleReadTX(db -> MonthlyUnitCounts.read(db, startMonth, endMonth, sql, null));
     }
 
     private @NonNull HashMap<String, Map<YearMonth, Double>> getRateByProductAndMonth(@NonNull final YearMonth startMonth,

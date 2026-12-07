@@ -27,6 +27,10 @@ import org.jspecify.annotations.Nullable;
 import ro.sellfluence.api.API;
 import ro.sellfluence.api.MyCredentialRepo;
 import ro.sellfluence.api.ProductPerformanceData.Period;
+import ro.sellfluence.api.ProfitCalculatorOverrides;
+import ro.sellfluence.api.ProfitCalculatorFbeTariffs;
+import ro.sellfluence.api.ProfitCalculatorSettings;
+import ro.sellfluence.api.ProfitCalculatorSharedSettings;
 import ro.sellfluence.api.WebAuthnServer;
 import ro.sellfluence.apphelper.ACME;
 import ro.sellfluence.apphelper.BackgroundJob;
@@ -41,6 +45,9 @@ import ro.sellfluence.db.GMVDashboardTable.UnsupportedCurrencyException;
 import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.PassKey.User;
 import ro.sellfluence.db.ProductTable.ProductInfo;
+import ro.sellfluence.db.ProfitCalculatorFbeTariffTable.ConflictException;
+import ro.sellfluence.db.ProfitCalculatorSettingsTable;
+import ro.sellfluence.db.ProfitCalculatorTable.OverrideConflictException;
 import ro.sellfluence.db.Vendor;
 import ro.sellfluence.support.Arguments;
 import ro.sellfluence.support.Logs;
@@ -242,8 +249,8 @@ public class Server {
     ) {
     }
 
-    private static void configure(JavalinConfig config, int securePort) {
-        configureSsl(config, securePort);
+    private static void configure(JavalinConfig config, int securePort, TlsKeystoreConfig keystore) {
+        configureSsl(config, securePort, keystore);
         config.requestLogger.http((ctx, elapsedMs) -> {
             int status = ctx.statusCode();
             if (status >= 400) {
@@ -261,11 +268,7 @@ public class Server {
     private record TlsKeystoreConfig(Path path, String password) {
     }
 
-    private static void configureSsl(JavalinConfig config, int securePort) {
-        TlsKeystoreConfig keystore = loadTlsKeystoreConfig();
-        if (keystore == null) {
-            throw new IllegalStateException("A TLS keystore is required to start the server");
-        }
+    private static void configureSsl(JavalinConfig config, int securePort, TlsKeystoreConfig keystore) {
         config.registerPlugin(new SslPlugin(ssl -> {
             logger.log(INFO, "Using TLS keystore {0} on port {1}.",
                     new Object[]{keystore.path(), securePort});
@@ -358,6 +361,8 @@ public class Server {
         }
 
         configureAPI(app, api, backgroundJob);
+        StockImportRoutes.register(app, mirrorDB.stockImports());
+        StockCategoryRoutes.register(app, mirrorDB.stockCategories());
         configurePasskey(app, mirrorDB, rp);
 
         app.before("/private/*", ctx -> checkRole(ctx, user));
@@ -453,6 +458,7 @@ public class Server {
                 applicationLogFiles,
                 true
         ));
+        configureThreadDumpRoutes(app);
         app.get("/admin/{page}", ctx -> renderPage(ctx, mirrorDB, ctx.pathParam("page")));
         app.post("/admin/users/{userId}/role", ctx -> changeUserRole(ctx, mirrorDB));
         app.post("/admin/users/{userId}/delete", ctx -> deleteUser(ctx, mirrorDB));
@@ -472,6 +478,37 @@ public class Server {
         ctx.header("Cache-Control", "no-store")
                 .status(shutdownRequested ? 503 : 200)
                 .result(shutdownRequested ? "stopping" : "ok");
+    }
+
+    static void configureThreadDumpRoutes(JavalinDefaultRoutingApi app) {
+        app.get("/admin/thread-dump", Server::renderThreadDumpPage);
+        app.get("/admin/thread-dump/snapshot", Server::serveThreadDump);
+    }
+
+    private static void renderThreadDumpPage(Context ctx) {
+        setPrivateFileResponseHeaders(ctx);
+        var currentUser = requireAdmin(ctx);
+        if (currentUser == null) {
+            return;
+        }
+        ctx.render("thread-dump.jte", Map.of(
+                "userName", currentUser.username(),
+                "userRole", currentUser.role().name(),
+                "pageTitle", "Thread Dump"
+        ));
+    }
+
+    private static void serveThreadDump(Context ctx) {
+        setPrivateFileResponseHeaders(ctx);
+        if (requireAdmin(ctx) == null) {
+            return;
+        }
+        try {
+            ctx.json(ThreadDump.capture());
+        } catch (RuntimeException e) {
+            logger.log(WARNING, "Failed to capture a thread dump.", e);
+            ctx.status(500).result("Failed to capture the thread dump. Please try again.");
+        }
     }
 
     private static void setTaskPaused(Context ctx, BackgroundJob backgroundJob, boolean paused) {
@@ -518,7 +555,7 @@ public class Server {
                 ),
                 listLogSection(
                         "Supervisor logs",
-                        "Files written by the PowerShell application supervisor.",
+                        "Files written by the application supervisor.",
                         "supervisor",
                         supervisorLogFiles
                 )
@@ -610,6 +647,16 @@ public class Server {
 
     static void main(String[] args) throws Exception {
         var arguments = new Arguments(args);
+        String publicHttpsOrigin = configValue("PUBLIC_HTTPS_ORIGIN");
+        var keystore = loadTlsKeystoreConfig();
+        if (keystore == null) {
+            if (publicHttpsOrigin == null) throw new IllegalStateException("A TLS keystore is required to start the server");
+            // SiteBunker's first certificate is issued through this listener before the packaged service restarts.
+            var bootstrap = ACME.startAcmeListener(arguments, publicHttpsOrigin);
+            Runtime.getRuntime().addShutdownHook(new Thread(bootstrap::stop));
+            logger.info("Waiting for the first TLS certificate. The HTTP certificate listener is running.");
+            return;
+        }
         EmagMirrorDB mirrorDB = EmagMirrorDB.getEmagMirrorDB(arguments.getOption(databaseOptionName, defaultDatabase));
         mirrorDB.resetTasks();
 
@@ -644,14 +691,14 @@ public class Server {
         var rp = WebAuthnServer.create(new MyCredentialRepo(mirrorDB));
 
         var app = Javalin.create(config -> {
-            configure(config, securePort);
+            configure(config, securePort, keystore);
             configureRoutes(config.routes, mirrorDB, api, rp, backgroundJob);
         });
 
         app.start();
         Javalin acmeListener;
         try {
-            acmeListener = ACME.startAcmeListener(arguments);
+            acmeListener = ACME.startAcmeListener(arguments, publicHttpsOrigin);
         } catch (Exception e) {
             app.stop();
             throw e;
@@ -948,6 +995,38 @@ public class Server {
         app.get("/app/gmvDashboard", ctx -> serveGMVDashboard(ctx, api));
         app.get("/app/gmvForPeriod", ctx -> computeGMVForPeriod(ctx, api));
         app.get("/app/productVisits", ctx -> serveProductVisits(ctx, api));
+        app.get("/app/profitCalculatorOptions", ctx -> {
+            try {
+                ctx.json(api.getProfitCalculatorOptions());
+            } catch (SQLException e) {
+                logger.log(SEVERE, "Failed to load profit calculator options.", e);
+                ctx.status(500).json(Map.of("error", "Database error"));
+            }
+        });
+        app.get("/app/profitCalculatorCategory", ctx -> {
+            ctx.header("Cache-Control", "no-store");
+            final ProfitCalculatorCategoryRequest request;
+            try {
+                request = parseProfitCalculatorCategoryRequest(ctx.queryParam("vendorGroup"), ctx.queryParam("category"));
+            } catch (IllegalArgumentException e) {
+                ctx.status(400).json(Map.of("error", e.getMessage()));
+                return;
+            }
+            try {
+                ctx.json(api.getProfitCalculatorCategory(request.vendorGroup(), request.category()));
+            } catch (SQLException e) {
+                logger.log(SEVERE, "Failed to load profit calculator products.", e);
+                ctx.status(500).json(Map.of("error", "Database error"));
+            }
+        });
+        app.post("/app/profitCalculatorPreview", ctx -> serveProfitCalculatorOverrides(ctx, api, false));
+        app.post("/app/profitCalculatorOverrides", ctx -> serveProfitCalculatorOverrides(ctx, api, true));
+        app.get("/app/profitCalculatorFbeTariffs", ctx -> serveProfitCalculatorFbeTariffs(ctx, api, false));
+        app.post("/app/profitCalculatorFbeTariffs", ctx -> serveProfitCalculatorFbeTariffs(ctx, api, true));
+        app.get("/app/profitCalculatorSettings", ctx -> serveProfitCalculatorSettings(ctx, api, false));
+        app.post("/app/profitCalculatorSettings", ctx -> serveProfitCalculatorSettings(ctx, api, true));
+        app.get("/app/profitCalculatorSharedSettings", ctx -> serveProfitCalculatorSharedSettings(ctx, api, false));
+        app.post("/app/profitCalculatorSharedSettings", ctx -> serveProfitCalculatorSharedSettings(ctx, api, true));
         app.get("/app/productPerformanceOptions", ctx -> {
             try {
                 ctx.json(api.getProductPerformanceOptions());
@@ -1314,8 +1393,102 @@ public class Server {
         });
         app.get("/app/tasks/paused", ctx -> {
             ctx.header("Cache-Control", "no-store");
-            ctx.json(backgroundJob.pausedTaskNames());
+            if (Boolean.parseBoolean(ctx.queryParam("includeExpiry"))) {
+                var deadlines = new HashMap<String, String>();
+                backgroundJob.pausedTaskDeadlines().forEach((name, until) -> deadlines.put(name, until.toString()));
+                ctx.json(deadlines);
+            } else {
+                ctx.json(backgroundJob.pausedTaskNames());
+            }
         });
+    }
+
+    static void serveProfitCalculatorOverrides(Context ctx, API api, boolean save) {
+        ctx.header("Cache-Control", "no-store");
+        final ProfitCalculatorOverrides.Request request;
+        try {
+            request = ProfitCalculatorOverrides.parse(mapper, ctx.body());
+        } catch (IllegalArgumentException error) {
+            ctx.status(400).json(Map.of("error", error.getMessage()));
+            return;
+        }
+        try {
+            if (save) {
+                api.saveProfitCalculatorOverrides(request);
+                // Readback is a separate request: a read failure cannot obscure a committed save.
+                ctx.json(Map.of("saved", true));
+            } else {
+                ctx.json(api.previewProfitCalculatorCategory(request));
+            }
+        } catch (OverrideConflictException error) {
+            ctx.status(409).json(Map.of("error", "Saved overrides changed. Revert to reload current values before saving again.",
+                    "productCode", error.productCode()));
+        } catch (IllegalArgumentException error) {
+            ctx.status(400).json(Map.of("error", error.getMessage()));
+        } catch (SQLException error) {
+            logger.log(SEVERE, "Failed to " + (save ? "save" : "preview") + " profit calculator overrides.", error);
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    static void serveProfitCalculatorFbeTariffs(Context ctx, API api, boolean save) {
+        ctx.header("Cache-Control", "no-store");
+        try {
+            if (save) {
+                var request = ProfitCalculatorFbeTariffs.parse(mapper, ctx.body());
+                api.saveProfitCalculatorFbeTariffs(request);
+                // Reload separately: a read failure must not repeat a committed save.
+                ctx.json(Map.of("saved", true));
+            } else {
+                ctx.json(api.getProfitCalculatorFbeTariffs());
+            }
+        } catch (ConflictException error) {
+            ctx.status(409).json(Map.of("error", "Saved tariffs changed. Revert to reload current values before saving again.",
+                    "id", error.tariffId()));
+        } catch (IllegalArgumentException error) {
+            ctx.status(400).json(Map.of("error", error.getMessage()));
+        } catch (SQLException error) {
+            logger.log(SEVERE, "Failed to " + (save ? "save" : "load") + " FBE tariffs.", error);
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    static void serveProfitCalculatorSettings(Context ctx, API api, boolean save) {
+        ctx.header("Cache-Control", "no-store");
+        try {
+            if (save) {
+                api.saveProfitCalculatorSettings(ProfitCalculatorSettings.parse(mapper, ctx.body()));
+                ctx.json(Map.of("saved", true));
+            } else {
+                ctx.json(api.getProfitCalculatorSettings(ctx.queryParam("vendorGroup")));
+            }
+        } catch (ProfitCalculatorSettingsTable.ConflictException error) {
+            ctx.status(409).json(Map.of("error", error.getMessage()));
+        } catch (IllegalArgumentException error) {
+            ctx.status(400).json(Map.of("error", error.getMessage()));
+        } catch (SQLException error) {
+            logger.log(SEVERE, "Failed to " + (save ? "save" : "load") + " Date Calcul settings.", error);
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    static void serveProfitCalculatorSharedSettings(Context ctx, API api, boolean save) {
+        ctx.header("Cache-Control", "no-store");
+        try {
+            if (save) {
+                api.saveProfitCalculatorSharedSettings(ProfitCalculatorSharedSettings.parse(mapper, ctx.body()));
+                ctx.json(Map.of("saved", true));
+            } else {
+                ctx.json(api.getProfitCalculatorSharedSettings());
+            }
+        } catch (ProfitCalculatorSettingsTable.ConflictException error) {
+            ctx.status(409).json(Map.of("error", error.getMessage()));
+        } catch (IllegalArgumentException error) {
+            ctx.status(400).json(Map.of("error", error.getMessage()));
+        } catch (SQLException error) {
+            logger.log(SEVERE, "Failed to " + (save ? "save" : "load") + " shared Date Calcul settings.", error);
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
     }
 
     static void serveProductVisits(Context ctx, API api) {
@@ -2496,7 +2669,8 @@ public class Server {
         String username = currentUser.username();
         PassKey.Role role = currentUser.role();
 
-        boolean adminOnlyPage = "users".equals(page) || "db-explorer".equals(page) || "logs".equals(page);
+        boolean adminOnlyPage = "users".equals(page) || "db-explorer".equals(page)
+                || "logs".equals(page) || "thread-dump".equals(page);
         boolean isAdminArea = ctx.path().startsWith("/admin/");
         if (adminOnlyPage && (role != admin || !isAdminArea)) {
             ctx.status(FORBIDDEN);
@@ -2696,6 +2870,19 @@ public class Server {
         return new GMVPeriodRequest(productCode, start, end);
     }
 
+    record ProfitCalculatorCategoryRequest(String vendorGroup, String category) {
+    }
+
+    static ProfitCalculatorCategoryRequest parseProfitCalculatorCategoryRequest(String vendorGroup, String category) {
+        if (vendorGroup == null || vendorGroup.isBlank()) {
+            throw new IllegalArgumentException("Invalid or missing vendorGroup");
+        }
+        if (category == null || category.isBlank()) {
+            throw new IllegalArgumentException("Invalid or missing category");
+        }
+        return new ProfitCalculatorCategoryRequest(vendorGroup.strip(), category.strip());
+    }
+
     record ProductPerformanceRequest(UUID vendorId, String productCode, Period period) {
     }
 
@@ -2887,8 +3074,13 @@ public class Server {
     }
 
     static String toPageTitle(String page) {
+        if ("stocuri-categorii".equals(page)) return "Categorii de stocuri";
         if ("overview".equals(page)) return "Sales Dashboard";
         if ("gmv-dashboard".equals(page)) return "GMV Dashboard";
+        if ("profit-exposure".equals(page)) return "Calc. Expunere & Profit";
+        if ("profit-by-category".equals(page)) return "By Category";
+        if ("profit-fbe-tariffs".equals(page)) return "FBE Tariffs";
+        if ("profit-date-calcul".equals(page)) return "Date Calcul";
         if ("db-explorer".equals(page)) {
             return "DB Explorer";
         }

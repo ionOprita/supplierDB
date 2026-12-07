@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -15,6 +16,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -29,6 +31,36 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class RefreshLocalDBTest {
     @TempDir
     Path temporary;
+
+    @Test
+    void selectsTheVpsWhenConfiguredAndKeepsTheLegacyDefaultOtherwise() {
+        var legacy = configuration("emagRemote", "source.example.invalid", "remote");
+        var vps = new DBPass("emagRefreshVps", "jdbc:postgresql://127.0.0.1:15432/emag", "supplierdb_refresh", "fixture");
+
+        assertEquals(legacy, RefreshLocalDB.selectSource(Map.of(legacy.alias(), legacy)));
+        assertEquals(vps, RefreshLocalDB.selectSource(Map.of(legacy.alias(), legacy, vps.alias(), vps)));
+        assertEquals(vps, RefreshLocalDB.selectSource(Map.of(vps.alias(), vps)));
+    }
+
+    @Test
+    void rejectsAVpsSourceOutsideTheManagedForwardOrWithTheWrongRole() {
+        var local = configuration("emagLocal", "127.0.0.1", "local");
+        var requiredUrl = "jdbc:postgresql://127.0.0.1:15432/emag";
+        for (var invalid : List.of(
+                new DBPass("emagRefreshVps", "jdbc:postgresql://source.example.invalid:15432/emag", "supplierdb_refresh", "fixture"),
+                new DBPass("emagRefreshVps", "jdbc:postgresql://127.0.0.1:5432/emag", "supplierdb_refresh", "fixture"),
+                new DBPass("emagRefreshVps", requiredUrl, "postgres", "fixture"))) {
+            assertTrue(assertRejectedBeforeSideEffects(invalid, local).getMessage().contains("emagRefreshVps"));
+        }
+    }
+
+    @Test
+    void refusesToRestoreAnyDatabaseThroughTheVpsForward() {
+        var source = new DBPass("emagRefreshVps", "jdbc:postgresql://127.0.0.1:15432/emag", "supplierdb_refresh", "fixture");
+        var wrongTarget = new DBPass("emagLocal", "jdbc:postgresql://localhost:15432/different_database", "fixture", "fixture");
+
+        assertTrue(assertRejectedBeforeSideEffects(source, wrongTarget).getMessage().contains("15432"));
+    }
 
     @Test
     void rejectsANonlocalTargetBeforeOpeningConnectionsOrCreatingBackups() {
@@ -68,11 +100,12 @@ class RefreshLocalDBTest {
                 "jdbc:postgresql://127.0.0.1:5432/host%3Dremote.example.invalid", target.user(), target.pw()));
     }
 
-    private void assertRejectedBeforeSideEffects(DBPass source, DBPass target) {
+    private IllegalArgumentException assertRejectedBeforeSideEffects(DBPass source, DBPass target) {
         var backup = temporary.resolve("not-created");
-        assertThrows(IllegalArgumentException.class,
+        var reason = assertThrows(IllegalArgumentException.class,
                 () -> RefreshLocalDB.refresh(source, target, temporary.resolve("missing-tools"), backup));
         assertFalse(Files.exists(backup), "Invalid endpoints must be rejected before creating any backup directory");
+        return reason;
     }
 
     private static DBPass configuration(String alias, String host, String database) {
@@ -233,22 +266,45 @@ class RefreshLocalDBTest {
         }
 
         @Test
-        void incompatibleSchemasAreRejectedWithoutReplacingTheLocalDatabase() throws Exception {
-            execute(sourceConnection, "ALTER TABLE business_records ADD COLUMN unexpected_remote_column TEXT");
-            var before = snapshot(targetConnection);
+        void restoresAnOlderRemoteSchemaAndRetainsLocalOnlyDataInTheBackup() throws Exception {
+            execute(sourceConnection, """
+                    UPDATE version_info SET version=49;
+                    ALTER TABLE business_records ADD COLUMN remote_note TEXT NOT NULL DEFAULT 'remote layout';
+                    """);
+            execute(targetConnection, """
+                    UPDATE version_info SET version=54;
+                    CREATE TABLE local_only_settings(id INTEGER PRIMARY KEY, setting TEXT NOT NULL);
+                    INSERT INTO local_only_settings VALUES (1, 'local setting');
+                    """);
+            var localAuth = authRows(targetConnection);
+            var localSequences = authSequences(targetConnection);
 
-            assertThrows(Exception.class, () -> refresh(pgBin));
+            var backup = refresh(pgBin);
 
-            assertEquals(before, snapshot(targetConnection));
+            assertEquals("49", scalar(targetConnection, "SELECT max(version) FROM version_info"));
+            assertEquals(List.of("7:remote business:remote layout"), rows(targetConnection,
+                    "SELECT id::text || ':' || payload || ':' || remote_note FROM business_records"));
+            assertNull(scalar(targetConnection, "SELECT to_regclass('public.local_only_settings')::text"));
+            assertEquals(localAuth, authRows(targetConnection));
+            assertEquals(localSequences, authSequences(targetConnection));
+
+            var restore = new ProcessBuilder(pgBin.resolve("pg_restore").toString(), "--data-only",
+                    "--table=local_only_settings", "--file=-", backup.resolve("local-before.dump").toString())
+                    .redirectErrorStream(true).start();
+            String backupSql = new String(restore.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, restore.waitFor(), backupSql);
+            assertTrue(backupSql.lines().anyMatch("1\tlocal setting"::equals), backupSql);
         }
 
         @Test
-        void incompatibleVersionsAreRejectedWithoutReplacingTheLocalDatabase() throws Exception {
-            execute(sourceConnection, "UPDATE version_info SET version=47");
+        void anIncompatiblePasskeyLayoutIsRejectedBeforeCreatingBackups() throws Exception {
+            execute(targetConnection, "ALTER TABLE webauthn_credential ADD COLUMN local_note TEXT");
             var before = snapshot(targetConnection);
 
-            assertThrows(Exception.class, () -> refresh(pgBin));
+            var failure = assertThrows(IllegalArgumentException.class, () -> refresh(pgBin));
 
+            assertTrue(failure.getMessage().contains("webauthn_credential"), failure.getMessage());
+            assertFalse(Files.exists(backups));
             assertEquals(before, snapshot(targetConnection));
         }
 

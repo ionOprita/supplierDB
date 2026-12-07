@@ -1,4 +1,4 @@
-/* Theme tokens shared by application and authentication pages. */
+/* Common styles for all pages */
 :root {
   color-scheme: light;
   --bg: #f4f6fb;
@@ -1057,6 +1057,47 @@ code {
   overflow-wrap: anywhere;
 }
 
+.task-error-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.thread-dump-filter-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.thread-dump-filter-field input {
+  width: min(100%, 320px);
+  min-width: 0;
+}
+
+.thread-dump-content {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 220px;
+  max-height: 70vh;
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  white-space: pre;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+.thread-dump-content:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
 .task-error-content {
   min-height: 0;
   margin: 0;
@@ -1106,8 +1147,59 @@ code {
 }
 
 .pp-heading {
+  position: relative;
   justify-content: space-between;
 }
+
+.pp-table-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.pp-columns summary {
+  padding: .4rem .7rem;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: .85rem;
+}
+.pp-columns summary:focus-visible,
+.pp-resize:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.pp-columns-panel {
+  position: absolute;
+  z-index: 8;
+  inset-inline-end: 0;
+  top: calc(100% + .35rem);
+  box-sizing: border-box;
+  width: min(24rem, 80vw);
+  max-height: 55vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: .75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--app-shadow);
+}
+.pp-columns fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: .2rem .55rem;
+  padding: .35rem 0 .7rem;
+  border: 0;
+  margin: 0;
+}
+.pp-columns legend { padding: 0; font-weight: 700; }
+.pp-columns label { display: flex; align-items: baseline; gap: .35rem; padding: .15rem 0; font-size: .8rem; }
+.pp-columns input { flex: 0 0 auto; }
 
 .pp-product,
 .pp-product-details {
@@ -1172,9 +1264,8 @@ code {
 .pp-table {
   border-collapse: separate;
   border-spacing: 0;
-  width: max-content;
-  min-width: 100%;
-  overflow: clip;
+  table-layout: fixed;
+  min-width: 0;
   font-size: .78rem;
   font-variant-numeric: tabular-nums;
 }
@@ -1184,10 +1275,11 @@ code {
   box-sizing: border-box;
   border-width: 0 1px 1px 0;
   padding: .45rem .65rem;
-  min-width: 90px;
 }
 
 .pp-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
   height: 34px;
   white-space: nowrap;
 }
@@ -1207,25 +1299,45 @@ code {
 .pp-table .pp-group-label {
   display: block;
   position: sticky;
-  left: calc(var(--pp-frozen-width, 112px) + .65rem);
-  width: max-content;
-}
-
-.pp-table .pp-frozen-group .pp-group-label {
-  position: static;
+  left: calc(var(--pp-period-width, 160px) + .65rem);
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pp-table .pp-column-row th {
   top: var(--pp-group-height);
   height: 80px;
-  min-width: 100px;
-  max-width: 115px;
+  padding-inline-end: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
   vertical-align: middle;
   line-height: 1.35;
 }
 
-.pp-table .pp-column-row th[data-type="text"] {
-  min-width: 112px;
+.pp-resize {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 12px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.pp-resize::after {
+  content: "";
+  position: absolute;
+  top: 20%;
+  bottom: 20%;
+  right: 2px;
+  border-right: 2px solid var(--sticky-separator);
+}
+.pp-resize:hover::after,
+.pp-resize:focus-visible::after { border-color: var(--primary); }
+
+@media (pointer: coarse) {
+  .pp-resize { width: 22px; }
+  .pp-table .pp-column-row th { padding-inline-end: 22px; }
 }
 
 .pp-table thead [data-group="overview"] { background: var(--pp-overview); }
@@ -1235,73 +1347,14 @@ code {
 .pp-table thead [data-group="exact"] { background: var(--pp-exact); }
 .pp-table thead [data-group="product"] { background: var(--pp-product); }
 
-.pp-table .pp-frozen {
-  position: sticky;
-  left: var(--pp-frozen-left, 0px);
-  z-index: 2;
-}
-
-.pp-table .pp-frozen,
-.pp-table .pp-frozen-group {
-  transform: translateX(max(0px, calc(var(--pp-frozen-right, 0px) - var(--pp-table-right, 100000px))));
-}
-
-.pp-table .pp-frozen-end {
-  box-shadow: 2px 0 0 var(--sticky-separator);
-}
-
-.pp-table thead .pp-frozen,
-.pp-table .pp-frozen-group {
-  --pp-frozen-right: var(--pp-frozen-width);
-  z-index: 5;
-}
-
-.pp-table .pp-frozen-group {
-  left: var(--pp-week-width, 112px);
-}
-
-/* Pin only the period when the whole overview would cover the advertising columns. */
-.pp-table[data-compact-overview="true"] {
-  --pp-frozen-width: var(--pp-week-width, 112px) !important;
-}
-
-.pp-table[data-compact-overview="true"] .pp-frozen:not(.pp-week) {
-  position: static;
-  left: auto;
-  z-index: auto;
-  box-shadow: none;
-  transform: none;
-}
-
-.pp-table[data-compact-overview="true"] thead .pp-frozen:not(.pp-week) {
-  position: sticky;
-  top: var(--pp-group-height);
-  left: auto;
-  z-index: 3;
-}
-
-.pp-table[data-compact-overview="true"] .pp-frozen-group {
-  position: sticky;
-  top: 0;
-  left: auto;
-  z-index: 3;
-  box-shadow: none;
-  transform: none;
-}
-
-.pp-table[data-compact-overview="true"] .pp-frozen-group .pp-group-label {
-  position: sticky;
-  left: calc(var(--pp-week-width, 112px) + .65rem);
-}
-
 .pp-table .pp-week {
-  min-width: 112px;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  box-shadow: 2px 0 0 var(--sticky-separator);
   text-align: left;
-  white-space: nowrap;
-}
-
-.pp-table thead .pp-week {
-  min-width: 180px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .pp-period-controls {
@@ -1312,7 +1365,15 @@ code {
 }
 
 .pp-period-select {
-  min-width: 90px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: .2rem .35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  font-weight: 600;
 }
 
 .pp-everything-label {
@@ -1322,7 +1383,7 @@ code {
   padding: 0;
   font-size: .72rem;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .pp-table thead .pp-week {
@@ -1349,6 +1410,19 @@ code {
 .pp-table tbody tr:hover > .pp-estimated {
   background: var(--estimated-bg);
   color: var(--estimated-text);
+}
+
+.pp-table tbody [data-capture-label]::after {
+  content: attr(data-capture-label);
+  display: block;
+  max-width: 16ch;
+  white-space: normal;
+  font-size: .75rem;
+  line-height: 1.2;
+}
+
+.pp-table tbody .numeric[data-capture-label]::after {
+  margin-inline-start: auto;
 }
 
 .pp-table tbody .pp-partial::after {
@@ -1835,6 +1909,388 @@ body.app-shell .page-actions :where(input[type="text"], input[type="search"], se
   margin-bottom: 0;
 }
 
+body.app-shell .profit-calculator-filters {
+  align-items: flex-end;
+}
+
+body.app-shell .profit-calculator-filters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+}
+
+body.app-shell .profit-calculator-filters select {
+  width: 100%;
+  min-width: min(180px, 100%);
+  max-width: 100%;
+  margin: 0;
+}
+
+body.app-shell .profit-calculator-filters label:has(#profitCategorySelect) {
+  flex: 0 1 auto;
+  width: 360px;
+}
+
+/* Spreadsheet-shaped profit calculator: products across, metrics down. */
+body.app-shell .profit-category-summary {
+  width: min(100%, 38rem);
+  min-width: 0;
+  margin: 0 0 16px;
+  border-collapse: collapse;
+}
+
+body.app-shell .profit-category-summary th {
+  width: 65%;
+  text-align: left;
+  background: var(--surface-alt);
+}
+
+body.app-shell .profit-category-summary td {
+  background: var(--surface);
+}
+
+body.app-shell .profit-category-wrap {
+  max-height: 72vh;
+  overflow: auto;
+  margin-top: 16px;
+}
+
+body.app-shell .profit-category-table {
+  --profit-label-width: clamp(12rem, 34vw, 28rem);
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+body.app-shell .profit-category-table caption {
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--surface-alt);
+}
+
+body.app-shell .profit-category-table :where(th, td) {
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+body.app-shell .profit-category-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+body.app-shell .profit-category-table thead th {
+  position: static;
+  top: auto;
+}
+
+body.app-shell .profit-category-table .profit-category-label {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: var(--profit-label-width);
+  min-width: var(--profit-label-width);
+  max-width: var(--profit-label-width);
+  text-align: left;
+  font-weight: 500;
+  background: var(--surface-alt);
+  box-shadow: 1px 0 var(--border);
+}
+
+body.app-shell .profit-category-table thead .profit-category-label {
+  z-index: 4;
+  font-weight: 650;
+}
+
+body.app-shell .profit-category-table .profit-category-value {
+  width: 14rem;
+  min-width: 14rem;
+  max-width: 14rem;
+  text-align: center;
+}
+
+body.app-shell .profit-category-table thead .profit-category-value {
+  vertical-align: middle;
+  background: var(--surface-alt);
+}
+
+body.app-shell .profit-category-table .profit-category-section {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--primary);
+  font-weight: 750;
+}
+
+body.app-shell .profit-category-table .profit-category-note .profit-category-label {
+  font-style: italic;
+  color: var(--muted);
+}
+
+body.app-shell .profit-category-table .profit-category-spacer :where(th, td) {
+  height: 12px;
+  padding: 0;
+  background: var(--bg);
+}
+
+body.app-shell .profit-category-table input[type="checkbox"]:disabled {
+  opacity: 1;
+  accent-color: var(--primary);
+}
+
+body.app-shell .profit-category-table .profit-override-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+
+body.app-shell .profit-category-table .profit-override-input[aria-invalid="true"] {
+  border-color: var(--danger, #b42318);
+  outline: 1px solid var(--danger, #b42318);
+}
+
+body.app-shell .profit-category-table td.is-dirty {
+  background: var(--estimated-bg);
+  box-shadow: inset 0 0 0 1px var(--estimated-border);
+}
+
+body.app-shell .profit-override-help {
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+
+body.app-shell .profit-override-actions p {
+  flex: 1 1 16rem;
+  margin: 0;
+  font-size: 13px;
+}
+
+body.app-shell .profit-override-dialog {
+  box-sizing: border-box;
+  width: min(64rem, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+
+body.app-shell .profit-override-review-wrap {
+  max-height: 50vh;
+  overflow: auto;
+}
+
+body.app-shell .profit-override-review-table {
+  min-width: 0;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
+body.app-shell .profit-override-dialog-actions {
+  margin-top: 16px;
+}
+
+body.app-shell .profit-override-error {
+  color: var(--danger, #b42318);
+}
+
+body.app-shell .fbe-tariff-wrap {
+  overflow: auto;
+  max-height: 72vh;
+}
+
+body.app-shell .fbe-tariff-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+body.app-shell .fbe-tariff-table :where(th, td) {
+  box-sizing: border-box;
+  min-width: 9rem;
+  width: 9rem;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  vertical-align: top;
+}
+
+body.app-shell .fbe-tariff-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+body.app-shell .fbe-tariff-table thead th {
+  position: static;
+  background: var(--surface-alt);
+  vertical-align: middle;
+  text-align: center;
+}
+
+body.app-shell .fbe-tariff-table .fbe-tariff-id {
+  position: sticky;
+  left: 0;
+  min-width: 3rem;
+  width: 3rem;
+  max-width: 3rem;
+  z-index: 1;
+  background: var(--surface-alt);
+}
+
+body.app-shell .fbe-tariff-table .fbe-tariff-category {
+  position: sticky;
+  left: 3rem;
+  min-width: clamp(11rem, 28vw, 25rem);
+  width: clamp(11rem, 28vw, 25rem);
+  max-width: 25rem;
+  z-index: 1;
+  background: var(--surface-alt);
+  box-shadow: 1px 0 var(--border);
+}
+
+body.app-shell .fbe-tariff-table thead :is(.fbe-tariff-id, .fbe-tariff-category) {
+  z-index: 4;
+}
+
+body.app-shell .fbe-tariff-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+
+body.app-shell .fbe-tariff-input[aria-invalid="true"] {
+  border-color: var(--danger, #b42318);
+  outline: 1px solid var(--danger, #b42318);
+}
+
+body.app-shell .fbe-tariff-table td.is-dirty {
+  box-shadow: inset 0 0 0 1px var(--estimated-border);
+}
+
+body.app-shell .fbe-tariff-error {
+  display: block;
+  margin-top: 4px;
+  color: var(--danger, #b42318);
+  font-size: 12px;
+}
+
+body.app-shell .fbe-tariff-error[hidden] {
+  display: none;
+}
+
+body.app-shell .date-calcul-editors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+  align-items: start;
+  gap: 18px;
+}
+
+body.app-shell .date-calcul-card {
+  min-width: 0;
+}
+
+body.app-shell .date-calcul-card h2 {
+  margin: 0 0 14px;
+}
+
+body.app-shell .date-calcul-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(6.5rem, 42%);
+  align-items: center;
+  gap: 8px 12px;
+}
+
+body.app-shell .date-calcul-fields > :is(span, label) {
+  overflow-wrap: anywhere;
+}
+
+body.app-shell .date-calcul-card output {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+body.app-shell .date-calcul-fields output {
+  display: block;
+}
+
+body.app-shell .date-calcul-card input {
+  width: 100%;
+}
+
+body.app-shell .date-calcul-card input[inputmode="decimal"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+body.app-shell .date-calcul-card input[aria-invalid="true"] {
+  border-color: var(--danger, #b42318);
+  outline: 1px solid var(--danger, #b42318);
+}
+
+body.app-shell .date-calcul-list {
+  min-width: 0;
+  table-layout: fixed;
+}
+
+body.app-shell .date-calcul-list :is(th, td) {
+  padding: 6px;
+  vertical-align: top;
+}
+
+body.app-shell .date-calcul-list :is(th, td):last-child {
+  width: 5.5rem;
+}
+
+body.app-shell .date-calcul-list tbody button {
+  width: 100%;
+}
+
+body.app-shell .date-calcul-list tfoot th {
+  text-align: left;
+}
+
+body.app-shell .date-calcul-list tfoot td {
+  text-align: right;
+}
+
+body.app-shell .date-calcul-actions {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
+body.app-shell .date-calcul-error {
+  display: block;
+  color: var(--danger, #b42318);
+  font-size: 12px;
+}
+
 body.app-shell .current-rates-actions,
 body.app-shell .task-page-actions,
 body.app-shell .ads-campaigns-actions {
@@ -2293,8 +2749,7 @@ body.app-shell .product-performance {
     min-width: 0;
   }
 
-  body.app-shell .pp-header-select,
-  body.app-shell .pp-heading > button {
+  body.app-shell .pp-header-select {
     width: 100%;
     min-width: 0;
     max-width: 100%;
@@ -2304,54 +2759,7 @@ body.app-shell .product-performance {
     align-items: flex-start;
   }
 
-  /* Keep a compact period column visible without pinning the whole overview on phones. */
-  body.app-shell .pp-table {
-    --pp-frozen-width: var(--pp-week-width, 112px) !important;
-  }
-
-  body.app-shell .pp-table .pp-frozen:not(.pp-week) {
-    position: static;
-    left: auto;
-    z-index: auto;
-    box-shadow: none;
-    transform: none;
-  }
-
-  body.app-shell .pp-table thead .pp-frozen:not(.pp-week) {
-    position: sticky;
-    top: var(--pp-group-height);
-    left: auto;
-    z-index: 3;
-  }
-
-  body.app-shell .pp-table .pp-frozen-group {
-    position: sticky;
-    top: 0;
-    left: auto;
-    z-index: 3;
-    box-shadow: none;
-    transform: none;
-  }
-
-  body.app-shell .pp-table .pp-frozen-group .pp-group-label {
-    position: sticky;
-    left: calc(var(--pp-week-width, 112px) + .65rem);
-  }
-
-  body.app-shell .pp-table .pp-week {
-    left: 0;
-    width: 128px;
-    min-width: 128px;
-    max-width: 128px;
-    box-shadow: 2px 0 0 var(--sticky-separator);
-    white-space: normal;
-    overflow-wrap: anywhere;
-    transform: none;
-  }
-
-  body.app-shell .pp-table thead .pp-week {
-    z-index: 6;
-  }
+  body.app-shell .pp-columns-panel { inset-inline: 0 auto; }
 
   body.app-shell .pp-period-controls,
   body.app-shell .pp-period-select {

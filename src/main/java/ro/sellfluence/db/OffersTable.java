@@ -22,7 +22,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -31,7 +30,35 @@ public class OffersTable {
     private OffersTable() {
     }
 
-    /** One observed day with canonical offer candidates; salesPrice includes VAT and has two decimals. */
+    // A vendor's downloaded snapshot can contain offers from other sellers, including its non-FBE account.
+    static final String REPORT_SELLER_MATCH = """
+            lower(regexp_replace(o.seller_name, '^[[:space:]]+|[[:space:]]+$', '', 'g'))
+                = nullif(lower(regexp_replace(v.vendor_name, '^[[:space:]]+|[[:space:]]+$', '', 'g')), '')
+            """;
+
+    /**
+     * Select the account's offer once per captured day. A complete snapshot without that seller's
+     * listing is an observation too: it clears a previously displayed quantity without inventing zero.
+     */
+    private static String reportOfferDays(String dates) {
+        return """
+                WITH report_days AS (
+                    SELECT s.vendor_id, s.fetch_date, s.visits_fetched_at,
+                           COUNT(o.offer_id) AS matching_offers,
+                           CASE WHEN COUNT(o.offer_id) = 1 THEN MIN(o.offer_id) END AS offer_id
+                    FROM offers_snapshot AS s
+                    JOIN vendor AS v ON v.id = s.vendor_id
+                    LEFT JOIN offers_offer AS o ON o.vendor_id = s.vendor_id AND o.fetch_date = s.fetch_date
+                        AND regexp_replace(o.doc_product_part_number_key,
+                            '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
+                        AND %s
+                    WHERE s.vendor_id = ? AND %s
+                    GROUP BY s.vendor_id, s.fetch_date, s.visits_fetched_at
+                )
+                """.formatted(REPORT_SELLER_MATCH, dates);
+    }
+
+    /** One captured day with this seller's offer count; salesPrice includes VAT and has two decimals. */
     public record DailyProductOffer(LocalDate fetchDate, long matchingOffers, Integer stock, BigDecimal salesPrice) {
     }
 
@@ -78,7 +105,10 @@ public class OffersTable {
             statement.setString(4, pnk.strip());
             try (var rows = statement.executeQuery()) {
                 if (!rows.next()) return new ProductVisits("missing", null, null, null, null, false);
-                return readProductVisits(rows, rows.getObject("fetch_date", LocalDate.class).isBefore(today));
+                long preferred = rows.getLong("preferred_offers");
+                long matching = preferred == 0 ? rows.getLong("matching_offers") : preferred;
+                return readProductVisits(rows, matching, preferred == 0 ? "" : "preferred_",
+                        rows.getObject("fetch_date", LocalDate.class).isBefore(today));
             }
         }
     }
@@ -99,27 +129,19 @@ public class OffersTable {
         if (pnk == null || pnk.isBlank()) return Map.copyOf(result);
 
         var sqlDates = db.createArrayOf("date", requestedDates.stream().map(java.sql.Date::valueOf).toArray());
-        try (var statement = db.prepareStatement("""
-                SELECT s.fetch_date, s.visits_fetched_at,
-                       COUNT(o.offer_id) AS matching_offers,
-                       COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) AS preferred_offers,
-                       MAX(o.product_performance_visits_last14) AS visits14,
-                       MAX(o.product_performance_visits) AS visits30,
-                       MAX(o.product_performance_visits_last14) FILTER (WHERE o.ext_stock <> 0) AS preferred_visits14,
-                       MAX(o.product_performance_visits) FILTER (WHERE o.ext_stock <> 0) AS preferred_visits30
-                FROM offers_snapshot AS s
-                LEFT JOIN offers_offer AS o ON o.vendor_id = s.vendor_id AND o.fetch_date = s.fetch_date
-                    AND regexp_replace(o.doc_product_part_number_key,
-                        '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
-                WHERE s.vendor_id = ? AND s.visits_fetched_at IS NOT NULL AND s.fetch_date = ANY (?)
-                GROUP BY s.fetch_date, s.visits_fetched_at
+        var days = reportOfferDays("s.fetch_date = ANY (?) AND s.visits_fetched_at IS NOT NULL");
+        try (var statement = db.prepareStatement(days + """
+                SELECT d.fetch_date, d.visits_fetched_at, d.matching_offers,
+                       o.product_performance_visits_last14 AS visits14, o.product_performance_visits AS visits30
+                FROM report_days AS d
+                LEFT JOIN offers_offer AS o USING (vendor_id, fetch_date, offer_id)
                 """)) {
             statement.setString(1, pnk.strip());
             statement.setObject(2, vendorId);
             statement.setArray(3, sqlDates);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    var visits = readProductVisits(rows, false);
+                    var visits = readProductVisits(rows, rows.getLong("matching_offers"), "", false);
                     result.put(visits.snapshotDate(), visits);
                 }
             }
@@ -145,28 +167,10 @@ public class OffersTable {
         if (pnk == null || pnk.isBlank()) return Map.copyOf(result);
 
         var sqlDates = db.createArrayOf("date", requestedDates.stream().map(java.sql.Date::valueOf).toArray());
-        try (var statement = db.prepareStatement("""
-                WITH selected AS (
-                    SELECT s.vendor_id, s.fetch_date,
-                           COUNT(o.offer_id) AS matching_offers,
-                           COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) AS preferred_offers,
-                           CASE WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) = 1
-                                THEN MAX(o.offer_id) FILTER (WHERE o.ext_stock <> 0)
-                                WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) = 0
-                                     AND COUNT(o.offer_id) = 1 THEN MAX(o.offer_id)
-                           END AS offer_id
-                    FROM offers_snapshot AS s
-                    LEFT JOIN offers_offer AS o ON o.vendor_id = s.vendor_id AND o.fetch_date = s.fetch_date
-                        AND regexp_replace(o.doc_product_part_number_key,
-                            '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
-                    WHERE s.vendor_id = ? AND s.fetch_date = ANY (?)
-                    GROUP BY s.vendor_id, s.fetch_date
-                )
-                SELECT s.fetch_date, s.matching_offers, s.preferred_offers,
-                       stock.hotness_type, stock.hotness_name
-                FROM selected AS s
-                LEFT JOIN offers_stock AS stock ON stock.vendor_id = s.vendor_id
-                    AND stock.fetch_date = s.fetch_date AND stock.offer_id = s.offer_id
+        try (var statement = db.prepareStatement(reportOfferDays("s.fetch_date = ANY (?)") + """
+                SELECT d.fetch_date, d.matching_offers, stock.hotness_type, stock.hotness_name
+                FROM report_days AS d
+                LEFT JOIN offers_stock AS stock USING (vendor_id, fetch_date, offer_id)
                 """)) {
             statement.setString(1, pnk.strip());
             statement.setObject(2, vendorId);
@@ -174,9 +178,7 @@ public class OffersTable {
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     var date = rows.getObject("fetch_date", LocalDate.class);
-                    long preferred = rows.getLong("preferred_offers");
-                    long matching = rows.getLong("matching_offers");
-                    if (preferred > 1 || preferred == 0 && matching > 1) {
+                    if (rows.getLong("matching_offers") > 1) {
                         result.put(date, new ProductHotness("ambiguous", null, null, date));
                     } else {
                         var type = rows.getString("hotness_type");
@@ -194,34 +196,13 @@ public class OffersTable {
         return Map.copyOf(result);
     }
 
-    /** Today's replaceable snapshot is excluded from the rolling preview's completed observation day. */
-    static Optional<LocalDate> getLatestCompletedProductVisitsSnapshotDate(
-            Connection db, UUID vendorId, LocalDate today) throws SQLException {
-        Objects.requireNonNull(db, "db");
-        Objects.requireNonNull(vendorId, "vendorId");
-        Objects.requireNonNull(today, "today");
-        try (var statement = db.prepareStatement("""
-                SELECT MAX(fetch_date) FROM offers_snapshot
-                WHERE vendor_id = ? AND visits_fetched_at IS NOT NULL AND fetch_date < ?
-                """)) {
-            statement.setObject(1, vendorId);
-            statement.setObject(2, today);
-            try (var rows = statement.executeQuery()) {
-                rows.next();
-                return Optional.ofNullable(rows.getObject(1, LocalDate.class));
-            }
-        }
-    }
-
-    private static ProductVisits readProductVisits(ResultSet rows, boolean stale) throws SQLException {
+    private static ProductVisits readProductVisits(ResultSet rows, long matching, String prefix, boolean stale)
+            throws SQLException {
         var date = rows.getObject("fetch_date", LocalDate.class);
         var fetchedAt = rows.getObject("visits_fetched_at", OffsetDateTime.class);
-        long preferred = rows.getLong("preferred_offers");
-        long matching = rows.getLong("matching_offers");
-        if (preferred > 1 || preferred == 0 && matching > 1) {
+        if (matching > 1) {
             return new ProductVisits("ambiguous", null, null, date, fetchedAt, stale);
         }
-        var prefix = preferred == 1 ? "preferred_" : "";
         var visits14 = rows.getObject(prefix + "visits14", Long.class);
         var visits30 = rows.getObject(prefix + "visits30", Long.class);
         var status = visits14 == null && visits30 == null ? "missing" : "available";
@@ -236,33 +217,13 @@ public class OffersTable {
         if (pnk == null || pnk.isBlank()) return List.of();
 
         var result = new ArrayList<DailyProductOffer>();
-        try (var statement = db.prepareStatement("""
-                SELECT s.fetch_date,
-                       CASE WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) > 0
-                            THEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0)
-                            ELSE COUNT(o.offer_id) END AS matching_offers,
-                       CASE WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) > 0
-                            THEN MAX(o.ext_stock) FILTER (WHERE o.ext_stock <> 0)
-                            ELSE MAX(o.ext_stock) END AS stock,
-                       CASE WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) = 1
-                            THEN MAX(o.ext_sale_price) FILTER (WHERE o.ext_stock <> 0)
-                            WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) = 0
-                                 AND COUNT(o.offer_id) = 1 THEN MAX(o.ext_sale_price) END AS net_sales_price,
-                       CASE WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) = 1
-                            THEN MAX(os.vat_id) FILTER (WHERE o.ext_stock <> 0)
-                            WHEN COUNT(o.offer_id) FILTER (WHERE o.ext_stock <> 0) = 0
-                                 AND COUNT(o.offer_id) = 1 THEN MAX(os.vat_id) END AS vat_id
-                FROM offers_snapshot AS s
-                LEFT JOIN offers_offer AS o ON o.vendor_id = s.vendor_id
-                    AND o.fetch_date = s.fetch_date
-                    AND regexp_replace(o.doc_product_part_number_key,
-                        '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
-                LEFT JOIN offers_stock AS os ON os.vendor_id = o.vendor_id
-                    AND os.fetch_date = o.fetch_date AND os.offer_id = o.offer_id
-                WHERE s.vendor_id = ? AND s.fetch_date BETWEEN ? AND ?
-                GROUP BY s.fetch_date
-                HAVING COUNT(o.offer_id) > 0
-                ORDER BY s.fetch_date
+        try (var statement = db.prepareStatement(reportOfferDays("s.fetch_date BETWEEN ? AND ?") + """
+                SELECT d.fetch_date, d.matching_offers, o.ext_stock AS stock,
+                       o.ext_sale_price AS net_sales_price, os.vat_id
+                FROM report_days AS d
+                LEFT JOIN offers_offer AS o USING (vendor_id, fetch_date, offer_id)
+                LEFT JOIN offers_stock AS os USING (vendor_id, fetch_date, offer_id)
+                ORDER BY d.fetch_date
                 """)) {
             statement.setString(1, pnk.strip());
             statement.setObject(2, vendorId);

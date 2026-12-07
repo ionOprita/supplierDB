@@ -46,8 +46,11 @@ class JteTemplateEngineTest {
             org.junit.jupiter.api.Assertions.assertEquals(authorized,
                     html.contains("class=\"app-nav-link\" href=\"/private/overview\">Sales Dashboard</a>"));
             org.junit.jupiter.api.Assertions.assertEquals(authorized, html.contains("id=\"appSidebar\""));
+            org.junit.jupiter.api.Assertions.assertEquals(authorized,
+                    html.contains("href=\"/private/importuri\">Importuri</a>"));
             org.junit.jupiter.api.Assertions.assertEquals(authorized, html.contains("id=\"appNavToggle\""));
             org.junit.jupiter.api.Assertions.assertEquals("admin".equals(role), html.contains("href=\"/admin/users\""));
+            org.junit.jupiter.api.Assertions.assertEquals("admin".equals(role), html.contains("href=\"/admin/thread-dump\""));
             org.junit.jupiter.api.Assertions.assertEquals("admin".equals(role), html.contains("id=\"serverStopButton\""));
             org.junit.jupiter.api.Assertions.assertEquals("admin".equals(role), html.contains("id=\"serverStopDialog\""));
             for (var group : List.of("advertising", "business-data", "orders-returns", "return-analysis", "system")) {
@@ -86,6 +89,21 @@ class JteTemplateEngineTest {
     }
 
     @Test
+    void stockRegisterUsesTheSharedShellAndExposesACompanyScopedEditor() {
+        var output = new StringOutput();
+        Server.createJteEngine().render("importuri.jte", Map.of(
+                "userName", "ion", "userRole", "user", "pageTitle", Server.toPageTitle("importuri")
+        ), output);
+        var html = output.toString();
+        assertTrue(html.contains("href=\"/importuri.css\""));
+        assertTrue(html.contains("class=\"app-nav-heading\">Stocuri</h2>"));
+        assertTrue(html.contains("id=\"importGroup\""));
+        assertTrue(html.contains("id=\"importsRegister\""));
+        assertTrue(html.contains("id=\"importEditor\""));
+        assertTrue(html.contains("src=\"/js/importuri.js\""));
+    }
+
+    @Test
     void sharedShellEscapesAccountNames() {
         var output = new StringOutput();
         Server.createJteEngine().render("overview.jte", Map.of(
@@ -120,8 +138,8 @@ class JteTemplateEngineTest {
                 assertTrue(buttonIndex > html.indexOf("id=\"taskLaneFilter\""));
                 assertTrue(resumeButtonIndex > buttonIndex);
                 assertTrue(resumeButtonIndex < html.indexOf("id=\"refreshBtn\""));
-                assertTrue(html.contains(">Pause All</button>"));
-                assertTrue(html.contains(">Resume all</button>"));
+                assertTrue(html.contains(">Pause all for 1 hour</button>"));
+                assertTrue(html.contains(">Resume all now</button>"));
             } else {
                 assertFalse(html.contains("id=\"pauseAllBtn\""));
                 assertFalse(html.contains("id=\"resumeAllBtn\""));

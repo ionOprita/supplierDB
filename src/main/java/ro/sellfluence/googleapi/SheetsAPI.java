@@ -3,11 +3,14 @@ package ro.sellfluence.googleapi;
 import com.google.api.client.googleapis.javanet.GoogleNetHttpTransport;
 import com.google.api.client.googleapis.json.GoogleJsonResponseException;
 import com.google.api.client.http.HttpRequestInitializer;
+import com.google.api.client.http.HttpTransport;
 import com.google.api.client.http.javanet.NetHttpTransport;
 import com.google.api.client.json.JsonFactory;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.util.Sleeper;
+import com.google.api.services.drive.DriveScopes;
 import com.google.api.services.sheets.v4.Sheets;
+import com.google.api.services.sheets.v4.SheetsScopes;
 import com.google.api.services.sheets.v4.model.AddSheetRequest;
 import com.google.api.services.sheets.v4.model.BatchGetValuesResponse;
 import com.google.api.services.sheets.v4.model.BatchUpdateSpreadsheetRequest;
@@ -41,6 +44,8 @@ import ro.sellfluence.googleapi.DriveAPI.FileResult;
 import ro.sellfluence.support.Logs;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.SocketTimeoutException;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,6 +64,7 @@ import static java.util.Objects.requireNonNull;
 import static java.util.logging.Level.INFO;
 import static java.util.logging.Level.WARNING;
 import static ro.sellfluence.googleapi.Credentials.getCredentials;
+import static ro.sellfluence.support.UsefulMethods.toColumnName;
 
 /**
  * This class represents a spreadsheet in Google-Drive.
@@ -76,7 +82,7 @@ public class SheetsAPI {
     private final String appName;
     private final String spreadSheetId;
     private final String spreadSheetName;
-    private final Sheets serviceOverride;
+    private final Sheets service;
     private final Sleeper sleeper;
 
     private List<SheetMetaData> sheetMetaData = null;
@@ -91,12 +97,12 @@ public class SheetsAPI {
         this(appName, spreadSheetId, spreadSheetName, null, Sleeper.DEFAULT);
     }
 
-    /** Allows offline tests to exercise the API workflow and retries without credentials or delays. */
+    /** A supplied client retains its own credential scopes and request configuration. */
     SheetsAPI(String appName, String spreadSheetId, String spreadSheetName, Sheets service, Sleeper sleeper) {
         this.appName = appName;
         this.spreadSheetId = spreadSheetId;
         this.spreadSheetName = spreadSheetName;
-        this.serviceOverride = service;
+        this.service = service;
         this.sleeper = requireNonNull(sleeper);
     }
 
@@ -162,6 +168,28 @@ public class SheetsAPI {
         return spreadSheets.computeIfAbsent(key, _ -> new SheetsAPI(appName, id, spreadSheetName));
     }
 
+    /** Opens a workbook with read-only service-account credentials and resolves its current Drive ID. */
+    public static @Nullable SheetsAPI getReadOnlySpreadSheetByName(String appName, String name) throws IOException {
+        final NetHttpTransport transport;
+        try {
+            transport = GoogleNetHttpTransport.newTrustedTransport();
+        } catch (GeneralSecurityException e) {
+            throw new IOException("Could not initialize the Google API transport.", e);
+        }
+        var credentials = Credentials.scopedCredentials(List.of(DriveScopes.DRIVE_METADATA_READONLY,
+                SheetsScopes.SPREADSHEETS_READONLY));
+        var initializer = setHttpTimeout(new HttpCredentialsAdapter(credentials));
+        return getReadOnlySpreadSheetByName(appName, name, transport, initializer);
+    }
+
+    static @Nullable SheetsAPI getReadOnlySpreadSheetByName(String appName, String name, HttpTransport transport,
+                                                           HttpRequestInitializer initializer) throws IOException {
+        var id = new DriveAPI(appName, transport, initializer).lookupFileId(name);
+        if (id == null) return null;
+        // Bind reads to these credentials for the lifetime of the workbook.
+        return new SheetsAPI(appName, id, name, sheetsService(appName, transport, initializer), Sleeper.DEFAULT);
+    }
+
     public String getSpreadSheetName() {
         return spreadSheetName;
     }
@@ -198,15 +226,66 @@ public class SheetsAPI {
     }
 
     public List<SheetGrid> getSheetGrids() {
-        var request = repeatCellRequest(4, "history grid metadata", () -> getSheetsService()
-                .spreadsheets().get(spreadSheetId)
-                .setFields("sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"));
+        var request = repeatCellRequest(4, "history grid metadata", this::gridMetadataRequest);
         var response = repeatCellRequest(5, "history grid metadata", request::execute);
-        return response.getSheets().stream().map(sheet -> {
+        return sheetGrids(response);
+    }
+
+    /** A fresh metadata read that preserves Google's HTTP status and checked I/O errors. */
+    public List<SheetGrid> readSheetGrids() throws IOException {
+        return sheetGrids(gridMetadataRequest().execute());
+    }
+
+    private Sheets.Spreadsheets.Get gridMetadataRequest() throws IOException {
+        return getSheetsService().spreadsheets().get(spreadSheetId)
+                .setFields("sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))");
+    }
+
+    private static List<SheetGrid> sheetGrids(Spreadsheet response) {
+        var result = new ArrayList<SheetGrid>();
+        if (response.getSheets() == null) return List.of();
+        for (var sheet : response.getSheets()) {
+            if (sheet == null) continue;
             var p = sheet.getProperties();
-            return new SheetGrid(p.getSheetId(), p.getTitle(), p.getGridProperties().getRowCount(),
-                    p.getGridProperties().getColumnCount());
-        }).toList();
+            if (p == null || p.getSheetId() == null || p.getTitle() == null) continue;
+            var grid = p.getGridProperties();
+            if (grid != null && grid.getRowCount() != null && grid.getColumnCount() != null) {
+                result.add(new SheetGrid(p.getSheetId(), p.getTitle(), grid.getRowCount(), grid.getColumnCount()));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /** Reads ordered A1 ranges in one batch, retaining typed cell values and serial-number dates. */
+    public List<List<List<Object>>> getRawValueRanges(List<String> ranges) throws IOException {
+        if (ranges.isEmpty()) return List.of();
+        var response = getSheetsService().spreadsheets().values().batchGet(spreadSheetId)
+                .setRanges(ranges).setMajorDimension(ROWS).setValueRenderOption(UNFORMATTED_VALUE)
+                .setDateTimeRenderOption("SERIAL_NUMBER").execute();
+        var values = response.getValueRanges();
+        if (values == null || values.size() != ranges.size() || values.stream().anyMatch(Objects::isNull)) {
+            throw new IOException("Incomplete sheet response.");
+        }
+        return values.stream().map(SheetsAPI::rawRows).toList();
+    }
+
+    record CategoryGrid(int position, List<RowData> rows) {}
+
+    /** Read literal numbers and effective values together, including formula results and array spills. */
+    CategoryGrid readCategoryCells(SheetGrid tab, int lastProductRow) throws IOException {
+        String range = "'" + tab.title().replace("'", "''") + "'!B2:" + toColumnName(tab.columns()) + lastProductRow;
+        var result = getSheetsService().spreadsheets().get(spreadSheetId).setRanges(List.of(range))
+                .setFields("sheets(properties(sheetId,index),data(startRow,startColumn,rowData(values(effectiveValue,userEnteredValue(numberValue)))))")
+                .execute().getSheets();
+        if (result == null || result.size() != 1 || result.getFirst().getProperties() == null
+                || !Objects.equals(result.getFirst().getProperties().getSheetId(), tab.sheetId())
+                || result.getFirst().getProperties().getIndex() == null
+                || result.getFirst().getData() == null || result.getFirst().getData().size() != 1)
+            throw new IOException("Incomplete category grid for " + tab.title());
+        var grid = result.getFirst().getData().getFirst();
+        if (!Objects.equals(grid.getStartRow(), 1) || !Objects.equals(grid.getStartColumn(), 1) || grid.getRowData() == null)
+            throw new IOException("Unexpected category range for " + tab.title());
+        return new CategoryGrid(result.getFirst().getProperties().getIndex(), grid.getRowData());
     }
 
     /**
@@ -216,26 +295,21 @@ public class SheetsAPI {
      */
     public List<List<Object>> getBoundedValues(String sheetName, int firstRow, int lastRow,
                                               int firstColumn, int lastColumn, boolean formulas) {
-        if (firstRow < 1 || firstColumn < 1 || lastRow < firstRow || lastColumn < firstColumn
-                || (long) (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 50_000) {
-            throw new IllegalArgumentException("A positive rectangle of at most 50,000 cells is required");
-        }
+        checkRectangle(firstRow, lastRow, firstColumn, lastColumn);
         String range = "'" + sheetName.replace("'", "''") + "'!"
-                + historyColumn(firstColumn) + firstRow + ":" + historyColumn(lastColumn) + lastRow;
+                + toColumnName(firstColumn) + firstRow + ":" + toColumnName(lastColumn) + lastRow;
         var request = repeatCellRequest(4, "bounded history read " + range,
                 () -> getSheetsService().spreadsheets().values().get(spreadSheetId, range)
                         .setMajorDimension(ROWS).setValueRenderOption(formulas ? "FORMULA" : UNFORMATTED_VALUE)
                         .setDateTimeRenderOption("SERIAL_NUMBER"));
         var response = repeatCellRequest(5, "bounded history read " + range, request::execute);
-        if (response.getValues() == null) return List.of();
-        return response.getValues().stream()
-                .map(row -> Collections.unmodifiableList(new ArrayList<>(row))).toList();
+        return rawRows(response);
     }
 
-    private static String historyColumn(int index) {
-        var result = new StringBuilder();
-        for (int i = index; i > 0; i = (i - 1) / 26) result.append((char) ('A' + (i - 1) % 26));
-        return result.reverse().toString();
+    private static List<List<Object>> rawRows(ValueRange range) {
+        if (range.getValues() == null) return List.of();
+        return range.getValues().stream()
+                .map(row -> Collections.unmodifiableList(new ArrayList<>(row))).toList();
     }
 
     public List<SheetMetaData> getSheetProperties() {
@@ -294,13 +368,16 @@ public class SheetsAPI {
 
     public List<String> getColumn(String sheetName, String columnName) {
         try {
-            var range = "%1$s!%2$s:%2$s".formatted(sheetName, columnName);
+            var range = "'%1$s'!%2$s:%2$s".formatted(sheetName.replace("'", "''"), columnName);
             var command = getSheetsService().spreadsheets().values().get(spreadSheetId, range).setMajorDimension(COLUMNS);
             var response = repeatCellRequest(
                     5,
                     "getColumn(%s,%s)".formatted(sheetName, columnName),
                     command::execute
             );
+            if (response.getValues() == null || response.getValues().isEmpty()) {
+                return List.of();
+            }
             var result = response.getValues().getFirst();
             return result.stream().map(o -> (String) o).toList();
         } catch (IOException e) {
@@ -423,7 +500,7 @@ public class SheetsAPI {
         var inputValues = getSheetsService().spreadsheets().values();
         var update = repeatCellRequest(
                 4,
-                "update(%s,%s,%s)".formatted(spreadSheetId, range, content),
+                "update(%s,%s)".formatted(spreadSheetId, range),
                 () -> inputValues.update(spreadSheetId, range, content)
         );
         Sheets.Spreadsheets.Values.Update command = update
@@ -431,7 +508,7 @@ public class SheetsAPI {
                 .setFields("*");
         return repeatCellRequest(
                 5,
-                "updateRange(%s,%s,%s)".formatted(spreadSheetId, range, content),
+                "updateRange(%s,%s)".formatted(spreadSheetId, range),
                 command::execute
         );
     }
@@ -1040,6 +1117,122 @@ public class SheetsAPI {
         return outputList;
     }
 
+    private static void checkRectangle(int firstRow, int lastRow, int firstColumn, int lastColumn) {
+        if (firstRow < 1 || firstColumn < 1 || lastRow < firstRow || lastColumn < firstColumn
+                || (long) (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 50_000) {
+            throw new IllegalArgumentException("A positive rectangle of at most 50,000 cells is required");
+        }
+    }
+
+    /**
+     * Reads formulas and literals as entered, without asking Sheets to calculate formulas.
+     * Coordinates are one-based and inclusive. Missing cells in the requested rectangle are null.
+     */
+    public List<List<ExtendedValue>> getUserEnteredCells(String sheetName, int firstRow, int lastRow,
+                                                         int firstColumn, int lastColumn) {
+        checkRectangle(firstRow, lastRow, firstColumn, lastColumn);
+        String range = "'" + sheetName.replace("'", "''") + "'!"
+                + toColumnName(firstColumn) + firstRow + ":" + toColumnName(lastColumn) + lastRow;
+        var response = repeatCellRequest(5, "read entered values " + range, () -> getSheetsService()
+                .spreadsheets().get(spreadSheetId).setRanges(List.of(range))
+                .setFields("sheets(data(startRow,startColumn,rowData(values(userEnteredValue))))").execute());
+        var sheets = response.getSheets();
+        if (sheets == null || sheets.size() != 1 || sheets.getFirst().getData() == null
+                || sheets.getFirst().getData().size() != 1) {
+            throw new IllegalStateException("Missing grid data for " + range);
+        }
+        var grid = sheets.getFirst().getData().getFirst();
+        int height = lastRow - firstRow + 1;
+        int width = lastColumn - firstColumn + 1;
+        int rowOffset = Objects.requireNonNullElse(grid.getStartRow(), 0) - (firstRow - 1);
+        int columnOffset = Objects.requireNonNullElse(grid.getStartColumn(), 0) - (firstColumn - 1);
+        List<RowData> rows = Objects.requireNonNullElse(grid.getRowData(), List.of());
+        if (rowOffset < 0 || columnOffset < 0 || rowOffset >= height || columnOffset >= width
+                || rows.size() > height - rowOffset) {
+            throw new IllegalStateException("Unexpected grid coordinates for " + range);
+        }
+        var result = new ArrayList<List<ExtendedValue>>(height);
+        for (int i = 0; i < height; i++) {
+            result.add(new ArrayList<>(Collections.nCopies(width, null)));
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            var cells = rows.get(i).getValues();
+            if (cells == null) continue;
+            if (cells.size() > width - columnOffset) throw new IllegalStateException("Extra cells returned for " + range);
+            for (int j = 0; j < cells.size(); j++) {
+                result.get(rowOffset + i).set(columnOffset + j, cells.get(j).getUserEnteredValue());
+            }
+        }
+        return result;
+    }
+
+    /** Reads evaluated PNKs and tab names. A socket timeout allows the caller to use its formula fallback. */
+    public List<List<Object>> getEmployeeTabSettings() throws SocketTimeoutException {
+        try {
+            return readEmployeeColumns("Setari", "C:C", "E:E", 0, true);
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof SocketTimeoutException timeout) throw timeout;
+            throw e;
+        }
+    }
+
+    /** Reads both catalog fields in one request, preserving the row numbers used in the employee workbook. */
+    public List<List<Object>> getEmployeeTabCatalog(String sheetName) {
+        return readEmployeeColumns(sheetName, "C4:C400", "BH4:BH400", 397, false);
+    }
+
+    private List<List<Object>> readEmployeeColumns(String sheetName, String left, String right,
+                                                   int fixedRows, boolean fallBackOnTimeout) {
+        String prefix = "'" + sheetName.replace("'", "''") + "'!";
+        var response = repeatCellRequest(5, "read employee columns " + sheetName, () -> {
+            try {
+                return getSheetsService().spreadsheets().values().batchGet(spreadSheetId)
+                        .setRanges(List.of(prefix + left, prefix + right))
+                        .setMajorDimension(COLUMNS).setValueRenderOption(UNFORMATTED_VALUE).execute();
+            } catch (IOException error) {
+                if (fallBackOnTimeout) {
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        if (cause instanceof SocketTimeoutException timeout) throw new UncheckedIOException(timeout);
+                    }
+                }
+                throw error;
+            }
+        });
+        var ranges = response.getValueRanges();
+        if (ranges == null || ranges.size() != 2) throw new IllegalStateException("Incomplete column pair for " + sheetName);
+        var labels = employeeColumn(ranges.get(0), sheetName, left);
+        var values = employeeColumn(ranges.get(1), sheetName, right);
+        int size = Math.max(labels.size(), values.size());
+        if (fixedRows != 0 && size > fixedRows) throw new IllegalStateException("Extra rows returned for " + sheetName);
+        var rows = new ArrayList<List<Object>>();
+        for (int i = 0; i < (fixedRows == 0 ? size : fixedRows); i++) {
+            rows.add(Arrays.asList(i < labels.size() ? labels.get(i) : null, i < values.size() ? values.get(i) : null));
+        }
+        return rows;
+    }
+
+    private static List<Object> employeeColumn(ValueRange result, String sheetName, String requested) {
+        String a1 = result.getRange();
+        if (a1 == null || !COLUMNS.equals(result.getMajorDimension())) {
+            throw new IllegalStateException("Missing column metadata for " + sheetName + "!" + requested);
+        }
+        int delimiter = a1.lastIndexOf('!');
+        String worksheet = delimiter >= 0 ? a1.substring(0, delimiter) : "";
+        String cells = a1.substring(delimiter + 1);
+        String column = requested.substring(0, requested.indexOf(':'));
+        boolean wholeColumn = requested.equals(column + ":" + column);
+        if ((!worksheet.equals(sheetName) && !worksheet.equals("'" + sheetName.replace("'", "''") + "'"))
+                || !(cells.equals(requested) || wholeColumn && cells.matches(column + "1:" + column + "[1-9][0-9]*"))) {
+            throw new IllegalStateException("Unexpected range returned for " + sheetName + "!" + requested);
+        }
+        var columns = result.getValues();
+        if (columns == null || columns.isEmpty()) return List.of();
+        if (columns.size() != 1 || columns.getFirst() == null) {
+            throw new IllegalStateException("Expected one column for " + sheetName + "!" + requested);
+        }
+        return columns.getFirst();
+    }
+
     /**
      * Read multiple columns from a sheet.
      *
@@ -1118,27 +1311,20 @@ public class SheetsAPI {
     }
 
     private Sheets getSheetsService() {
-        if (serviceOverride != null) {
-            return serviceOverride;
+        if (service != null) {
+            return service;
         }
-        Sheets sheetService;
         try {
             final NetHttpTransport httpTransport = GoogleNetHttpTransport.newTrustedTransport();
-            HttpRequestInitializer requestInitializer =
-                    new HttpCredentialsAdapter(getCredentials(httpTransport));
-            Sheets.Builder builder = new Sheets.Builder(
-                    httpTransport,
-                    jsonFactory,
-                    requestInitializer
-            );
-            builder.setHttpRequestInitializer(setHttpTimeout(builder.getHttpRequestInitializer()));
-            sheetService = builder
-                    .setApplicationName(appName)
-                    .build();
+            var initializer = setHttpTimeout(new HttpCredentialsAdapter(getCredentials(httpTransport)));
+            return sheetsService(appName, httpTransport, initializer);
         } catch (GeneralSecurityException | IOException e) {
             throw new RuntimeException("Couldn't set up sheets service", e);
         }
-        return sheetService;
+    }
+
+    private static Sheets sheetsService(String appName, HttpTransport transport, HttpRequestInitializer initializer) {
+        return new Sheets.Builder(transport, jsonFactory, initializer).setApplicationName(appName).build();
     }
 
     private static HttpRequestInitializer setHttpTimeout(final HttpRequestInitializer requestInitializer) {

@@ -33,6 +33,24 @@ class AcmeListenerTest {
         }
     }
 
+    @Test
+    void packagedListenerServesSetupProbesAndRedirectsApplicationPaths(@TempDir Path root) throws Exception {
+        Path challenges = Files.createDirectories(root.resolve(".well-known/acme-challenge"));
+        Files.writeString(challenges.resolve("bootstrap"), "challenge");
+        var listener = ACME.startAcmeListener(root, 0, "https://example.test/");
+        try (var client = HttpClient.newHttpClient()) {
+            var health = get(client, listener.port(), "/health");
+            assertEquals(200, health.statusCode());
+            assertEquals("ok", health.body());
+            assertEquals("challenge", get(client, listener.port(), "/.well-known/acme-challenge/bootstrap").body());
+            var page = get(client, listener.port(), "/private/importuri?group=S");
+            assertEquals(308, page.statusCode());
+            assertEquals("https://example.test/private/importuri?group=S", page.headers().firstValue("location").orElseThrow());
+        } finally {
+            listener.stop();
+        }
+    }
+
     private static HttpResponse<String> get(HttpClient client, int port, String path) throws Exception {
         return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).build(),
                 HttpResponse.BodyHandlers.ofString());
