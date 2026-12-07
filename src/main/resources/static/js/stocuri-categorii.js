@@ -9,9 +9,9 @@ const formatMonth = new Intl.DateTimeFormat('ro-RO', {month: 'long', year: 'nume
 const formatDay = new Intl.DateTimeFormat('ro-RO', {day: 'numeric', month: 'long', timeZone: 'UTC'});
 const basisLabels = {
   finalized: 'Comenzi finalizate', prorated: 'Proiecție lunară', market_trend: 'Tendința pieței',
-  observed: 'Vânzări verificate', unavailable: 'Date insuficiente'
+  observed: 'Vânzări verificate', fixed: 'Total lunar fix', unavailable: 'Date insuficiente'
 };
-const stockLabels = {employee: 'Inventar verificat', sheet: 'Stoc din foaie', estimated: 'Stoc calculat',
+const stockLabels = {employee: 'Inventar verificat', sheet: 'Stoc din foaie', estimated: 'Stoc calculat', adjusted: 'Stoc ajustat',
   unavailable: 'Date insuficiente'};
 
 export function shiftMonth(month, offset) {
@@ -21,6 +21,7 @@ export function shiftMonth(month, offset) {
 }
 
 export function usedSales(point) {
+  if (point && 'usedMonthlySales' in point) return point.usedMonthlySales;
   if (point?.salesBasis === 'observed') return point.effectiveSales;
   if (point?.salesBasis === 'finalized') return point.actualSales;
   return point?.projectedSales ?? null;
@@ -36,12 +37,6 @@ export function stockState(balance, monthlySales, month) {
     if (balance * daysInMonth <= monthlySales * LOW_STOCK_DAYS) return 'low';
   }
   return 'available';
-}
-
-export function canEnterClosingStock(selected, asOf) {
-  const end = new Date(shiftMonth(selected, 1) + '-01T00:00:00Z');
-  end.setUTCDate(0);
-  return asOf >= end.toISOString().slice(0, 10);
 }
 
 // Only complete totals represent a category: an unknown stock balance is different from zero.
@@ -72,7 +67,7 @@ function element(tag, value, className) {
 
 const sheetColumns = [
   ['usedSales', 'Vânzări'], ['imports', 'Importuri'], ['withdrawals', 'Retrageri'],
-  ['offset', 'Corecții'], ['stockEom', 'Stoc final']
+  ['offset', 'Corecții de stoc'], ['stockEom', 'Stoc final']
 ];
 
 function editButton(product, point, text, label, className, action) {
@@ -111,28 +106,21 @@ function receipt(cell, product, point, current, editors) {
   }
 }
 
-function closing(cell, balance, sales, month) {
+function closing(cell, balance, sales, month, valueButton) {
   const state = stockState(balance, sales, month);
   cell.dataset.stockState = state;
-  cell.append(element('strong', units(balance), 'sc-stock-value'));
+  cell.append(valueButton ?? element('strong', units(balance), 'sc-stock-value'));
   const label = {unknown: 'Stoc necunoscut', depleted: 'Stoc epuizat', deficit: 'Deficit', low: 'Stoc redus'}[state];
   if (label) cell.append(element('small', label, 'sc-stock-note'));
-}
-
-function correction(cell, product, point, current, editOffset) {
-  if (point && product.pnk && point.month <= current) {
-    const hasCorrection = (point.offset ?? 0) !== 0 || point.offsetOverride != null;
-    const label = hasCorrection ? 'Corecție ' + signedUnits(point.offset) : 'Corecție';
-    cell.append(editButton(product, point, label, 'Modifică corecția', 'sc-edit-offset', editOffset));
-  } else if (cell.dataset.metric === 'offset') {
-    cell.textContent = signedUnits(point?.offset);
-  }
 }
 
 function salesDetails(cell, point) {
   cell.append(element('strong', units(usedSales(point))),
     element('small', basisLabels[point?.salesBasis] || basisLabels.unavailable));
-  if (point?.actualSales != null && point.salesBasis !== 'finalized') {
+  if (point?.salesAdjustment) {
+    cell.append(element('small', 'Ajustare vânzări · ' + signedUnits(point.salesAdjustment)));
+  }
+  if (point?.actualSales != null && (point.salesBasis !== 'finalized' || point.salesAdjustment)) {
     cell.append(element('small', 'Finalizate · ' + units(point.actualSales)));
   }
   if (point?.manualSales != null) {
@@ -154,26 +142,40 @@ function productCell(row, metric, product, month, point, current, sheet, editors
   cell.dataset.month = month;
   if (product.pnk) cell.dataset.pnk = product.pnk;
   if (metric === 'stockEom') {
-    closing(cell, point?.stockEom, usedSales(point), month);
+    const balance = point?.stockEom;
+    const valueButton = balance != null && product.pnk
+      ? editButton(product, point, units(balance), 'Modifică stocul final de ' + units(balance) + ' buc.',
+        'sc-stock-value sc-edit-closing', editors.closing)
+      : null;
+    closing(cell, balance, usedSales(point), month, valueButton);
     if (sheet) {
       cell.append(element('small', stockLabels[point?.stockBasis] || stockLabels.unavailable));
       if (point?.openingStock != null) cell.append(element('small', 'Inventar la început · ' + units(point.openingStock)));
+      if (point?.openingForCalculation != null && point.openingForCalculation !== point.openingStock) {
+        cell.append(element('small', 'Stoc la început · ' + units(point.openingForCalculation)));
+      }
+      if (point?.closingAdjustment && point.observedClosingStock != null) {
+        cell.append(element('small', 'Inventar verificat · ' + units(point.observedClosingStock)));
+      }
       if (point?.stockBasis !== 'estimated' && point?.calculatedClosingStock != null) {
         cell.append(element('small', 'Calculat · ' + units(point.calculatedClosingStock)));
       }
     } else {
+      if (point?.closingAdjustment) cell.append(element('small', stockLabels.adjusted));
       receipt(cell, product, point, current, editors);
-      correction(cell, product, point, current, editors.offset);
+      if (point?.fixedMonthlySales != null || point?.salesAdjustment) {
+        cell.append(element('small', 'Vânzări corectate · ' + units(usedSales(point)) + ' buc.'));
+      }
     }
     if (product.pnk && point && month <= current) {
-      cell.append(editButton(product, point, 'Valori reale', 'Valori reale', 'sc-edit', editors.observation));
+      cell.append(editButton(product, point, 'Ajustează', 'Ajustează', 'sc-edit', editors.correction));
     }
   } else if (metric === 'usedSales') {
     salesDetails(cell, point);
   } else if (metric === 'imports') {
     receipt(cell, product, point, current, editors);
   } else if (metric === 'offset') {
-    correction(cell, product, point, current, editors.offset);
+    cell.textContent = signedUnits(point?.offset);
   } else {
     cell.textContent = units(point?.[metric]);
   }
@@ -282,18 +284,22 @@ function reading(input) {
 
 // Editors share the product/month revision so concurrent changes survive a stale form.
 function setupEditor({dialog, form, inputs, save, reset, cancel, reload, message, endpoint,
-                      render, values, changed, resetPrompt, refresh}) {
+                      render, values, changed, resetPrompt, refresh, checkUnconfirmed = false, reopenOnReload = false}) {
   let point, product, saving = false;
   function enableForm() {
     const locked = saving || !reload.hidden;
-    for (const input of inputs) input.readOnly = locked;
+    for (const input of inputs) {
+      if (input.tagName === 'SELECT') input.disabled = locked;
+      else input.readOnly = locked;
+    }
     save.disabled = locked || !changed(point);
     reset.disabled = locked;
     cancel.disabled = saving;
   }
-  async function closeAndRefresh() {
+  async function closeAndRefresh(reopen = false) {
     dialog.close();
-    await refresh(product.pnk, point.month);
+    const button = await refresh(product.pnk, point.month);
+    if (reopen) button?.click();
   }
   async function update(restoring) {
     if (saving || !reload.hidden) return;
@@ -314,6 +320,10 @@ function setupEditor({dialog, form, inputs, save, reset, cancel, reload, message
       message.setAttribute('data-error', '');
       message.textContent = error.message;
       if (error.status === 409) reload.hidden = false;
+      else if (checkUnconfirmed && (!error.status || error.status >= 500 || error.status === 408)) {
+        reload.hidden = false;
+        message.textContent = 'Salvarea nu a fost confirmată. Reîncarcă valorile salvate pentru a verifica rezultatul.';
+      }
     } finally {
       saving = false;
       enableForm();
@@ -324,14 +334,14 @@ function setupEditor({dialog, form, inputs, save, reset, cancel, reload, message
   cancel.addEventListener('click', () => dialog.close());
   dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
   reset.addEventListener('click', () => update(true));
-  reload.addEventListener('click', closeAndRefresh);
-  return (selectedProduct, selectedPoint, asOf) => {
+  reload.addEventListener('click', () => closeAndRefresh(reopenOnReload));
+  return (selectedProduct, selectedPoint) => {
     product = selectedProduct;
     point = selectedPoint;
     reload.hidden = true;
     message.textContent = '';
     message.removeAttribute('data-error');
-    reset.hidden = !render(product, point, asOf);
+    reset.hidden = !render(product, point);
     enableForm();
     dialog.showModal();
     inputs[0].focus();
@@ -342,33 +352,96 @@ function contextLabel(product, month) {
   return [product.name, product.pnk, monthLabel(month)].filter(Boolean).join(' · ');
 }
 
-function setupObservations(find, endpoint, refresh) {
-  const sales = find('scObservedSales'), stock = find('scCountedStock');
+function setupClosingStock(find, endpoint, refresh) {
+  const qty = find('scClosingQty');
+  qty.addEventListener('focus', () => qty.select());
+  let expectedStock;
   return setupEditor({
-    dialog: find('scObservation'), form: find('scObservationForm'), inputs: [sales, stock],
-    save: find('scSaveObservation'), reset: find('scClearObservation'), cancel: find('scCancelObservation'),
-    reload: find('scReloadObservation'), message: find('scObservationMessage'),
-    endpoint: () => endpoint() + '/observations', refresh,
-    resetPrompt: 'Ștergi valorile reale introduse pentru acest produs și această lună?',
-    changed: point => (sales.value !== '' || stock.value !== '') &&
-      (reading(sales) !== (point.observedSales ?? null) || reading(stock) !== (point.observedClosingStock ?? null)),
-    values: remove => ({observedSales: remove ? null : reading(sales), observedClosingStock: remove ? null : reading(stock)}),
-    render(product, point, asOf) {
-      find('scObservationContext').textContent = contextLabel(product, point.month);
-      sales.value = point.observedSales ?? '';
-      stock.value = point.observedClosingStock ?? '';
-      stock.disabled = !canEnterClosingStock(point.month, asOf);
-      find('scSalesLabel').textContent = point.month === asOf.slice(0, 7)
-        ? 'Vânzări finalizate verificate până azi (buc.)' : 'Vânzări finalizate verificate în lună (buc.)';
-      find('scSalesHelp').textContent = 'Din comenzi finalizate în aplicație · ' + units(point.actualSales) +
-        '. O valoare verificată devine baza calculului.';
-      find('scStockHelp').textContent = stock.disabled ? 'Inventarul de închidere se poate introduce în ultima zi a lunii.'
-        : 'Inventarul de închidere devine baza de stoc pentru luna următoare.';
-      const stamp = new Date(point.observedAt);
-      const when = point.observedAt && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString('ro-RO', {timeZone: 'Europe/Bucharest'}) : '';
-      find('scObservationAuthor').textContent = point.observedBy && when
-        ? 'Ultima modificare · ' + point.observedBy + ' · ' + when : '';
-      return point.observedSales != null || point.observedClosingStock != null;
+    dialog: find('scClosingDialog'), form: find('scClosingForm'), inputs: [qty],
+    save: find('scClosingSave'), reset: find('scClosingReset'), cancel: find('scClosingCancel'),
+    reload: find('scClosingReload'), message: find('scClosingMessage'), refresh,
+    endpoint: () => endpoint() + '/closing-stock', checkUnconfirmed: true, reopenOnReload: true,
+    resetPrompt: 'Anulezi ajustarea stocului pentru acest produs și această lună?',
+    changed: () => Number.isSafeInteger(reading(qty)) && qty.value !== expectedStock && String(reading(qty)) !== expectedStock,
+    values: remove => ({expectedStock, quantity: remove ? null : reading(qty)}),
+    render(product, point) {
+      find('scClosingContext').textContent = contextLabel(product, point.month);
+      expectedStock = point.stockEomExact ?? String(point.stockEom);
+      qty.value = expectedStock;
+      return point.closingAdjustment != null;
+    }
+  });
+}
+
+export function salesCorrectionPreview(point, operation, quantity) {
+  if (!Number.isSafeInteger(quantity)) return null;
+  if (operation === 'set') return quantity < 0 ? null : quantity;
+  const base = point.baseMonthlySales ?? usedSales(point);
+  if (base == null) return null;
+  const result = base + (point.salesAdjustment ?? 0) + quantity;
+  if (point.fixedMonthlySales != null && result < 0) return null;
+  return Math.max(0, result);
+}
+
+function setupCorrections(find, endpoint, refresh) {
+  const operation = find('scCorrectionOperation'), qty = find('scCorrectionQty');
+  const label = find('scCorrectionLabel'), source = find('scCorrectionSource'), help = find('scCorrectionHelp');
+  const preview = find('scCorrectionPreview');
+  let point;
+
+  function updatePreview() {
+    const quantity = reading(qty);
+    preview.textContent = '';
+    if (!Number.isSafeInteger(quantity)) return;
+    const result = salesCorrectionPreview(point, operation.value, quantity);
+    if (result != null) {
+      preview.textContent = 'Vânzări folosite în stoc după salvare · ' + units(result) + ' buc.';
+    } else if (point.fixedMonthlySales != null || operation.value === 'set') {
+      preview.textContent = 'Totalul vândut trebuie să fie cel puțin zero.';
+    } else {
+      preview.textContent = 'Totalul va fi disponibil când există o bază de calcul.';
+    }
+  }
+
+  function showOperation() {
+    const setTotal = operation.value === 'set';
+    qty.value = '';
+    if (setTotal) qty.min = '0';
+    else qty.removeAttribute('min');
+    label.textContent = setTotal ? 'Total vândut în lună (buc.)' : 'Ajustare nouă a vânzărilor (± buc.)';
+    help.textContent = setTotal
+      ? 'Totalul introdus înlocuiește vânzările folosite pentru această lună și ajustările lor.'
+      : 'Introdu doar diferența de adăugat sau de scăzut din totalul lunii.';
+    preview.textContent = '';
+  }
+
+  operation.addEventListener('input', showOperation);
+  qty.addEventListener('input', updatePreview);
+  return setupEditor({
+    dialog: find('scCorrectionDialog'), form: find('scCorrectionForm'), inputs: [qty, operation],
+    save: find('scCorrectionSave'), reset: find('scCorrectionReset'), cancel: find('scCorrectionCancel'), checkUnconfirmed: true,
+    reload: find('scCorrectionReload'), message: find('scCorrectionMessage'), refresh,
+    endpoint: () => endpoint() + '/sales-correction',
+    resetPrompt: 'Ștergi toate corectările de vânzări pentru acest produs și această lună? Vânzările vor fi calculate automat.',
+    changed() {
+      const value = reading(qty);
+      if (!Number.isSafeInteger(value)) return false;
+      if (operation.value === 'set') return value >= 0 && (value !== point.fixedMonthlySales || Boolean(point.salesAdjustment));
+      return value !== 0 && (point.fixedMonthlySales == null || salesCorrectionPreview(point, 'adjust', value) != null);
+    },
+    values: remove => ({operation: remove ? 'clear' : operation.value, quantity: remove ? null : reading(qty)}),
+    render(product, selectedPoint) {
+      point = selectedPoint;
+      find('scCorrectionContext').textContent = contextLabel(product, point.month);
+      const base = point.baseMonthlySales ?? usedSales(point);
+      const baseLabel = point.fixedMonthlySales != null ? 'Total lunar fix' : 'Bază de calcul';
+      source.textContent = 'Vânzări finalizate eMAG · ' + units(point.actualSales) + ' buc.\n' +
+        baseLabel + ' · ' + units(base) + ' buc.';
+      if (point.salesAdjustment) source.textContent += ' Ajustare cumulată · ' + signedUnits(point.salesAdjustment) +
+        ' buc. Total folosit · ' + units(usedSales(point)) + ' buc.';
+      operation.value = 'set';
+      showOperation();
+      return point.fixedMonthlySales != null || Boolean(point.salesAdjustment) || point.observedSales != null;
     }
   });
 }
@@ -474,43 +547,6 @@ function setupShipment(find, endpoint, getGroup, refresh) {
   };
 }
 
-function setupOffset(find, endpoint, refresh) {
-  const qty = find('scOffsetQty');
-  return setupEditor({
-    dialog: find('scOffsetDialog'), form: find('scOffsetForm'), inputs: [qty],
-    save: find('scOffsetSave'), reset: find('scOffsetReset'), cancel: find('scOffsetCancel'),
-    reload: find('scOffsetReload'), message: find('scOffsetMessage'),
-    endpoint: () => endpoint() + '/offset', refresh,
-    changed: point => Number.isSafeInteger(reading(qty)) && reading(qty) !== point.offsetOverride,
-    values: remove => ({offsetOverride: remove ? null : reading(qty)}),
-    render(product, point, asOf) {
-      find('scOffsetContext').textContent = contextLabel(product, point.month);
-      qty.value = point.offset ?? 0;
-      find('scOffsetSource').textContent = 'Corecție din foaie · ' + signedUnits(point.sheetOffset) + ' buc.';
-      const physical = point.stockBasis === 'employee' || point.stockBasis === 'sheet';
-      const preview = find('scOffsetPreview');
-      const anchor = find('scOffsetInventory');
-      const label = point.month === asOf.slice(0, 7) ? 'Stoc estimat la sfârșitul lunii' : 'Stoc calculat la sfârșitul lunii';
-      function updatePreview() {
-        const proposed = reading(qty);
-        const recalculated = Number.isSafeInteger(proposed) && point.calculatedClosingStock != null
-          ? point.calculatedClosingStock - (point.offset ?? 0) + proposed : null;
-        preview.textContent = label + ' · ' + units(recalculated) + ' buc.';
-        anchor.textContent = '';
-        if (physical && point.stockEom != null) {
-          anchor.textContent = stockLabels[point.stockBasis] + ' · ' + units(point.stockEom) +
-            ' buc. Acest inventar stabilește soldul de închidere și stocul inițial al lunii următoare.';
-          if (recalculated != null) anchor.textContent += ' Diferență inventar minus calcul · ' +
-            signedUnits(point.stockEom - recalculated) + ' buc.';
-        }
-      }
-      qty.oninput = updatePreview;
-      updatePreview();
-      return point.offsetOverride != null;
-    }
-  });
-}
-
 export function overviewEnd(first, last) {
   const end = shiftMonth(first, 6);
   return end < last ? end : last;
@@ -528,17 +564,18 @@ function main() {
   const refreshEditor = (selector, showImports = false) => async (pnk, selectedMonth) => {
     const scroll = find('scProducts').querySelector('.sc-table-wrap');
     const left = scroll?.scrollLeft || 0, top = scroll?.scrollTop || 0;
-    await loadReport(displayedMonth, true, true);
+    if (!await loadReport(displayedMonth, true, true)) return;
     const grid = find('scProducts').querySelector('.sc-table-wrap');
     grid?.scrollTo(left, top);
     const button = grid?.querySelector(selector + '[data-pnk="' + CSS.escape(pnk) + '"][data-month="' + selectedMonth + '"]');
     if (button && showImports) button.closest('td').querySelector('.sc-import-details').open = true;
     button?.focus({preventScroll: true});
+    return button;
   };
-  const edit = setupObservations(find, endpoint, refreshEditor('.sc-edit'));
+  const editClosing = setupClosingStock(find, endpoint, refreshEditor('.sc-edit-closing'));
+  const edit = setupCorrections(find, endpoint, refreshEditor('.sc-edit'));
   const addShipment = setupShipment(find, endpoint, () => group.value, refreshEditor('.sc-edit-import', true));
   const editBase = setupBase(find, endpoint, refreshEditor('.sc-edit-base', true));
-  const editOffset = setupOffset(find, endpoint, refreshEditor('.sc-edit-offset'));
   find('scLowDays').textContent = LOW_STOCK_DAYS;
   view.value = query.get('view') === 'sheet' ? 'sheet' : 'summary';
 
@@ -581,9 +618,8 @@ function main() {
     }
     find('scImportRegister').href = pageLink(group.value);
     find('scProducts').replaceChildren(report.products.length ? worksheet(report, months, view.value === 'sheet', {
-      observation: (product, point) => edit(product, point, report.asOf),
-      group: group.value, imports: addShipment, base: editBase,
-      offset: (product, point) => editOffset(product, point, report.asOf)
+      closing: editClosing, correction: edit,
+      group: group.value, imports: addShipment, base: editBase
     })
       : element('p', 'Categoria nu conține produse pentru grupul ales.', 'sc-empty'));
     reportElement.hidden = false;
@@ -619,6 +655,7 @@ function main() {
         report = data;
       }
       render(selected);
+      return true;
     } catch (error) {
       if (!current.signal.aborted) showNotice(error.message, () => loadReport(preferredMonth));
     }

@@ -16,6 +16,8 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion60;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion61;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion64;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion65;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -40,7 +42,7 @@ class StockCategoryRoutesIntegrationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Test
-    void categoryShowsFinalizedUnitsAndPreservesConcurrentEmployeeMeasurements() throws Exception {
+    void categoryPreservesHistoricalStockAndSupportsSalesAndImportEdits() throws Exception {
         var url = System.getenv("ADS_TEST_DB_URL");
         assumeTrue(url != null && !url.isBlank(), "Requires a disposable PostgreSQL database");
         var credentials = new Properties();
@@ -80,13 +82,24 @@ class StockCategoryRoutesIntegrationTest {
                         {"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0.5,
                          "marketUnits":{"%s":10,"%s":15,"%s":15},"products":[
                            {"name":"M1","company":"S","pnk":"P","withdrawn":false,"months":{
-                              "%s":{"openingStock":90},"%s":{"manualSales":999,"imports":5,"offset":-3},
-                              "%s":{"imports":15}}}]}
-                        """.formatted(previous, month.plusMonths(8), previous, month, following, previous, month, following);
+                              "%s":{"openingStock":60},"%s":{"manualSales":999,"imports":5,"offset":-3},
+                              "%s":{"imports":15}}},{"name":"M2","pnk":"P2","withdrawn":false,"months":{}},
+                              {"name":"M3","pnk":"P3","withdrawn":false,"months":{"%s":{"openingStock":812}}}]}
+                        """.formatted(previous, month.plusMonths(8), previous, month, following, previous, month, following, previous);
                 try (var insert = db.prepareStatement("INSERT INTO stock_category VALUES ('S',9,'Trimmers',1,?::jsonb)")) {
                     insert.setString(1, source);
                     insert.executeUpdate();
                 }
+                sql.execute("""
+                        INSERT INTO stock_category_observation (vendor_group, sheet_id, pnk, month, revision,
+                            observed_by, observed_sales, sales_measured_on, db_sales_at_measurement, observed_closing_stock,
+                            offset_override, offset_by, offset_at)
+                        VALUES ('S',9,'P','%s',1,'Ana',NULL,NULL,NULL,47,-2,'Ana',CURRENT_TIMESTAMP),
+                               ('S',9,'P','%s',2,'Ana',10,'%s',6,NULL,-2,'Ana',CURRENT_TIMESTAMP),
+                               ('S',9,'P2','%s',1,'Ana',19,'%s',NULL,22,NULL,NULL,NULL)
+                        """.formatted(previous.atDay(1), month.atDay(1), today, previous.atDay(1), previous.atEndOfMonth()));
+                EmagMirrorDBVersion64.version64(db);
+                EmagMirrorDBVersion65.version65(db);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(credentials);
@@ -115,39 +128,20 @@ class StockCategoryRoutesIntegrationTest {
                         var current = report + "?from=" + month + "&to=" + month;
                         var point = "/products/0/months/0/";
                         assertEquals(6, call(client, current, null, 200, false).at(point + "actualSales").asInt());
-                        var write = report + "/observations";
-                        var measured = body(month, 0, "10", "null");
-                        call(client, write, measured, 403, false);
-                        call(client, write, measured, 200, true);
-                        call(client, write, measured, 409, true);
+                        verifyHistoricalStockIsReadOnly(client, report, previous, month);
                         addOrder(sql, 5, 1, 5, 4, today, 3);
-                        // Re-saving a stock-only edit must leave the original MTD baseline in place.
-                        call(client, write, body(month, 1, "10", "null"), 200, true);
                         var updated = call(client, current, null, 200, false).at("/products/0/months/0");
                         assertEquals(9, updated.get("actualSales").asInt());
                         assertEquals(10, updated.get("observedSales").asInt());
                         assertEquals(13, updated.get("effectiveSales").asInt());
                         assertEquals(999, updated.get("manualSales").asInt());
                         assertEquals("Ana", updated.get("observedBy").asString());
-                        call(client, write, body(month, 2, "null", "null"), 200, true);
-                        assertEquals(9, call(client, current, null, 200, false).at(point + "effectiveSales").asInt());
-                        call(client, write, measured, 409, true);
-                        call(client, report + "/offset", offset(previous, 0, "-2"), 200, true);
-                        var historical = call(client, report + "?from=" + previous + "&to=" + previous, null, 200, false);
-                        assertEquals(-2, historical.at(point + "offset").asInt());
-                        assertTrue(historical.at(point + "observedAt").isNull());
-                        assertTrue(historical.at(point + "plannedAt").isNull());
-                        call(client, write, body(previous, 1, "null", "0"), 200, true);
-                        assertEquals(0, call(client, current, null, 200, false).at(point + "openingStock").asInt());
-                        call(client, write, body(following, 0, "1", "null"), 400, true);
-                        call(client, write, body(month, 3, "-1", "null"), 400, true);
-                        call(client, write, body(month, 3, "1.5", "null"), 400, true);
-                        call(client, write, body(month, 3, "1", "null").replace(",\"observedClosingStock\":null", ""), 400, true);
-                        if (today.isBefore(month.atEndOfMonth()))
-                            call(client, write, body(month, 3, "null", "7"), 400, true);
                         verifyImportPlan(client, report, month);
-                        verifyOffset(client, report, month);
                         verifyShipments(client, report, base, month);
+                        verifySalesCorrections(client, report, month, sql);
+                        verifyClosingStock(client, report, month, sql);
+                        if (Boolean.getBoolean("stockCategories.browser"))
+                            StockCategoryBrowserTest.verifyClosingStockInBrowser("http://127.0.0.1:" + app.port(), month, sql);
                     } finally {
                         app.stop();
                     }
@@ -158,21 +152,169 @@ class StockCategoryRoutesIntegrationTest {
         }
     }
 
+    private static void verifySalesCorrections(HttpClient client, String report, YearMonth month, Statement sql)
+            throws Exception {
+        var endpoint = report + "/sales-correction";
+        var previous = month.minusMonths(1);
+        var range = report + "?from=" + previous + "&to=" + month;
+        var data = call(client, range, null, 200, false);
+        var product = "/products/0/months/";
+        var current = product + "1";
+        var otherProduct = data.at("/products/1/months/0");
+        assertEquals(19, otherProduct.get("usedMonthlySales").asInt());
+        assertEquals(22, otherProduct.get("stockEom").asInt());
+        var revision = data.at(current + "/observationRevision").asInt();
+
+        call(client, endpoint, sales(month, revision, "set", "47"), 403, false);
+        call(client, endpoint, sales(month, revision, "set", "-1"), 400, true);
+        call(client, endpoint, sales(month, revision, "adjust", "1.5"), 400, true);
+        call(client, endpoint, sales(month, revision, "adjust", "0"), 400, true);
+        call(client, endpoint, sales(month.plusMonths(1), 0, "set", "47"), 400, true);
+        call(client, endpoint, sales(month, revision, "clear", "3"), 400, true);
+        call(client, report + "/planned-imports", plan(month, revision++, "7"), 200, true);
+        call(client, endpoint, sales(month, revision++, "set", "47"), 200, true);
+        addOrder(sql, 6, 1, 6, 4, month.atDay(1), 2);
+        var fixed = call(client, range, null, 200, false).at(current);
+        assertEquals(11, fixed.get("actualSales").asInt());
+        assertEquals(47, fixed.get("usedMonthlySales").asInt());
+        var plusThree = sales(month, revision++, "adjust", "3");
+        call(client, endpoint, plusThree, 200, true);
+        call(client, endpoint, plusThree, 409, true);
+        assertEquals(50, call(client, range, null, 200, false).at(current + "/usedMonthlySales").asInt());
+        call(client, endpoint, sales(month, revision++, "adjust", "2"), 200, true);
+        var adjusted = call(client, range, null, 200, false).at(current);
+        assertEquals(52, adjusted.get("usedMonthlySales").asInt());
+        assertEquals(5, adjusted.get("salesAdjustment").asInt());
+        assertEquals(0, fixed.get("stockEom").decimalValue().subtract(BigDecimal.valueOf(5))
+                .compareTo(adjusted.get("stockEom").decimalValue()));
+        call(client, endpoint, sales(month, revision, "adjust", "-53"), 400, true);
+        call(client, endpoint, sales(month, revision++, "set", "0"), 200, true);
+        assertEquals(0, call(client, range, null, 200, false).at(current + "/usedMonthlySales").asInt());
+
+        call(client, endpoint, sales(month, revision++, "clear", "null"), 200, true);
+        var cleared = call(client, range, null, 200, false).at(current);
+        assertTrue(cleared.get("fixedMonthlySales").isNull());
+        assertTrue(cleared.get("observedSales").isNull());
+        assertEquals(0, cleared.get("salesAdjustment").asInt());
+        assertEquals(7, cleared.get("plannedImports").asInt());
+        assertEquals(-2, cleared.get("offsetOverride").asInt());
+        call(client, endpoint, sales(month, revision++, "adjust", "3"), 200, true);
+        var automatic = call(client, range, null, 200, false).at(current);
+        assertEquals(11, automatic.get("actualSales").asInt());
+        assertEquals(0, cleared.get("usedMonthlySales").decimalValue().add(BigDecimal.valueOf(3))
+                .compareTo(automatic.get("usedMonthlySales").decimalValue()));
+
+        var historical = data.at(product + "0");
+        var pastRevision = historical.get("observationRevision").asInt();
+        call(client, endpoint, sales(previous, pastRevision++, "set", "5"), 200, true);
+        call(client, endpoint, sales(previous, pastRevision, "clear", "null"), 200, true);
+        var restored = call(client, range, null, 200, false);
+        assertEquals(historical.get("observedClosingStock"), restored.at(product + "0/observedClosingStock"));
+        assertEquals(historical.get("offsetOverride"), restored.at(product + "0/offsetOverride"));
+        assertEquals(automatic, restored.at(current));
+        assertEquals(otherProduct, restored.at("/products/1/months/0"));
+
+        // Two simultaneous first edits and a later retry can apply an adjustment only once.
+        var firstEdit = sales(month, 0, "adjust", "1").replace("\"P\"", "\"P2\"");
+        var request = HttpRequest.newBuilder(URI.create(endpoint)).header("Content-Type", "application/json")
+                .header("X-Test-Role", "employee").PUT(HttpRequest.BodyPublishers.ofString(firstEdit)).build();
+        var first = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        var second = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(java.util.List.of(200, 409), java.util.stream.Stream.of(first, second)
+                .map(response -> response.join().statusCode()).sorted().toList());
+        call(client, endpoint, firstEdit, 409, true);
+        assertEquals(1, call(client, range, null, 200, false).at("/products/1/months/1/salesAdjustment").asInt());
+    }
+
+    private static void verifyClosingStock(HttpClient client, String report, YearMonth month, Statement sql) throws Exception {
+        var endpoint = report + "/closing-stock";
+        var future = month.plusMonths(1);
+        var futureReport = report + "?from=" + future + "&to=" + future;
+        var point = "/products/2/months/0/";
+        assertEquals(812, call(client, futureReport, null, 200, false).at(point + "stockEom").asInt());
+        var firstEdit = closing("P3", future, 0, "812.0000", 800L);
+        call(client, endpoint, firstEdit, 403, false);
+        call(client, endpoint, firstEdit.replace(",\"quantity\":800", ""), 400, true);
+        call(client, endpoint, closing("P3", future, 0, "bad", 800L), 400, true);
+        call(client, endpoint, closing("P3", future, 0, "812.000000000000000001", 800L), 409, true);
+        var request = HttpRequest.newBuilder(URI.create(endpoint)).header("Content-Type","application/json")
+                .header("X-Test-Role", "employee").PUT(HttpRequest.BodyPublishers.ofString(firstEdit)).build();
+        var first = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        var second = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(java.util.List.of(200, 409), java.util.stream.Stream.of(first, second)
+                .map(response -> response.join().statusCode()).sorted().toList());
+        assertEquals(800, call(client, futureReport, null, 200, false).at(point + "stockEom").asInt());
+
+        post(client, report + "/shipments", shipment(future, UUID.randomUUID(), 10).replace("\"P\"", "\"P3\""), 200, true);
+        var moved = call(client, futureReport, null, 200, false);
+        assertEquals(810, moved.at(point + "stockEom").asInt());
+        assertEquals(1, moved.at(point + "observationRevision").asInt());
+        call(client, endpoint, closing("P3", future, 1, "800", 805L), 409, true);
+        call(client, endpoint, closing("P3", future, 1, "810", 805L), 200, true);
+        assertEquals(805, call(client, futureReport, null, 200, false).at(point + "stockEom").asInt());
+        call(client, endpoint, closing("P3", future, 2, "805", 0L), 200, true);
+        assertEquals(0, call(client, futureReport, null, 200, false).at(point + "stockEom").asInt());
+        call(client, endpoint, closing("P3", future, 3, "0", -1L), 200, true);
+        call(client, endpoint, closing("P3", future, 4, "-1", null), 200, true);
+        var restored = call(client, futureReport, null, 200, false);
+        assertEquals(822, restored.at(point + "stockEom").asInt());
+        assertTrue(restored.at(point + "closingAdjustment").isNull());
+
+        var unknown = month.plusMonths(8);
+        assertTrue(call(client, report + "?from=" + unknown + "&to=" + unknown, null, 200, false)
+                .at(point + "stockEom").isNull());
+        call(client, endpoint, closing("P3", unknown, 0, null, 100L), 400, true);
+
+        var previous = month.minusMonths(1);
+        var history = report + "?from=" + previous + "&to=" + month;
+        var historical = "/products/0/months/0/";
+        var data = call(client, history, null, 200, false);
+        assertEquals(47, data.at(historical + "stockEom").asInt());
+        int revision = data.at(historical + "observationRevision").asInt();
+        call(client, endpoint, closing("P", previous, revision++, "47", 45L), 200, true);
+        // A later worksheet refresh supplies a receipt for the already closed month.
+        sql.execute("""
+                UPDATE stock_category SET source = jsonb_set(source, ARRAY['products','0','months','%s','imports'], '10')
+                WHERE vendor_group = 'S' AND sheet_id = 9
+                """.formatted(previous));
+        var updated = call(client, history, null, 200, false);
+        assertEquals(55, updated.at(historical + "stockEom").asInt());
+        assertEquals(55, updated.at("/products/0/months/1/openingForCalculation").asInt());
+        call(client, endpoint, closing("P", previous, revision, "55", null), 200, true);
+        var reset = call(client, history, null, 200, false);
+        assertEquals(47, reset.at(historical + "stockEom").asInt());
+        assertEquals(47, reset.at("/products/0/months/1/openingForCalculation").asInt());
+        assertEquals(-2, reset.at(historical + "offset").asInt());
+    }
+
+    private static String closing(String pnk, YearMonth month, int revision, String expectedStock, Long quantity) {
+        return """
+                {"pnk":"%s","month":"%s","revision":%d,"expectedStock":%s,"quantity":%s}
+                """.formatted(pnk, month, revision, expectedStock == null ? "null" : "\"" + expectedStock + "\"", quantity);
+    }
+
+    private static String sales(YearMonth month, int revision, String operation, String quantity) {
+        return """
+                {"pnk":"P","month":"%s","revision":%d,"operation":"%s","quantity":%s}
+                """.formatted(month, revision, operation, quantity);
+    }
+
     private static void verifyImportPlan(HttpClient client, String report, YearMonth month) throws Exception {
         var endpoint = report + "/planned-imports";
         var following = month.plusMonths(1);
         var range = report + "?from=" + month + "&to=" + following;
         var points = "/products/0/months/";
         var before = call(client, range, null, 200, false);
+        int revision = before.at(points + "0/observationRevision").asInt();
         var nextClosing = before.at(points + "1/stockEom").decimalValue();
-        call(client, endpoint, plan(month, 3, "12"), 403, false);
+        call(client, endpoint, plan(month, revision, "12"), 403, false);
         call(client, endpoint, plan(month.minusMonths(1), 0, "12"), 400, true);
-        call(client, endpoint, plan(month, 3, "-1"), 400, true);
-        call(client, endpoint, plan(month, 3, "2.5"), 400, true);
-        call(client, endpoint, plan(month, 3, "1").replace(",\"plannedImports\":1", ""), 400, true);
-        call(client, endpoint, plan(month, 3, "12").replace("\"P\"", "\"missing\""), 404, true);
+        call(client, endpoint, plan(month, revision, "-1"), 400, true);
+        call(client, endpoint, plan(month, revision, "2.5"), 400, true);
+        call(client, endpoint, plan(month, revision, "1").replace(",\"plannedImports\":1", ""), 400, true);
+        call(client, endpoint, plan(month, revision, "12").replace("\"P\"", "\"missing\""), 404, true);
 
-        assertEquals(4, call(client, endpoint, plan(month, 3, "12"), 200, true).get("revision").asInt());
+        assertEquals(revision + 1, call(client, endpoint, plan(month, revision, "12"), 200, true).get("revision").asInt());
         var after = call(client, range, null, 200, false);
         assertEquals(5, after.at(points + "0/sheetImports").asInt());
         assertEquals(12, after.at(points + "0/plannedImports").asInt());
@@ -180,14 +322,15 @@ class StockCategoryRoutesIntegrationTest {
         assertEquals("Ana", after.at(points + "0/plannedBy").asString());
         assertEquals(0, nextClosing.add(BigDecimal.valueOf(7)).compareTo(after.at(points + "1/stockEom").decimalValue()));
         assertEquals(before.at(points + "0/observedAt"), after.at(points + "0/observedAt"));
-        call(client, report + "/observations", body(month, 3, "4", "null"), 409, true);
-        call(client, report + "/observations", body(month, 4, "4", "null"), 200, true);
-        call(client, endpoint, plan(month, 4, "0"), 409, true);
-        call(client, endpoint, plan(month, 5, "0"), 200, true);
+        call(client, report + "/sales-correction", sales(month, revision, "set", "4"), 409, true);
+        call(client, report + "/sales-correction", sales(month, ++revision, "set", "4"), 200, true);
+        call(client, endpoint, plan(month, revision, "0"), 409, true);
+        call(client, endpoint, plan(month, ++revision, "0"), 200, true);
         var current = call(client, range, null, 200, false).at(points + "0");
         assertEquals(0, current.get("imports").asInt());
-        assertEquals(4, current.get("observedSales").asInt());
-        call(client, endpoint, plan(month, 6, "null"), 200, true);
+        assertEquals(4, current.get("fixedMonthlySales").asInt());
+        assertEquals(10, current.get("observedSales").asInt());
+        call(client, endpoint, plan(month, ++revision, "null"), 200, true);
         current = call(client, range, null, 200, false).at(points + "0");
         assertTrue(current.get("plannedImports").isNull());
         assertEquals(5, current.get("imports").asInt());
@@ -289,62 +432,37 @@ class StockCategoryRoutesIntegrationTest {
                 """.formatted(month, quantity, key);
     }
 
-    private static void verifyOffset(HttpClient client, String report, YearMonth month) throws Exception {
-        var endpoint = report + "/offset";
-        var range = report + "?from=" + month + "&to=" + month.plusMonths(1);
+    private static void verifyHistoricalStockIsReadOnly(HttpClient client, String report, YearMonth previous,
+                                                        YearMonth current) throws Exception {
+        var range = report + "?from=" + previous + "&to=" + current;
         var before = call(client, range, null, 200, false);
-        var first = "/products/0/months/0";
-        var next = "/products/0/months/1/stockEom";
-        var revision = before.at(first + "/observationRevision").asInt();
-        var nextClosing = before.at(next).decimalValue();
-        assertEquals(-3, before.at(first + "/sheetOffset").asInt());
-        assertTrue(before.at(first + "/offsetOverride").isNull());
+        var saved = before.at("/products/0/months/0");
+        assertEquals(50, saved.get("calculatedClosingStock").asInt());
+        assertEquals(47, saved.get("stockEom").asInt());
+        assertEquals("employee", saved.get("stockBasis").asString());
+        assertEquals(-2, saved.get("offset").asInt());
+        assertEquals("Ana", saved.get("offsetBy").asString());
+        assertEquals(47, before.at("/products/0/months/1/openingStock").asInt());
 
-        var negative = offset(month, revision, "-8");
-        call(client, endpoint, negative, 403, false);
-        call(client, endpoint, negative.replace("-8}", "-2.5}"), 400, true);
-        call(client, endpoint, negative.replace(",\"offsetOverride\":-8", ""), 400, true);
-        call(client, endpoint, offset(month.plusMonths(1), 0, "9"), 400, true);
-        call(client, endpoint, negative, 200, true);
-        call(client, endpoint, negative, 409, true);
-        call(client, report + "/planned-imports", plan(month, revision, "11"), 409, true);
-        var after = call(client, range, null, 200, false);
-        assertEquals(-8, after.at(first + "/offset").asInt());
-        assertEquals(-8, after.at(first + "/offsetOverride").asInt());
-        assertEquals("Ana", after.at(first + "/offsetBy").asString());
-        assertEquals(before.at(first + "/plannedAt"), after.at(first + "/plannedAt"));
-        assertEquals(before.at(first + "/observedAt"), after.at(first + "/observedAt"));
-        assertEquals(0, nextClosing.subtract(BigDecimal.valueOf(5)).compareTo(after.at(next).decimalValue()));
-
-        call(client, endpoint, offset(month, ++revision, "2"), 200, true);
-        assertEquals(2, call(client, range, null, 200, false).at(first + "/offset").asInt());
-        call(client, endpoint, offset(month, ++revision, "0"), 200, true);
-        var zero = call(client, range, null, 200, false).at(first + "/offsetOverride");
-        assertTrue(zero.isIntegralNumber());
-        assertEquals(0, zero.asInt());
-        call(client, endpoint, offset(month, ++revision, "null"), 200, true);
-        var reset = call(client, range, null, 200, false);
-        assertTrue(reset.at(first + "/offsetOverride").isNull());
-        assertEquals(-3, reset.at(first + "/offset").asInt());
-        assertEquals(0, nextClosing.compareTo(reset.at(next).decimalValue()));
-    }
-
-    private static String offset(YearMonth month, int revision, String units) {
-        return """
-                {"pnk":"P","month":"%s","revision":%d,"offsetOverride":%s}
-                """.formatted(month, revision, units);
+        var stockChange = """
+                {"pnk":"P","month":"%s","revision":1,"observedSales":null,"observedClosingStock":98}
+                """.formatted(previous);
+        var offsetChange = """
+                {"pnk":"P","month":"%s","revision":1,"offsetOverride":15}
+                """.formatted(previous);
+        for (var edit : java.util.Map.of("/observations", stockChange, "/offset", offsetChange).entrySet()) {
+            var request = HttpRequest.newBuilder(URI.create(report + edit.getKey()))
+                    .header("Content-Type", "application/json").header("X-Test-Role", "employee")
+                    .PUT(HttpRequest.BodyPublishers.ofString(edit.getValue())).build();
+            assertEquals(404, client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
+        assertEquals(before, call(client, range, null, 200, false));
     }
 
     private static void addOrder(Statement sql, int row, int vendor, int order, int status,
                                  LocalDate date, int quantity) throws Exception {
         sql.execute("INSERT INTO emag_order VALUES (%d,%d,%d,%d,'%s',NULL,NULL)".formatted(row, vendor, order, status, date));
         sql.execute("INSERT INTO product_in_order VALUES (%d,'P',%d)".formatted(row, quantity));
-    }
-
-    private static String body(YearMonth month, int revision, String sales, String stock) {
-        return """
-                {"pnk":"P","month":"%s","revision":%d,"observedSales":%s,"observedClosingStock":%s}
-                """.formatted(month, revision, sales, stock);
     }
 
     private static JsonNode call(HttpClient client, String url, String body, int expected, boolean employee)

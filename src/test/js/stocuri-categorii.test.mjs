@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {canEnterClosingStock, overviewEnd, shiftMonth, stockState, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
+import {overviewEnd, salesCorrectionPreview, shiftMonth, stockState, totalFor, usedSales} from '../../main/resources/static/js/stocuri-categorii.js';
 
 test('sales displayed as stock consumption follow the source of the calculation', () => {
   const point = {actualSales: 0, projectedSales: 32, observedSales: 7, effectiveSales: 9, manualSales: 275};
@@ -20,13 +20,31 @@ test('a total containing unknown values stays unknown, and a known zero stays ze
   assert.equal(totalFor([row(-10), row(10)], 'stockEom'), 0);
 });
 
-test('month selection and closing counts respect the calendar including leap years', () => {
+test('a fixed total replaces previous adjustments, while each new adjustment starts from the saved total', () => {
+  const point = {fixedMonthlySales: 47, baseMonthlySales: 47, salesAdjustment: 3, usedMonthlySales: 50};
+  assert.equal(usedSales(point), 50);
+  assert.equal(salesCorrectionPreview(point, 'adjust', 2), 52);
+  assert.equal(salesCorrectionPreview(point, 'set', 47), 47);
+  assert.equal(salesCorrectionPreview(point, 'set', 0), 0);
+  assert.equal(salesCorrectionPreview(point, 'adjust', -51), null);
+});
+
+test('an adjustment applies to the automatic monthly demand and leaves finalized sales independent', () => {
+  const point = {actualSales: 20, baseMonthlySales: 60, salesAdjustment: 0, usedMonthlySales: 60};
+  assert.equal(salesCorrectionPreview(point, 'adjust', 3), 63);
+  const corrected = {point: {...point, salesAdjustment: 3, usedMonthlySales: 63}};
+  assert.equal(totalFor([corrected], 'actualSales'), 20);
+  assert.equal(totalFor([corrected], 'usedSales'), 63);
+  const clamped = {...point, salesAdjustment: -65, usedMonthlySales: 0};
+  assert.equal(salesCorrectionPreview(clamped, 'adjust', 3), 0);
+  assert.equal(salesCorrectionPreview(clamped, 'adjust', 7), 2);
+  const missing = {baseMonthlySales: null, usedMonthlySales: null, salesAdjustment: 2};
+  assert.equal(salesCorrectionPreview(missing, 'adjust', 1), null);
+});
+
+test('month selection crosses year boundaries in either direction', () => {
   assert.equal(shiftMonth('2026-12', 1), '2027-01');
   assert.equal(shiftMonth('2026-01', -1), '2025-12');
-  assert.equal(canEnterClosingStock('2024-02', '2024-02-28'), false);
-  assert.equal(canEnterClosingStock('2024-02', '2024-02-29'), true);
-  assert.equal(canEnterClosingStock('2025-02', '2025-03-01'), true);
-  assert.equal(canEnterClosingStock('2027-01', '2026-12-31'), false);
 });
 
 test('the overview includes six future months and stops at the last available month', () => {

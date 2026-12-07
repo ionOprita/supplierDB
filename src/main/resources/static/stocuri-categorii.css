@@ -60,6 +60,13 @@
 #stockCategories .sc-totals th { font-weight: 500; }
 #stockCategories .sc-sheet .sc-totals td { text-align: center; }
 #stockCategories .sc-stock-value { display: block; font-size: 1rem; }
+#stockCategories .sc-edit-closing {
+  margin-left: auto; padding: 0 .1rem; min-width: 24px; min-height: 24px; border: 0;
+  background: transparent; color: inherit; font: inherit; font-size: 1rem; font-weight: bold; text-align: right;
+  cursor: pointer; text-decoration: underline dotted; text-underline-offset: .2em;
+}
+#stockCategories .sc-edit-closing:hover { text-decoration-style: solid; }
+#stockCategories .sc-edit-closing:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #stockCategories .sc-stock-note { font-weight: 600; }
 #stockCategories [data-stock-state="unknown"] .sc-stock-value { color: var(--muted); }
 #stockCategories :is(th, td)[data-import="true"] { background: var(--success-bg); }
@@ -74,15 +81,15 @@
 #stockCategories td[data-stock-state="low"] { color: var(--estimated-text); background: var(--estimated-bg); }
 #stockCategories td[data-stock-state] .sc-stock-note { color: inherit; }
 #stockCategories .sc-totals .sc-stock-value { font-size: inherit; }
-#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import, .sc-edit-offset) {
+#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import) {
   display: block; margin: .25rem 0 0 auto; padding: .12rem .35rem; min-height: 24px; font-size: .75rem;
   line-height: 1.2; white-space: nowrap; border: 1px solid var(--border); color: var(--app-active-text);
   border-radius: 4px; background: var(--surface);
 }
 #stockCategories [data-import="true"] .sc-edit-import { font-weight: 650; background: var(--success-bg); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
 #stockCategories [data-import="true"] .sc-receipt { background: var(--success-bg); padding: .1rem .25rem; border-radius: .2rem; }
-#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import, .sc-edit-offset):hover { text-decoration: underline; }
-#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import, .sc-edit-offset):focus-visible { outline: 2px solid currentColor; }
+#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import):hover { text-decoration: underline; }
+#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import):focus-visible { outline: 2px solid currentColor; }
 .sc-import-details { margin-top: .25rem; font-size: .77rem; }
 .sc-import-details summary { cursor: pointer; }
 .sc-import-details[open] { text-align: left; }
@@ -98,13 +105,14 @@
 }
 #stockCategories dialog::backdrop { background: rgb(15 23 42 / 50%); }
 #stockCategories dialog form { display: grid; gap: .45rem; }
-#stockCategories dialog input { width: 100%; }
-#stockCategories dialog :is(small, #scImportContext, #scShipmentContext, #scObservationContext, #scOffsetContext) { color: var(--muted); }
-#scOffsetPreview { font-weight: 650; }
+#stockCategories dialog :is(input, select) { width: 100%; }
+#stockCategories dialog :is(small, #scImportContext, #scShipmentContext, #scCorrectionContext, #scClosingContext) { color: var(--muted); }
+#scCorrectionSource { white-space: pre-line; font-size: .88rem; }
+#scCorrectionPreview { font-weight: 650; }
 #stockCategories dialog label { margin-top: .5rem; }
 #stockCategories dialog :is(small, [role="status"]):empty { display: none; }
 .sc-dialog-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-top: .6rem; }
-#scClearObservation { color: var(--danger); }
+#scCorrectionReset { color: var(--danger); }
 @media (max-width: 780px) {
   .sc-controls { padding: .75rem; }
   .sc-controls > label, .sc-period { flex: 1 1 11rem; min-width: 0; }

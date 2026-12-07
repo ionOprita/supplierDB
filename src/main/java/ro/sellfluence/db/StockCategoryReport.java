@@ -1,5 +1,6 @@
 package ro.sellfluence.db;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.json.JsonMapper;
@@ -44,9 +45,37 @@ public final class StockCategoryReport {
         }
     }
 
+    public record ClosingAdjustment(long target, BigDecimal opening, BigDecimal movements, BigDecimal demand) {
+        BigDecimal apply(BigDecimal currentOpening, BigDecimal currentMovements, BigDecimal currentDemand) {
+            return BigDecimal.valueOf(target).add(currentMovements.subtract(movements))
+                    .add(change(currentOpening, opening)).subtract(change(currentDemand, demand));
+        }
+
+        private static BigDecimal change(BigDecimal current, BigDecimal atEdit) {
+            // A physical closing count can be known even when its opening or monthly demand is missing.
+            return current == null || atEdit == null ? ZERO : current.subtract(atEdit);
+        }
+    }
+
     public record Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
                               String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement,
-                              QuantityOverride importPlan, QuantityOverride stockOffset) {}
+                              QuantityOverride importPlan, QuantityOverride stockOffset,
+                              Long fixedMonthlySales, long salesAdjustment, ClosingAdjustment closingAdjustment) {
+        public Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
+                           String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement,
+                           QuantityOverride importPlan, QuantityOverride stockOffset,
+                           Long fixedMonthlySales, long salesAdjustment) {
+            this(observedSales, observedClosingStock, revision, observedBy, observedAt, salesMeasuredOn,
+                    dbSalesAtMeasurement, importPlan, stockOffset, fixedMonthlySales, salesAdjustment, null);
+        }
+
+        public Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
+                           String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement,
+                           QuantityOverride importPlan, QuantityOverride stockOffset) {
+            this(observedSales, observedClosingStock, revision, observedBy, observedAt, salesMeasuredOn,
+                    dbSalesAtMeasurement, importPlan, stockOffset, null, 0);
+        }
+    }
     private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null,
             QuantityOverride.NONE, QuantityOverride.NONE);
     public record Month(String month, BigDecimal marketUnits) {}
@@ -58,7 +87,19 @@ public final class StockCategoryReport {
                         String observedAt, String observationSalesDate, BigDecimal effectiveSales,
                         BigDecimal sheetImports, Long plannedImports, String plannedBy, String plannedAt,
                         BigDecimal baseImports, List<Shipment> shipments,
-                        BigDecimal sheetOffset, Long offsetOverride, String offsetBy, String offsetAt) {}
+                        BigDecimal sheetOffset, Long offsetOverride, String offsetBy, String offsetAt,
+                        Long fixedMonthlySales, long salesAdjustment, BigDecimal usedMonthlySales, BigDecimal baseMonthlySales,
+                        ClosingAdjustment closingAdjustment, BigDecimal openingForCalculation) {
+        @JsonProperty("stockEomExact")
+        public String stockEomExact() {
+            return stockEom == null ? null : stockEom.stripTrailingZeros().toPlainString();
+        }
+
+        public ClosingAdjustment closingAdjustmentFor(long target) {
+            return new ClosingAdjustment(target, openingForCalculation, imports.add(withdrawals).add(offset),
+                    stockDemand(usedMonthlySales, effectiveSales));
+        }
+    }
     public record Product(String name, String company, String pnk, boolean withdrawn, List<Point> months) {}
     public record Report(String group, int id, String title, String firstMonth, String lastMonth, String from,
                          String to, String asOf, String coverageStart, List<Month> months, List<Product> products) {}
@@ -118,7 +159,12 @@ public final class StockCategoryReport {
                 months, products);
     }
 
-    private record Demand(BigDecimal units, String basis) {}
+    private record Demand(BigDecimal units, String basis) {
+        BigDecimal withSalesAdjustment(long adjustment) {
+            if (units == null || adjustment == 0) return units;
+            return units.add(BigDecimal.valueOf(adjustment)).max(ZERO);
+        }
+    }
     private static final Demand UNKNOWN = new Demand(null, "unavailable");
 
     private static Product product(Source source, SourceProduct product, LocalDate today, YearMonth from, YearMonth to,
@@ -128,7 +174,7 @@ public final class StockCategoryReport {
         var current = YearMonth.from(today);
         BigDecimal previousDemand = null;
         BigDecimal closing = null;
-        Long priorObservedStock = null;
+        var previous = NO_OBSERVATION;
         for (var m = month(source.firstMonth()); !m.isAfter(to); m = m.plusMonths(1)) {
             String key = m.toString();
             var movement = product.months().getOrDefault(key, EMPTY);
@@ -138,12 +184,16 @@ public final class StockCategoryReport {
             Long actual = withinCoverage ? actuals.getOrDefault(m.atDay(1), 0L) : null;
             boolean fullHistory = withinCoverage && !coverageStart.isAfter(m.atDay(1));
             var effective = effectiveSales(actual, obs);
-            var demand = demand(source, m, today, effective, fullHistory, obs.observedSales() != null, previousDemand);
-            previousDemand = demand.units();
+            var baseDemand = obs.fixedMonthlySales() == null
+                    ? demand(source, m, today, effective, fullHistory, obs.observedSales() != null, previousDemand)
+                    : new Demand(BigDecimal.valueOf(obs.fixedMonthlySales()), "fixed");
+            var usedMonthlySales = baseDemand.withSalesAdjustment(obs.salesAdjustment());
+            previousDemand = usedMonthlySales;
 
             // A physical stock observation for the first of a month is also the preceding month's closing balance.
             var physicalOpening = m.isAfter(current) ? null : movement.openingStock();
-            if (priorObservedStock != null) physicalOpening = BigDecimal.valueOf(priorObservedStock);
+            if (previous.closingAdjustment() != null) physicalOpening = null; // Carry the edited closing across this boundary.
+            else if (previous.observedClosingStock() != null) physicalOpening = BigDecimal.valueOf(previous.observedClosingStock());
             BigDecimal opening = physicalOpening != null ? physicalOpening : closing;
             BigDecimal sheetImports = zero(movement.imports());
             var plan = obs.importPlan();
@@ -153,11 +203,10 @@ public final class StockCategoryReport {
             BigDecimal imports = monthlyShipments.stream().map(Shipment::quantity).reduce(baseImports, BigDecimal::add);
             BigDecimal sheetOffset = zero(movement.offset());
             BigDecimal offset = adjustment.effective(sheetOffset);
-            BigDecimal calculated = null;
-            if (opening != null && demand.units() != null) {
-                calculated = opening.add(imports).add(zero(movement.withdrawals()))
-                        .add(offset).subtract(demand.units());
-            }
+            BigDecimal withdrawals = zero(movement.withdrawals());
+            BigDecimal movements = imports.add(withdrawals).add(offset);
+            BigDecimal calculated = opening == null || usedMonthlySales == null ? null
+                    : opening.add(movements).subtract(usedMonthlySales);
             var next = m.plusMonths(1);
             var nextOpening = next.isAfter(current) ? null : product.months().getOrDefault(next.toString(), EMPTY).openingStock();
             closing = calculated;
@@ -166,22 +215,33 @@ public final class StockCategoryReport {
                 closing = nextOpening;
                 basis = "sheet";
             }
-            priorObservedStock = obs.observedClosingStock();
-            if (priorObservedStock != null) {
-                closing = BigDecimal.valueOf(priorObservedStock);
+            if (obs.observedClosingStock() != null) {
+                closing = BigDecimal.valueOf(obs.observedClosingStock());
                 basis = "employee";
             }
+            if (obs.closingAdjustment() != null) {
+                closing = obs.closingAdjustment().apply(opening, movements, stockDemand(usedMonthlySales, effective));
+                basis = "adjusted";
+            }
+            previous = obs;
             if (!m.isBefore(from)) {
-                points.add(new Point(key, actual, m.isBefore(current) ? null : demand.units(), movement.manualSales(),
-                        demand.basis(), imports, zero(movement.withdrawals()), offset,
+                points.add(new Point(key, actual, m.isBefore(current) ? null : usedMonthlySales, movement.manualSales(),
+                        baseDemand.basis(), imports, withdrawals, offset,
                         physicalOpening, calculated, closing, basis, obs.observedSales(), obs.observedClosingStock(),
                         obs.revision(), obs.observedBy(), obs.observedAt(),
                         obs.salesMeasuredOn() == null ? null : obs.salesMeasuredOn().toString(), effective,
                         sheetImports, plan.units(), plan.author(), plan.timestamp(), baseImports, monthlyShipments,
-                        sheetOffset, adjustment.units(), adjustment.author(), adjustment.timestamp()));
+                        sheetOffset, adjustment.units(), adjustment.author(), adjustment.timestamp(),
+                        obs.fixedMonthlySales(), obs.salesAdjustment(), usedMonthlySales, baseDemand.units(),
+                        obs.closingAdjustment(), opening));
             }
         }
         return new Product(product.name(), product.company(), product.pnk(), product.withdrawn(), points);
+    }
+
+    // A verified closing can exist before a full-month estimate is available. Track known sales in the meantime.
+    private static BigDecimal stockDemand(BigDecimal usedMonthlySales, BigDecimal effectiveSales) {
+        return usedMonthlySales != null ? usedMonthlySales : effectiveSales;
     }
 
     private static BigDecimal effectiveSales(Long actual, Observation obs) {

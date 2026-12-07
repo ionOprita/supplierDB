@@ -30,9 +30,9 @@ final class StockCategoryRoutes {
         app.get("/app/stocuri/categories", ctx -> respond(ctx, table::list));
         app.get(CATEGORY, ctx -> respond(ctx, () -> table.report(ctx.pathParam("group"), id(ctx),
                 ctx.queryParam("from"), ctx.queryParam("to"))));
-        app.put(CATEGORY + "/observations", ctx -> edit(ctx, StockCategoryTable.Measurement.class, table::measure));
+        app.put(CATEGORY + "/sales-correction", ctx -> edit(ctx, StockCategoryTable.SalesCorrection.class, table::correctSales));
+        app.put(CATEGORY + "/closing-stock", ctx -> edit(ctx, StockCategoryTable.ClosingStockEdit.class, table::editClosingStock));
         app.put(CATEGORY + "/planned-imports", ctx -> edit(ctx, StockCategoryTable.ImportPlan.class, table::planImports));
-        app.put(CATEGORY + "/offset", ctx -> edit(ctx, StockCategoryTable.Offset.class, table::adjustOffset));
         app.post(CATEGORY + "/shipments", ctx -> employeeWrite(ctx, StockCategoryTable.ShipmentRequest.class, table::createShipment));
     }
 

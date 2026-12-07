@@ -2,6 +2,7 @@ package ro.sellfluence.db;
 
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.StockCategoryReport.Category;
+import ro.sellfluence.db.StockCategoryReport.ClosingAdjustment;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Observation;
 import ro.sellfluence.db.StockCategoryReport.Point;
@@ -135,6 +136,68 @@ class StockCategoryReportTest {
     }
 
     @Test
+    void fixedMonthlySalesTakePrecedenceOverChangingOrdersAndDriveTheStockProjection() {
+        var source = source(Map.of(DEC.toString(), new Movement(null, null, n(-5), n(100), null)));
+        var corrections = Map.of(DEC, new Observation(null, null, 3, "employee", null, null, null,
+                NONE, NONE, 47L, 5L));
+
+        var current = points(source, DEC.atDay(12), NOV.atDay(1), Map.of(DEC.atDay(1), 20L), corrections);
+        var december = current.get(1);
+        assertEquals("fixed", december.salesBasis());
+        assertEquals(20L, december.actualSales());
+        number(20, december.effectiveSales());
+        number(47, december.baseMonthlySales());
+        number(52, december.usedMonthlySales());
+        number(52, december.projectedSales());
+        number(43, december.stockEom());
+        number(26, current.get(2).usedMonthlySales());
+        number(17, current.get(2).stockEom());
+
+        var closed = points(source, JAN.atDay(10), NOV.atDay(1), Map.of(DEC.atDay(1), 80L), corrections).get(1);
+        assertEquals(80L, closed.actualSales());
+        number(52, closed.usedMonthlySales());
+        number(43, closed.stockEom());
+    }
+
+    @Test
+    void salesAdjustmentChangesTheMonthlyEstimateOnceWhileFinalizedSalesStayUnchanged() {
+        var source = source(Map.of(DEC.toString(), new Movement(null, null, null, n(100), null)));
+        var sales = Map.of(NOV.atDay(1), 50L, DEC.atDay(1), 20L);
+        var corrections = Map.of(DEC, new Observation(null, null, 1, "employee", null, null, null,
+                NONE, NONE, null, 3L));
+
+        var current = points(source, DEC.atDay(3), NOV.atDay(1), sales, corrections);
+        var december = current.get(1);
+        assertEquals(20L, december.actualSales());
+        number(20, december.effectiveSales());
+        number(60, december.baseMonthlySales());
+        number(63, december.usedMonthlySales());
+        number(37, december.stockEom());
+        assertEquals(0, new BigDecimal("31.5").compareTo(current.get(2).usedMonthlySales()));
+
+        var closed = points(source, JAN.atDay(2), NOV.atDay(1), sales, corrections).get(1);
+        number(20, closed.baseMonthlySales());
+        number(23, closed.usedMonthlySales());
+        number(77, closed.stockEom());
+    }
+
+    @Test
+    void salesAdjustmentPreservesUnknownDemandAndFloorsNegativeTotalsAtZero() {
+        var source = source(Map.of(DEC.toString(), new Movement(null, null, null, n(100), null)));
+        var corrections = Map.of(DEC, new Observation(null, null, 1, "employee", null, null, null,
+                NONE, NONE, null, -8L));
+        var unknown = points(source, DEC.atDay(3), null, Map.of(), corrections).get(1);
+        assertNull(unknown.baseMonthlySales());
+        assertNull(unknown.usedMonthlySales());
+        assertNull(unknown.stockEom());
+
+        var zero = points(source, DEC.atDay(3), NOV.atDay(1), Map.of(DEC.atDay(1), 4L), corrections).get(1);
+        number(4, zero.baseMonthlySales());
+        number(0, zero.usedMonthlySales());
+        number(100, zero.stockEom());
+    }
+
+    @Test
     void missingMarketRatioKeepsTheVerifiedMonthToDateCountVisibleWithoutAssumingFullMonthDemand() {
         var fixture = source(Map.of(DEC.toString(), new Movement(null, null, null, n(100), null)));
         var source = new Source(fixture.spreadsheetId(), fixture.firstMonth(), fixture.lastMonth(),
@@ -147,6 +210,115 @@ class StockCategoryReportTest {
         assertEquals("unavailable", current.salesBasis());
         assertNull(current.projectedSales());
         assertNull(current.stockEom());
+    }
+
+    @Test
+    void replacingTheClosingBalanceTracksNewShipmentsAndPropagatesOnce() {
+        var source = source(Map.of(DEC.toString(), new Movement(n(32), null, null, n(800), null)));
+        var sales = Map.of(DEC.atDay(1), 20L);
+        var today = JAN.atDay(1);
+        var automatic = points(source, today, NOV.atDay(1), sales, Map.of()).get(1);
+        number(812, automatic.stockEom());
+        var correction = closing(null, automatic.closingAdjustmentFor(800));
+        var edited = points(source, today, NOV.atDay(1), sales, Map.of(DEC, correction));
+        number(800, edited.get(1).stockEom());
+        number(800, edited.get(2).openingForCalculation());
+
+        var shipment = Map.of("PNK", Map.of(DEC, List.of(new Shipment(UUID.randomUUID(), "Import", n(10)))));
+        var withShipment = StockCategoryReport.calculate(CATEGORY, source, today, DEC, JAN, NOV.atDay(1),
+                Map.of("PNK", sales), Map.of("PNK", Map.of(DEC, correction)), shipment).products().getFirst().months();
+        var december = withShipment.getFirst();
+        number(810, december.stockEom());
+        number(822, december.calculatedClosingStock());
+        assertEquals("adjusted", december.stockBasis());
+        number(810, withShipment.getLast().openingForCalculation());
+        number(800, withShipment.getLast().stockEom()); // January demand is 10.
+
+        var replacement = closing(null, december.closingAdjustmentFor(805));
+        var reedited = StockCategoryReport.calculate(CATEGORY, source, today, JAN, JAN, NOV.atDay(1),
+                Map.of("PNK", sales), Map.of("PNK", Map.of(DEC, replacement)), shipment).products().getFirst().months().getFirst();
+        number(805, reedited.openingForCalculation());
+        number(795, reedited.stockEom());
+    }
+
+    @Test
+    void historicalEditSupersedesOnlyItsOwnInventoryAndImmediateOpening() {
+        var source = source(Map.of(NOV.toString(), new Movement(null, null, null, n(60), null),
+                DEC.toString(), new Movement(null, null, null, n(69), null),
+                JAN.toString(), new Movement(null, null, null, n(72), null)));
+        var sales = Map.of(NOV.atDay(1), 10L);
+        var today = JAN.atDay(2);
+        var historic = closing(47L, null);
+        var original = points(source, today, NOV.atDay(1), sales, Map.of(NOV, historic)).getFirst();
+        number(50, original.calculatedClosingStock());
+        number(47, original.stockEom());
+        var correction = closing(47L, original.closingAdjustmentFor(45));
+        var edited = points(source, today, NOV.atDay(1), sales, Map.of(NOV, correction));
+        number(45, edited.getFirst().stockEom());
+        number(45, edited.get(1).openingForCalculation());
+
+        var shipment = Map.of("PNK", Map.of(NOV, List.of(new Shipment(UUID.randomUUID(), "Import", n(10)))));
+        var added = StockCategoryReport.calculate(CATEGORY, source, today, NOV, JAN, NOV.atDay(1),
+                Map.of("PNK", sales), Map.of("PNK", Map.of(NOV, correction)), shipment).products().getFirst().months();
+        number(55, added.getFirst().stockEom());
+        number(55, added.get(1).openingForCalculation());
+        assertNull(added.get(1).openingStock()); // The carried balance supplants the physical count at this boundary.
+        number(72, added.get(1).stockEom());
+        number(72, added.getLast().openingForCalculation());
+        var cleared = StockCategoryReport.calculate(CATEGORY, source, today, NOV, JAN, NOV.atDay(1),
+                Map.of("PNK", sales), Map.of("PNK", Map.of(NOV, historic)), shipment).products().getFirst().months();
+        number(47, cleared.getFirst().stockEom());
+        number(47, cleared.get(1).openingForCalculation());
+    }
+
+    @Test
+    void futureClosingSetToZeroKeepsFullPrecisionWhenTheMonthBegins() {
+        var source = source(Map.of(NOV.toString(), new Movement(null, null, null, n(6), null),
+                JAN.toString(), new Movement(null, null, null, n(10), null)));
+        var future = points(source, DEC.atDay(3), NOV.atDay(1), Map.of(), Map.of()).getLast();
+        number(6, future.stockEom());
+        assertEquals("6", future.stockEomExact());
+        var correction = Map.of(JAN, closing(null, future.closingAdjustmentFor(0)));
+        var edited = points(source, DEC.atDay(3), NOV.atDay(1), Map.of(), correction).getLast();
+        number(0, edited.stockEom());
+        var current = points(source, JAN.atDay(9), NOV.atDay(1), Map.of(JAN.atDay(1), 2L), correction).getLast();
+        number(10, current.openingForCalculation());
+        assertEquals("-4.857143", current.stockEomExact()); // Opening increased by 4, monthly demand by 8.857143.
+    }
+
+    @Test
+    void missingComponentsOfAKnownPhysicalCountAreNotTreatedAsZeroMovements() {
+        var source = source(Map.of());
+        var unknown = points(source, DEC.atDay(3), null, Map.of(), Map.of()).getFirst();
+        assertNull(unknown.stockEomExact());
+        var known = points(source, DEC.atDay(3), null, Map.of(), Map.of(NOV, closing(0L, null))).getFirst();
+        number(0, known.stockEom());
+        assertNull(known.openingForCalculation());
+        assertNull(known.usedMonthlySales());
+        var correction = closing(0L, known.closingAdjustmentFor(4));
+        var updated = source(Map.of(NOV.toString(), new Movement(n(10), null, null, n(100), null)));
+        var points = points(updated, DEC.atDay(3), NOV.atDay(1), Map.of(NOV.atDay(1), 20L), Map.of(NOV, correction));
+        number(14, points.getFirst().stockEom());
+        number(14, points.get(1).openingForCalculation());
+    }
+
+    @Test
+    void laterFinalizedSalesMoveAnEditedInventoryEvenWithPartialMonthHistory() {
+        var source = source(Map.of());
+        var coverage = NOV.atDay(10);
+        var today = DEC.atDay(3);
+        var known = points(source, today, coverage, Map.of(NOV.atDay(1), 4L),
+                Map.of(NOV, closing(47L, null))).getFirst();
+        assertNull(known.usedMonthlySales());
+        number(47, known.stockEom());
+        var edited = closing(47L, known.closingAdjustmentFor(45));
+        var later = points(source, today, coverage, Map.of(NOV.atDay(1), 7L), Map.of(NOV, edited));
+        number(42, later.getFirst().stockEom());
+        number(42, later.get(1).openingForCalculation());
+    }
+
+    private static Observation closing(Long physicalCount, ClosingAdjustment adjustment) {
+        return new Observation(null, physicalCount, 1, null, null, null, null, NONE, NONE, null, 0, adjustment);
     }
 
     private static Source source(Map<String, Movement> movements) {

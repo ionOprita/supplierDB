@@ -10,13 +10,13 @@ Choose the vendor group, category and starting month. **Sinteză lunară** shows
 
 | Field | Source or calculation |
 | --- | --- |
-| Opening stock | The previous month's employee closing count takes priority. Otherwise use the physical count for the first of this month from the workbook's `Stoc la data` tab, then the previous closing balance. Only inventory dates already reached qualify. |
+| Opening stock | A manually adjusted closing carries into the next month. Otherwise use the previous employee closing count, the first-of-month count in the workbook's `Stoc la data` tab, then the previous closing balance. Only inventory dates already reached qualify. |
 | Importuri | Monthly base + units from the linked shipments. A saved manual base takes precedence over the worksheet value. |
-| Retrageri and Corecții | Signed worksheet withdrawals and stock corrections. A saved employee correction replaces the sheet correction. Unspecified movements contribute zero. |
+| Retrageri and Corecții | Signed worksheet withdrawals and stock corrections. Previously saved employee stock corrections still take precedence over the sheet. Unspecified movements contribute zero. |
 | Calculated closing | `opening stock + imports + signed withdrawals + signed correction − demand`. It stays blank if either opening stock or demand is unknown. |
-| Stoc final | The employee's physical closing count takes priority, followed by the physical count at the start of the next month when that date has arrived. Otherwise use the calculated closing. A physical count establishes a new starting point for the following projections. |
+| Stoc final | By default, use the employee closing count, then the worksheet count at the start of the next month when that date has arrived, then the calculated closing. After a direct edit, use the entered stock plus changes in opening stock and stock movements, minus changes in demand. Only changes with a known starting value count. When the monthly sales estimate is unavailable, the edit tracks known sales. |
 
-For example, 22 opening units, 10 incoming, a withdrawal of −2, a correction of +1 and demand of 6 give a calculated closing of **25 units**. A physical closing count of 24 makes **24** the following month's opening. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
+For example, 22 opening units, 10 incoming, a withdrawal of −2, a correction of +1 and demand of 6 give a calculated closing of **25 units**. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
 ### Sales, forecasts and risk colors
 
@@ -36,9 +36,9 @@ Green marks an incoming shipment. Red marks zero or negative closing stock. Yell
 | Edit | When and how it takes effect |
 | --- | --- |
 | **+ Import** · New shipment | Select the expected arrival month and enter the units in this shipment. Saving creates a numbered **De completat** dossier and shows a link to it. To correct a quantity, open the dossier and edit its product line. |
-| **Corecție** · Signed stock correction | Current or past month. Enter the **replacement total**. If the current correction is −2 and three more damaged units must be removed, enter −5. Include each movement once. Zero cancels the correction, and restoring the worksheet value discards the override. |
-| **Valori reale** · Verified sales | Past or current month. For a count recorded during the current month, effective sales become `verified count + current database sales − database sales at measurement`, floored at zero. The raw eMAG total remains visible. |
-| **Valori reale** · Physical closing stock | Enter a nonnegative count beginning on the last calendar day of that month. Clearing a measurement restores the underlying calculation or worksheet count. |
+| **Stoc final** · Edit the number | Click a product's closing stock in either view, including zero and future months. Changing **812** to **800**, then adding an import of 10, gives **810**. **Anulează ajustarea stocului** restores the underlying calculation or inventory. A dash means stock is unknown. |
+| **Ajustează** · Monthly sales | In the current or a past month, set an exact sales total or enter a signed adjustment. Setting 47, then adding +3 and +2, gives **52 units** used in the stock calculation. Setting a new total starts again from that value. |
+| **Ajustează** · Automatic estimate | With no fixed total, adjustments apply to the monthly sales calculation. With 20 finalized and 60 forecast, +3 gives **63 forecast**. Clearing all sales corrections for that product and month restores automatic sales. |
 
 For example, with a monthly base of 10, adding shipments of 350 and 50 gives **410 incoming units**. Correcting the first shipment to 340 changes the total to **400**. The month breakdown shows the base separately and lets you adjust it or restore the worksheet value. Count each shipment once. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
 
@@ -73,7 +73,7 @@ For the pilot, set `TRACK17_API_TOKEN` or `SHIPSGO_API_TOKEN` in the process env
 
 ## Refreshing the source data
 
-Use a database with the Stocuri migrations applied through version 63 for reference numbering and recoverable deletions. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
+Use a database with the Stocuri migrations applied through version 65 for direct closing-stock edits. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
 
 ### Importuri register
 
