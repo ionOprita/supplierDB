@@ -44,6 +44,8 @@ import ro.sellfluence.googleapi.DriveAPI.FileResult;
 import ro.sellfluence.support.Logs;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.SocketTimeoutException;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -293,10 +295,7 @@ public class SheetsAPI {
      */
     public List<List<Object>> getBoundedValues(String sheetName, int firstRow, int lastRow,
                                               int firstColumn, int lastColumn, boolean formulas) {
-        if (firstRow < 1 || firstColumn < 1 || lastRow < firstRow || lastColumn < firstColumn
-                || (long) (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 50_000) {
-            throw new IllegalArgumentException("A positive rectangle of at most 50,000 cells is required");
-        }
+        checkRectangle(firstRow, lastRow, firstColumn, lastColumn);
         String range = "'" + sheetName.replace("'", "''") + "'!"
                 + toColumnName(firstColumn) + firstRow + ":" + toColumnName(lastColumn) + lastRow;
         var request = repeatCellRequest(4, "bounded history read " + range,
@@ -1116,6 +1115,122 @@ public class SheetsAPI {
                     .collect(Collectors.toList()));
         }
         return outputList;
+    }
+
+    private static void checkRectangle(int firstRow, int lastRow, int firstColumn, int lastColumn) {
+        if (firstRow < 1 || firstColumn < 1 || lastRow < firstRow || lastColumn < firstColumn
+                || (long) (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 50_000) {
+            throw new IllegalArgumentException("A positive rectangle of at most 50,000 cells is required");
+        }
+    }
+
+    /**
+     * Reads formulas and literals as entered, without asking Sheets to calculate formulas.
+     * Coordinates are one-based and inclusive. Missing cells in the requested rectangle are null.
+     */
+    public List<List<ExtendedValue>> getUserEnteredCells(String sheetName, int firstRow, int lastRow,
+                                                         int firstColumn, int lastColumn) {
+        checkRectangle(firstRow, lastRow, firstColumn, lastColumn);
+        String range = "'" + sheetName.replace("'", "''") + "'!"
+                + toColumnName(firstColumn) + firstRow + ":" + toColumnName(lastColumn) + lastRow;
+        var response = repeatCellRequest(5, "read entered values " + range, () -> getSheetsService()
+                .spreadsheets().get(spreadSheetId).setRanges(List.of(range))
+                .setFields("sheets(data(startRow,startColumn,rowData(values(userEnteredValue))))").execute());
+        var sheets = response.getSheets();
+        if (sheets == null || sheets.size() != 1 || sheets.getFirst().getData() == null
+                || sheets.getFirst().getData().size() != 1) {
+            throw new IllegalStateException("Missing grid data for " + range);
+        }
+        var grid = sheets.getFirst().getData().getFirst();
+        int height = lastRow - firstRow + 1;
+        int width = lastColumn - firstColumn + 1;
+        int rowOffset = Objects.requireNonNullElse(grid.getStartRow(), 0) - (firstRow - 1);
+        int columnOffset = Objects.requireNonNullElse(grid.getStartColumn(), 0) - (firstColumn - 1);
+        List<RowData> rows = Objects.requireNonNullElse(grid.getRowData(), List.of());
+        if (rowOffset < 0 || columnOffset < 0 || rowOffset >= height || columnOffset >= width
+                || rows.size() > height - rowOffset) {
+            throw new IllegalStateException("Unexpected grid coordinates for " + range);
+        }
+        var result = new ArrayList<List<ExtendedValue>>(height);
+        for (int i = 0; i < height; i++) {
+            result.add(new ArrayList<>(Collections.nCopies(width, null)));
+        }
+        for (int i = 0; i < rows.size(); i++) {
+            var cells = rows.get(i).getValues();
+            if (cells == null) continue;
+            if (cells.size() > width - columnOffset) throw new IllegalStateException("Extra cells returned for " + range);
+            for (int j = 0; j < cells.size(); j++) {
+                result.get(rowOffset + i).set(columnOffset + j, cells.get(j).getUserEnteredValue());
+            }
+        }
+        return result;
+    }
+
+    /** Reads evaluated PNKs and tab names. A socket timeout allows the caller to use its formula fallback. */
+    public List<List<Object>> getEmployeeTabSettings() throws SocketTimeoutException {
+        try {
+            return readEmployeeColumns("Setari", "C:C", "E:E", 0, true);
+        } catch (UncheckedIOException e) {
+            if (e.getCause() instanceof SocketTimeoutException timeout) throw timeout;
+            throw e;
+        }
+    }
+
+    /** Reads both catalog fields in one request, preserving the row numbers used in the employee workbook. */
+    public List<List<Object>> getEmployeeTabCatalog(String sheetName) {
+        return readEmployeeColumns(sheetName, "C4:C400", "BH4:BH400", 397, false);
+    }
+
+    private List<List<Object>> readEmployeeColumns(String sheetName, String left, String right,
+                                                   int fixedRows, boolean fallBackOnTimeout) {
+        String prefix = "'" + sheetName.replace("'", "''") + "'!";
+        var response = repeatCellRequest(5, "read employee columns " + sheetName, () -> {
+            try {
+                return getSheetsService().spreadsheets().values().batchGet(spreadSheetId)
+                        .setRanges(List.of(prefix + left, prefix + right))
+                        .setMajorDimension(COLUMNS).setValueRenderOption(UNFORMATTED_VALUE).execute();
+            } catch (IOException error) {
+                if (fallBackOnTimeout) {
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        if (cause instanceof SocketTimeoutException timeout) throw new UncheckedIOException(timeout);
+                    }
+                }
+                throw error;
+            }
+        });
+        var ranges = response.getValueRanges();
+        if (ranges == null || ranges.size() != 2) throw new IllegalStateException("Incomplete column pair for " + sheetName);
+        var labels = employeeColumn(ranges.get(0), sheetName, left);
+        var values = employeeColumn(ranges.get(1), sheetName, right);
+        int size = Math.max(labels.size(), values.size());
+        if (fixedRows != 0 && size > fixedRows) throw new IllegalStateException("Extra rows returned for " + sheetName);
+        var rows = new ArrayList<List<Object>>();
+        for (int i = 0; i < (fixedRows == 0 ? size : fixedRows); i++) {
+            rows.add(Arrays.asList(i < labels.size() ? labels.get(i) : null, i < values.size() ? values.get(i) : null));
+        }
+        return rows;
+    }
+
+    private static List<Object> employeeColumn(ValueRange result, String sheetName, String requested) {
+        String a1 = result.getRange();
+        if (a1 == null || !COLUMNS.equals(result.getMajorDimension())) {
+            throw new IllegalStateException("Missing column metadata for " + sheetName + "!" + requested);
+        }
+        int delimiter = a1.lastIndexOf('!');
+        String worksheet = delimiter >= 0 ? a1.substring(0, delimiter) : "";
+        String cells = a1.substring(delimiter + 1);
+        String column = requested.substring(0, requested.indexOf(':'));
+        boolean wholeColumn = requested.equals(column + ":" + column);
+        if ((!worksheet.equals(sheetName) && !worksheet.equals("'" + sheetName.replace("'", "''") + "'"))
+                || !(cells.equals(requested) || wholeColumn && cells.matches(column + "1:" + column + "[1-9][0-9]*"))) {
+            throw new IllegalStateException("Unexpected range returned for " + sheetName + "!" + requested);
+        }
+        var columns = result.getValues();
+        if (columns == null || columns.isEmpty()) return List.of();
+        if (columns.size() != 1 || columns.getFirst() == null) {
+            throw new IllegalStateException("Expected one column for " + sheetName + "!" + requested);
+        }
+        return columns.getFirst();
     }
 
     /**
