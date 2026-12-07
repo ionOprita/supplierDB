@@ -165,6 +165,60 @@ done
 
 Review the counts, skipped templates, warnings and reference collisions. Run the same command with `--apply` to insert missing shipments in one transaction per register. A repeat with `--missing-only` preserves employee edits and confirmations. Reference collisions block the register. App-created shipments and previously copied records absent from the source remain available. The original reconciliation mode (without `--missing-only`) updates eligible previously copied imports and can replace employee edits.
 
+### Stock categories and monthly estimates
+
+Open **Stocuri → Categorii** and select a vendor group and category. Actual sales count the current line quantities on orders whose latest known eMAG status is **Finalizată** (4). A subsequent cancellation or reversal removes the order from its original sales month. A product's PNK identifies its sales across the selected group's eMAG accounts.
+
+The category worksheet supplies market volumes, stock counts, imports, withdrawals and corrections. At the start of the month, the forecast scales the preceding month's units by the change in monthly market volume. Known month-to-date sales set a lower bound. If the preceding demand or the market ratio is unavailable, the full-month estimate stays blank. After the configured waiting period the report projects month-to-date sales using the elapsed days adjusted for reporting delay. Future months follow the market ratios. The worksheet's manual sales plans appear for comparison.
+
+Employees can enter a verified finalized-sales count for a past or current month. An entry for the current month records the count to date. Later changes to finalized order quantities adjust that count. The eMAG total remains visible separately. Employees can enter a physical closing stock starting on the last day of the month. That count becomes the next month's opening stock. Clearing an entry restores the automatic calculation.
+
+After applying database migration 58, import a saved JSON snapshot for each group's workbook. Keep the private snapshots outside the repository. The envelope contains the vendor `group`, the original Google `spreadsheetId` and an array of `categories`. Each category supplies its numeric Google `sheetId`, original `title`, tab `position` and `source`. Use calendar months in `YYYY-MM` format, JSON numbers for quantities and the worksheet's signs for movements. For example:
+
+```json
+{
+  "group": "S",
+  "spreadsheetId": "example_workbook_id",
+  "categories": [{
+    "sheetId": 123,
+    "title": "Trimmers",
+    "position": 3,
+    "source": {
+      "firstMonth": "2026-01",
+      "lastMonth": "2027-12",
+      "startAfterDays": 5,
+      "delayDays": 0.5,
+      "marketUnits": {"2026-02": 240, "2026-03": 300},
+      "products": [{
+        "name": "Example product",
+        "company": "Example seller",
+        "pnk": "EXAMPLEPNK",
+        "withdrawn": false,
+        "months": {"2026-03": {"openingStock": 22, "imports": 10, "withdrawals": -2, "offset": 1}}
+      }]
+    }
+  }]
+}
+```
+
+To refresh a snapshot, give the service account Viewer access to the exact group workbook and run:
+
+```sh
+mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ExportStockCategoriesFromSheets \
+    "-Dexec.args=--group=S --output='/private/path/S-categories.json'"
+```
+
+Use the corresponding group letter and a separate output file for each workbook. The exporter reads the numbered tabs from `S. Stocuri`, `K. Stocuri` or `Z. Stocuri` and the forecast parameters from `Setari`. It captures effective market and movement values, literal numeric sales entries for comparison, and opening inventories recorded on the first of a month in `Stoc la data`. A named category may have zero products. The output file is replaced atomically once the complete workbook passes the importer's validation.
+
+Preview the category counts against the configured database:
+
+```sh
+mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ImportStockCategoriesFromSnapshot \
+    "-Dexec.args=--db=emagLocal --snapshot='/private/path/S-categories.json' --dry-run"
+```
+
+Run the same command with `--apply` to commit that workbook. Repeated imports compare tab metadata and source JSON, updating only changed categories. An absent tab stays in the database. Employee observations are stored separately and survive a reimport. A sheet ID that already belongs to a different source workbook in the same group blocks the transaction.
+
 ### Ads, offers, and reviews database tests
 
 The PostgreSQL migration and storage tests require `ADS_TEST_DB_URL` pointing to a disposable PostgreSQL database,

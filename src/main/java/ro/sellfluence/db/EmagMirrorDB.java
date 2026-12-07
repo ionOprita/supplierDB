@@ -107,6 +107,10 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return new StockImportTable(database);
     }
 
+    public StockCategoryTable stockCategories() {
+        return new StockCategoryTable(database);
+    }
+
     public record ProductWrite(ProductInfo productInfo, boolean insert) {
     }
 
