@@ -294,13 +294,16 @@ public class SheetsAPI {
 
     public List<String> getColumn(String sheetName, String columnName) {
         try {
-            var range = "%1$s!%2$s:%2$s".formatted(sheetName, columnName);
+            var range = "'%1$s'!%2$s:%2$s".formatted(sheetName.replace("'", "''"), columnName);
             var command = getSheetsService().spreadsheets().values().get(spreadSheetId, range).setMajorDimension(COLUMNS);
             var response = repeatCellRequest(
                     5,
                     "getColumn(%s,%s)".formatted(sheetName, columnName),
                     command::execute
             );
+            if (response.getValues() == null || response.getValues().isEmpty()) {
+                return List.of();
+            }
             var result = response.getValues().getFirst();
             return result.stream().map(o -> (String) o).toList();
         } catch (IOException e) {
@@ -423,7 +426,7 @@ public class SheetsAPI {
         var inputValues = getSheetsService().spreadsheets().values();
         var update = repeatCellRequest(
                 4,
-                "update(%s,%s,%s)".formatted(spreadSheetId, range, content),
+                "update(%s,%s)".formatted(spreadSheetId, range),
                 () -> inputValues.update(spreadSheetId, range, content)
         );
         Sheets.Spreadsheets.Values.Update command = update
@@ -431,7 +434,7 @@ public class SheetsAPI {
                 .setFields("*");
         return repeatCellRequest(
                 5,
-                "updateRange(%s,%s,%s)".formatted(spreadSheetId, range, content),
+                "updateRange(%s,%s)".formatted(spreadSheetId, range),
                 command::execute
         );
     }

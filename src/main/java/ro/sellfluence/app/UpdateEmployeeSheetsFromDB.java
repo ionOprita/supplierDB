@@ -1,5 +1,6 @@
 package ro.sellfluence.app;
 
+import com.google.api.client.http.HttpResponseException;
 import ro.sellfluence.apphelper.EmployeeSheetData;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.ProductTable.ProductInfo;
@@ -12,16 +13,19 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
@@ -63,220 +67,164 @@ public class UpdateEmployeeSheetsFromDB {
         }
     }
 
-    record FeedbackTab(SheetsAPI sheet, String tabName) {
+    @FunctionalInterface
+    interface OrderReader {
+        List<EmployeeSheetData> read(String pnk, LocalDateTime start, LocalDateTime end) throws SQLException;
     }
 
-    /**
-     * This method will transfer new orders to the appropriate employee sheet depending on the products.
-     *
-     * @param mirrorDB database to read.
-     * @throws SQLException on database errors.
-     */
     public void transferFromDBToSheet(EmagMirrorDB mirrorDB) throws SQLException {
-        // Consider only products that are still sold.
-        var products = mirrorDB.readProducts().stream().filter(it -> !it.retracted()).toList();
-        // add everything for one employee
-        // products = products.stream().filter(it -> it.employeeSheetName().equals("Z. Purdel Maria Mălina - Feedback Clienti")).toList();
-        // add only for one PNK
-//         products = products.stream().filter(productWithID -> productWithID.pnk().equals("D3YYNY3BM")).toList();
-        var productsByPNK = new HashMap<String, ProductInfo>();
-        var productsByEmployee = new HashMap<SheetsAPI, List<ProductInfo>>();
-        var sheetsByPNK = new HashMap<String, FeedbackTab>();
-        for (ProductInfo productInfo : products) {
-            if (productInfo.productCode() != null && !(productInfo.productCode().isBlank())) {
-                var old = productsByPNK.put(productInfo.pnk(), productInfo);
-                if (old != null) {
-                    logger.log(WARNING, "Duplicate PNK %s: %s and %s".formatted(productInfo.pnk(), old, productInfo));
-                }
-            }
-            String spreadSheetName = productInfo.employeeSheetName();
-            var spreadSheet = getSpreadSheetByName(defaultGoogleApp, spreadSheetName);
-            if (spreadSheet == null) {
-                logger.log(WARNING, "No spreadsheet found for the product %s".formatted(productInfo));
+        transfer(mirrorDB.readProducts(), name -> getSpreadSheetByName(defaultGoogleApp, name),
+                mirrorDB::readOrderData, LocalDate.now());
+    }
+
+    static void transfer(List<ProductInfo> products, Function<String, SheetsAPI> workbookByName,
+                         OrderReader orders, LocalDate today) {
+        var productsByPnk = new LinkedHashMap<String, ProductInfo>();
+        for (var product : products) {
+            if (product.retracted() || !hasText(product.productCode()) || !hasText(product.pnk())) {
                 continue;
             }
-            String tabName = productInfo.employeeSheetTab();
-            if (tabName == null) {
-                logger.log(WARNING, "No tab found for the product %s".formatted(productInfo));
-                continue;
-            }
-            var feedbackTab = new FeedbackTab(spreadSheet, tabName);
-            productsByEmployee.computeIfAbsent(spreadSheet, _ -> new ArrayList<>())
-                    .add(productInfo);
-            var pnk = productInfo.pnk();
-            var oldSheet = sheetsByPNK.put(pnk, feedbackTab);
-            if (oldSheet != null && !(oldSheet.sheet().getSpreadSheetName().equals(spreadSheetName) && oldSheet.tabName().equals(tabName))) {
-                logger.log(
-                        WARNING,
-                        "PNK %s associated with two sheets: %s/%s and %s/%s".formatted(
-                                pnk, oldSheet.sheet.getSpreadSheetName(), oldSheet.tabName, spreadSheetName, tabName
-                        )
-                );
+            if (productsByPnk.put(product.pnk(), product) != null) {
+                logger.warning("Duplicate product mapping for PNK " + product.pnk());
             }
         }
-        // Map OrderId to spreadsheet containing it.
-        var existingOrderAssignments = new HashMap<String, FeedbackTab>();
-        // Map SheetData to OrderId
-        var newAssignments = new HashMap<EmployeeSheetData, String>();
-        for (var entry : productsByEmployee.entrySet()) {
-            var spreadSheet = entry.getKey();
-            var productsForEmployee = entry.getValue();
-            if (spreadSheet == null) {
-                logger.log(WARNING, "No spreadsheet found for products %s".formatted(productsByEmployee));
+
+        var destinations = new LinkedHashMap<String, Map<String, List<String>>>();
+        for (var product : productsByPnk.values()) {
+            if (!hasText(product.employeeSheetName()) || !hasText(product.employeeSheetTab())) {
+                logger.warning("Missing employee workbook or tab for PNK " + product.pnk());
                 continue;
             }
-            var dates = datesByProductForSheet(spreadSheet);
-            for (ProductInfo product : productsForEmployee) {
-                var pnk = product.pnk();
-                if (product.employeeSheetName() == null) {
-                    logger.log(WARNING, "No employee sheet found for PNK %s".formatted(pnk));
-                    continue;
-                }
-                if (product.employeeSheetTab() == null) {
-                    logger.log(WARNING, "No product tab found for PNK %s on the sheet %s.".formatted(pnk, product.employeeSheetName()));
-                    continue;
-                }
-                progressLogger.log(INFO, () -> "Read orders from the spreadsheet %s tab %s for PNK %s.".formatted(spreadSheet, product.employeeSheetTab(), pnk));
-                accumulateExistingOrders(spreadSheet, product.employeeSheetTab(), existingOrderAssignments);
-                LocalDate startDate = dates.get(pnk);
-                if (startDate == null) {
-                    startDate = LocalDate.now().minusMonths(1);
-                }
-                var startTime = startDate.atStartOfDay();
-                var endTime = LocalDate.now().minusDays(6).atStartOfDay();
-                var newOrdersForProduct = mirrorDB.readOrderData(pnk, startTime, endTime).stream().filter(it -> it.quantity() > 0).toList();
-                for (EmployeeSheetData it : newOrdersForProduct) {
-                    newAssignments.put(it, product.employeeSheetTab());
-                }
-            }
+            destinations.computeIfAbsent(product.employeeSheetName(), _ -> new LinkedHashMap<>())
+                    .computeIfAbsent(product.employeeSheetTab(), _ -> new ArrayList<>()).add(product.pnk());
         }
-        progressLogger.log(INFO, () -> "Existing orders: " + existingOrderAssignments.size());
-        progressLogger.log(INFO, () -> "New orders: " + newAssignments.size());
-        var newOrdersWithoutOldOnes = newAssignments.entrySet().stream()
-                .filter(it -> !existingOrderAssignments.containsKey(it.getKey().orderId()))
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-        progressLogger.log(INFO, () -> "New orders without old ones: " + newOrdersWithoutOldOnes.size());
-        var groupedByOrderId = newAssignments.keySet().stream()
-                .collect(Collectors.groupingBy(EmployeeSheetData::orderId));
-        var onlyDuplicates = groupedByOrderId.entrySet().stream()
-                .filter(it -> it.getValue().size() > 1)
-                .collect(Collectors.toMap(
-                        Map.Entry::getKey,                                     // preserve the orderId as the key
-                        Map.Entry::getValue                                    // preserve the List<EmployeeSheetData>
-                ));
-        progressLogger.log(INFO, () -> "Only duplicates: " + onlyDuplicates.size());
-        // Set the called flag on all entries except for the first one.
-        var withCalledSetOnDuplicates = groupedByOrderId.entrySet().stream()
-                .map(it -> {
-                    var modifiedList = new ArrayList<EmployeeSheetData>();
-                    int i = 0;
-                    for (EmployeeSheetData sheetData : it.getValue()) {
-                        EmployeeSheetData employeeSheetData = sheetData.withCalledSet(i != 0);
-                        modifiedList.add(employeeSheetData);
-                        i++;
-                    }
-                    return new AbstractMap.SimpleEntry<>(it.getKey(), modifiedList) {
-                    };
-                }).collect(Collectors.toMap(Map.Entry::getKey, // preserve the orderId as the key
-                        Map.Entry::getValue));
 
-        Map<SheetsAPI, List<EmployeeSheetData>> reorderedByEmployeeSheet = new HashMap<>();
-
-        for (List<EmployeeSheetData> dataList : withCalledSetOnDuplicates.values()) {
-            for (EmployeeSheetData data : dataList) {
-                String pnk = data.partNumberKey();
-                // Look up the target sheet for this PNK
-                ProductInfo productInfo = productsByPNK.get(pnk);
-                if (productInfo == null) {
-                    logger.log(WARNING, "No product found for PNK %s".formatted(pnk));
-                    continue;
-                }
-                String sheetName = productInfo.employeeSheetName();
-                if (sheetName == null) {
-                    logger.log(WARNING, "No employee sheet found for PNK %s".formatted(pnk));
-                    continue;
-                }
-                SheetsAPI sheet = getSpreadSheetByName(defaultGoogleApp, sheetName);
+        var failures = new ArrayList<String>();
+        for (var workbook : destinations.entrySet()) {
+            var name = workbook.getKey();
+            SheetsAPI sheet;
+            Map<String, LocalDate> dates;
+            String operation = "resolve workbook";
+            try {
+                sheet = workbookByName.apply(name);
                 if (sheet == null) {
-                    logger.log(WARNING, "No sheet named %s found in Google Drive. PNK was %s.".formatted(sheetName, pnk));
+                    failures.add(name + " — workbook not found");
                     continue;
                 }
-                // add to the map, creating a new list if needed
-                reorderedByEmployeeSheet
-                        .computeIfAbsent(sheet, _ -> new ArrayList<>())
-                        .add(data);
+                operation = "read " + statisticSheetName;
+                dates = datesByProductForSheet(sheet);
+            } catch (RuntimeException e) {
+                failures.add(failure(name, operation, e));
+                continue;
+            }
+            for (var tab : workbook.getValue().entrySet()) {
+                transferTab(name, sheet, tab.getKey(), tab.getValue(), dates, orders, today, failures);
             }
         }
-        for (Map.Entry<SheetsAPI, List<EmployeeSheetData>> entry : reorderedByEmployeeSheet.entrySet()) {
-            var sheet = entry.getKey();
-            var groupedBySheet = entry.getValue().stream().collect(Collectors.groupingBy(it -> productsByPNK.get(it.partNumberKey()).employeeSheetTab()));
-            for (var entry1 : groupedBySheet.entrySet()) {
-                var sheetName = entry1.getKey();
-                List<EmployeeSheetData> orders = entry1.getValue();
-                var filteredOrders = orders.stream()
-                        .filter(it ->
-                                !(
-                                        it.shippingSuburb() != null && suburbsToExclude.contains(it.shippingSuburb())
-                                                || it.shippingCity() != null && citiesToExclude.contains(it.shippingCity())
-                                )
-                        )
-                        .toList();
-                var droppedOrders = new HashSet<>(orders);
-                droppedOrders.removeAll(filteredOrders);
-                progressLogger.log(INFO, () -> "Filtered %d orders on sheet %s.".formatted(droppedOrders.size(), sheetName));
-                droppedOrders.forEach(it -> progressLogger.log(INFO, " Dropped order %s.".formatted(it)));
-                if (!filteredOrders.isEmpty()) {
-                    var rowData = filteredOrders.stream()
-                            .sorted(comparing(EmployeeSheetData::orderDate))
-                            .map(UpdateEmployeeSheetsFromDB::mapEmagToRow)
-                            .toList();
-                    addToSheet(filteredOrders.getFirst().partNumberKey(), sheet, sheetName, rowData);
+        if (!failures.isEmpty()) {
+            throw new IllegalStateException("Employee sheet transfer failures (%d):\n%s"
+                    .formatted(failures.size(), String.join("\n", failures)));
+        }
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static Map<String, LocalDate> datesByProductForSheet(SheetsAPI sheet) {
+        var dates = new HashMap<String, LocalDate>();
+        for (var row : sheet.getMultipleColumns(statisticSheetName, "C", "E").stream().skip(7).toList()) {
+            if (row.size() >= 2 && row.getFirst() instanceof String pnk && !pnk.isEmpty()
+                    && row.get(1) instanceof BigDecimal date) {
+                dates.put(pnk, UsefulMethods.sheetToLocalDate(date));
+            }
+        }
+        return dates;
+    }
+
+    private static void transferTab(String workbook, SheetsAPI sheet, String tab, List<String> pnks,
+                                    Map<String, LocalDate> dates, OrderReader orders, LocalDate today,
+                                    List<String> failures) {
+        String destination = workbook + " / " + tab;
+        String operation = "read orders";
+        try {
+            var candidates = new LinkedHashSet<EmployeeSheetData>();
+            var end = today.minusDays(6).atStartOfDay();
+            for (var pnk : pnks) {
+                var start = dates.getOrDefault(pnk, today.minusMonths(1)).atStartOfDay();
+                for (var line : orders.read(pnk, start, end)) {
+                    if (line.quantity() > 0
+                            && (line.shippingSuburb() == null || !suburbsToExclude.contains(line.shippingSuburb()))
+                            && (line.shippingCity() == null || !citiesToExclude.contains(line.shippingCity()))) {
+                        candidates.add(line);
+                    }
                 }
             }
+            if (candidates.isEmpty()) {
+                return;
+            }
+
+            operation = "read column A";
+            var orderIds = sheet.getColumn(tab, "A");
+            if (orderIds.stream().noneMatch(UpdateEmployeeSheetsFromDB::hasText)) {
+                failures.add(destination + " — column A has no header or order IDs");
+                return;
+            }
+            var existing = new HashSet<>(orderIds);
+            var missing = candidates.stream().filter(line -> !existing.contains(line.orderId()))
+                    .sorted(comparing(EmployeeSheetData::orderDate).thenComparing(EmployeeSheetData::orderId)
+                            .thenComparing(EmployeeSheetData::partNumberKey))
+                    .toList();
+            if (missing.isEmpty()) {
+                return;
+            }
+
+            operation = "read column G";
+            var existingPnks = sheet.getColumn(tab, "G").stream().skip(3)
+                    .filter(UpdateEmployeeSheetsFromDB::hasText).collect(Collectors.toSet());
+            var candidatePnks = missing.stream().map(EmployeeSheetData::partNumberKey).collect(Collectors.toSet());
+            if (!existingPnks.isEmpty() && Collections.disjoint(existingPnks, candidatePnks)) {
+                failures.add(destination + " — column G does not match expected PNKs " + candidatePnks);
+                return;
+            }
+            if (existingPnks.size() > 1) {
+                logger.warning("Multiple existing PNKs in " + destination);
+            }
+
+            int nextRow = Math.max(5, orderIds.size() + 1);
+            operation = "prepare order rows";
+            for (var chunk : orderChunks(missing)) {
+                var range = "'%s'!A%d:N%d".formatted(tab.replace("'", "''"), nextRow, nextRow + chunk.size() - 1);
+                operation = "write " + range;
+                sheet.updateRange(range, chunk);
+                nextRow += chunk.size();
+            }
+            progressLogger.log(INFO, "Added %d rows to %s.".formatted(missing.size(), destination));
+        } catch (SQLException | RuntimeException e) {
+            failures.add(failure(destination, operation, e));
         }
-        //TODO: We currently look at orders but shouldn't we rather look at customers?
     }
 
-    /**
-     * Read the ID of the orders already recorded in this sheet.
-     *
-     * @param sheet                    spreadsheet.
-     * @param tabName                  name of the sheet within the spreadsheet.
-     * @param existingOrderAssignments map of existing order IDs to sheets.
-     */
-    private static void accumulateExistingOrders(SheetsAPI sheet, final String tabName, HashMap<String, FeedbackTab> existingOrderAssignments) {
-        var orderIdColumn = sheet.getColumn(tabName, "A").stream().skip(4).toList();
-        for (var orderId : orderIdColumn) {
-            var oldAssignment = existingOrderAssignments.put(orderId, new FeedbackTab(sheet, tabName));
-            if (oldAssignment != null) {
-                logger.log(
-                        WARNING,
-                        "The order %s assigned to %s/%s is also assigned to %s/%s.".formatted(
-                                orderId, oldAssignment.sheet.getSpreadSheetName(), oldAssignment.tabName, sheet.getSpreadSheetName(), tabName
-                        )
-                );
+    private static String failure(String destination, String operation, Exception error) {
+        // Google and database exceptions can include the submitted values, including customer details.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("Employee sheet transfer interrupted during " + operation + " at " + destination);
+        }
+        String detail = error.getClass().getSimpleName();
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            detail = cause.getClass().getSimpleName();
+            if (cause instanceof HttpResponseException http) {
+                detail += ", HTTP " + http.getStatusCode();
+                break;
+            }
+            if (cause instanceof SQLException sql && sql.getSQLState() != null
+                    && sql.getSQLState().matches("[A-Z0-9]{5}")) {
+                detail += ", SQLState " + sql.getSQLState();
+                break;
             }
         }
+        return "%s — %s failed (%s)".formatted(destination, operation, detail);
     }
-
-    record DateForProduct(String pnk, LocalDate date) {
-    }
-
-    private Map<String, LocalDate> datesByProductForSheet(SheetsAPI spreadSheet) {
-        var map = new HashMap<String, LocalDate>();
-        var rows = spreadSheet.getMultipleColumns(statisticSheetName, "C", "E").stream()
-                .skip(7)
-                .filter(row -> row.getFirst() instanceof String s && !s.isEmpty() && row.get(1) instanceof BigDecimal)
-                .map(
-                        row -> new DateForProduct((String) row.getFirst(), UsefulMethods.sheetToLocalDate((BigDecimal) row.get(1)))
-                ).toList();
-        for (DateForProduct row : rows) {
-            Objects.requireNonNull(row.date);
-            map.put(row.pnk, row.date);
-        }
-        return map;
-    }
-
 
     /**
      * Format of date as used in the spreadsheet.
@@ -308,82 +256,26 @@ public class UpdateEmployeeSheetsFromDB {
         return row;
     }
 
-    /**
-     * Add new orders for a product to its assigned sheet.
-     *
-     * @param pnk       Product identification
-     * @param rowsToAdd Additional rows.
-     */
-    private void addToSheet(String pnk, SheetsAPI sheet, String sheetName, List<List<Object>> rowsToAdd) {
-        List<String> orderIdColumn = sheet.getColumnInChunks(sheetName, "A", 1000);
-        var mapOrderToColumn = new HashMap<String, List<Integer>>();
-        for (var rowNumber = 0; rowNumber < orderIdColumn.size(); rowNumber++) {
-            var orderId = orderIdColumn.get(rowNumber);
-            var columnList = mapOrderToColumn.getOrDefault(orderId, new ArrayList<>());
-            columnList.add(rowNumber);
-            mapOrderToColumn.put(orderId, columnList);
-        }
-        mapOrderToColumn.entrySet().stream()
-                .filter(entry -> entry.getValue().size() > 1)
-                .forEach(entry ->
-                        logger.log(
-                                WARNING,
-                                "Found order %s in multiple rows: %s".formatted(
-                                        entry.getKey(),
-                                        String.join(
-                                                ", ",
-                                                entry.getValue().stream()
-                                                        .map(columnIndex -> Integer.toString(columnIndex + 1))
-                                                        .toList()
-                                        )
-                                )
-                        )
-                );
-        var lastRowNumber = orderIdColumn.size();
-        var processedOrderIds = new HashSet<>(orderIdColumn);   // Drops duplicates.
-        var withoutDuplicates = rowsToAdd.stream()
-                .filter(row -> !processedOrderIds.contains(((String) row.getFirst())))
-                .toList();
-        if (!withoutDuplicates.isEmpty()) {
-            progressLogger.log(INFO,
-                    "Adding %d rows after row %d to tab %s of spreadsheet %s."
-                            .formatted(withoutDuplicates.size(), lastRowNumber, sheetName, sheet.getSpreadSheetName())
-            );
-            var pnksInSheet = sheet.getColumn(sheetName, "G").stream().skip(3).filter(x -> !x.isBlank()).collect(Collectors.toSet());
-            if (pnksInSheet.size() > 1 && !pnksInSheet.contains(pnk)) {
-                logger.log(WARNING, "Sheet '%s' in Spreadsheet '%s' contains multiple PNKs in column 7: %s.".formatted(sheetName, sheet.getTitle(), pnksInSheet));
-            } else if (pnksInSheet.size() == 1 && !Objects.equals(pnksInSheet.iterator().next(), pnk)) {
-                logger.log(WARNING, "Expected PNK '%s', but Sheet '%s' in Spreadsheet '%s' contains different PNK in column 7: %s.".formatted(pnk, sheetName, sheet.getTitle(), pnksInSheet));
-            } else {
-                if (pnksInSheet.size() > 1) {
-                    logger.log(WARNING, "Adding even though sheet '%s' in Spreadsheet '%s' contains multiple PNKs in column 7: %s.".formatted(sheetName, sheet.getTitle(), pnksInSheet));
-                }
-                updateRangeInChunks(sheet, sheetName, lastRowNumber + 1, withoutDuplicates);
-            }
-        }
-    }
-
     private static final int chunkSize = 50;
 
-    /**
-     * Split the rows into chunks of size chunkSize and call sheet.updateRange for each.
-     *
-     * @param sheet     the SheetsAPI instance
-     * @param sheetName target sheet name
-     * @param startRow  1-based row number where the first chunk should be inserted
-     * @param rows      the full list of rows to insert
-     */
-    private void updateRangeInChunks(SheetsAPI sheet,
-                                     String sheetName,
-                                     int startRow,
-                                     List<List<Object>> rows) {
-        for (int offset = 0; offset < rows.size(); offset += chunkSize) {
-            int endIndex = Math.min(rows.size(), offset + chunkSize);
-            List<List<Object>> chunk = rows.subList(offset, endIndex);
-            int chunkStart = startRow + offset;
-            int chunkEnd = startRow + endIndex - 1;
-            String range = "%s!A%d:N%d".formatted(sheetName, chunkStart, chunkEnd);
-            sheet.updateRange(range, chunk);
+    private static List<List<List<Object>>> orderChunks(List<EmployeeSheetData> missing) {
+        // Column A identifies an entire order on retry. Commit every line of that order in one request.
+        var byOrder = missing.stream().collect(Collectors.groupingBy(EmployeeSheetData::orderId,
+                LinkedHashMap::new, Collectors.toList()));
+        var chunks = new ArrayList<List<List<Object>>>();
+        var chunk = new ArrayList<List<Object>>();
+        for (var lines : byOrder.values()) {
+            if (!chunk.isEmpty() && chunk.size() + lines.size() > chunkSize) {
+                chunks.add(chunk);
+                chunk = new ArrayList<>();
+            }
+            for (var line : lines) {
+                chunk.add(mapEmagToRow(line));
+            }
         }
+        if (!chunk.isEmpty()) {
+            chunks.add(chunk);
+        }
+        return chunks;
     }
 }
