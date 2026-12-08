@@ -26,8 +26,11 @@ import tools.jackson.databind.module.SimpleModule;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -37,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -56,6 +61,10 @@ public class FetchAds {
     private static final int MAX_REQUEST_RETRIES = 4;
     private static final long INITIAL_RETRY_DELAY_MILLISECONDS = 10_000;
     private static final long INITIAL_UNAUTHORIZED_RETRY_DELAY_MILLISECONDS = 5_000;
+    private static final long STOP_CHECK_INTERVAL_MILLISECONDS = 250;
+
+    private static final Runnable noStopCheckpoint = () -> {};
+    private static final ScopedValue<Runnable> stopCheckpoint = ScopedValue.newInstance();
 
     private static final Path cacheDirectory = Path.of("AdsJSON");
 
@@ -138,6 +147,8 @@ public class FetchAds {
         void run(Runnable action) {
             try {
                 action.run();
+            } catch (CancellationException stopped) {
+                throw stopped;
             } catch (RuntimeException failure) {
                 if (issues.isEmpty()) {
                     throw failure;
@@ -171,6 +182,7 @@ public class FetchAds {
         var reports = new ArrayList<AdsAdsetReport<T>>();
         UnauthorizedStreakException abort = null;
         for (var key : keys) {
+            checkStop();
             try {
                 reports.addAll(download.apply(key));
             } catch (UnauthorizedException failure) {
@@ -180,6 +192,7 @@ public class FetchAds {
                 }
             }
         }
+        checkStop();
         try {
             writer.write(reports);
         } catch (SQLException | RuntimeException failure) {
@@ -202,9 +215,16 @@ public class FetchAds {
      * @param endDate   End date not to be included.
      */
     public static void fetchAdsAndCampaigns(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate) {
+        fetchAdsAndCampaigns(alias, mirrorDB, startDate, endDate, noStopCheckpoint);
+    }
+
+    public static void fetchAdsAndCampaigns(String alias, EmagMirrorDB mirrorDB, LocalDate startDate,
+                                            LocalDate endDate, Runnable checkpoint) {
+        checkpoint.run();
         var vendorId = requireVendorId(alias, mirrorDB);
         withPlaywrightSession(alias, (page, aliasCacheDirectory) ->
-                transferAdsAndCampaignsToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate));
+                transferAdsAndCampaignsToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate),
+                checkpoint);
     }
 
     /**
@@ -216,10 +236,17 @@ public class FetchAds {
      * @param endDate   End date not to be included.
      */
     public static void fetchKeywords(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate) {
+        fetchKeywords(alias, mirrorDB, startDate, endDate, noStopCheckpoint);
+    }
+
+    public static void fetchKeywords(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate,
+                                     Runnable checkpoint) {
+        checkpoint.run();
         var vendorId = requireVendorId(alias, mirrorDB);
         var progress = new DetailFetchProgress();
         progress.run(() -> withPlaywrightSession(alias, (page, aliasCacheDirectory) ->
-                transferKeywordsToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate, progress)));
+                transferKeywordsToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate, progress),
+                checkpoint));
     }
 
     /**
@@ -231,10 +258,17 @@ public class FetchAds {
      * @param endDate   End date not to be included.
      */
     public static void fetchSearchPhrases(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate) {
+        fetchSearchPhrases(alias, mirrorDB, startDate, endDate, noStopCheckpoint);
+    }
+
+    public static void fetchSearchPhrases(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate,
+                                          Runnable checkpoint) {
+        checkpoint.run();
         var vendorId = requireVendorId(alias, mirrorDB);
         var progress = new DetailFetchProgress();
         progress.run(() -> withPlaywrightSession(alias, (page, aliasCacheDirectory) ->
-                transferSearchPhrasesToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate, progress)));
+                transferSearchPhrasesToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate, progress),
+                checkpoint));
     }
 
     /**
@@ -246,10 +280,17 @@ public class FetchAds {
      * @param endDate   End date not to be included.
      */
     public static void fetchTargetedProducts(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate) {
+        fetchTargetedProducts(alias, mirrorDB, startDate, endDate, noStopCheckpoint);
+    }
+
+    public static void fetchTargetedProducts(String alias, EmagMirrorDB mirrorDB, LocalDate startDate, LocalDate endDate,
+                                             Runnable checkpoint) {
+        checkpoint.run();
         var vendorId = requireVendorId(alias, mirrorDB);
         var progress = new DetailFetchProgress();
         progress.run(() -> withPlaywrightSession(alias, (page, aliasCacheDirectory) ->
-                transferTargetedProductsToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate, progress)));
+                transferTargetedProductsToDB(page, aliasCacheDirectory, mirrorDB, vendorId, startDate, endDate, progress),
+                checkpoint));
     }
 
     private static UUID requireVendorId(String alias, EmagMirrorDB mirrorDB) {
@@ -261,19 +302,47 @@ public class FetchAds {
     }
 
     public static void withPlaywrightSession(String alias, BiConsumer<Page, Path> transfer) {
+        withPlaywrightSession(alias, transfer, noStopCheckpoint);
+    }
+
+    public static void withPlaywrightSession(String alias, BiConsumer<Page, Path> transfer, Runnable checkpoint) {
+        withStopCheckpoint(checkpoint, () -> runPlaywrightSession(alias, transfer));
+    }
+
+    static void withStopCheckpoint(Runnable checkpoint, Runnable action) {
+        ScopedValue.where(stopCheckpoint, Objects.requireNonNull(checkpoint)).run(action);
+    }
+
+    static boolean hasStopCheckpoint() {
+        return stopCheckpoint.orElse(noStopCheckpoint) != noStopCheckpoint;
+    }
+
+    static void checkStop() {
+        stopCheckpoint.orElse(noStopCheckpoint).run();
+    }
+
+    private static void runPlaywrightSession(String alias, BiConsumer<Page, Path> transfer) {
+        checkStop();
         var aliasCacheDirectory = cacheDirectoryForAlias(cacheDirectory, alias);
         var user = requireCredentials(alias);
         setupCacheDirectory(aliasCacheDirectory);
         try (Playwright playwright = Playwright.create()) {
+            checkStop();
             try (Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setChannel("chromium").setHeadless(false))) {
+                checkStop();
                 try (BrowserContext context = browser.newContext()) {
+                    checkStop();
                     Page page = context.newPage();
                     if (!isOffline()) {
                         login(page, user);
                     }
+                    checkStop();
                     transfer.accept(page, aliasCacheDirectory);
                 }
             }
+        } catch (PlaywrightException e) {
+            checkStop();
+            throw e;
         }
     }
 
@@ -363,7 +432,9 @@ public class FetchAds {
     ) {
         var currentDate = startDate;
         while (currentDate.isBefore(endDate)) {
+            checkStop();
             var campaigns = downloadAdsAndCampaigns(page, aliasCacheDirectory, currentDate);
+            checkStop();
             try {
                 var changedRows = mirrorDB.addOrUpdateAdsAndCampaigns(vendorId, campaigns);
                 logger.log(INFO, "Inserted or updated %d campaign and ad set rows from %d campaigns for %s (vendor %s)."
@@ -520,6 +591,7 @@ public class FetchAds {
             LocalDate startDate,
             LocalDate endDate
     ) {
+        checkStop();
         try {
             return mirrorDB.getAdsAdsetKeys(vendorId, startDate, endDate).stream()
                     .collect(Collectors.groupingBy(AdsAdsetKey::reportDate, LinkedHashMap::new, Collectors.toList()));
@@ -542,6 +614,7 @@ public class FetchAds {
     ) {
         var campaignList = new ArrayList<AdsCampaignSnapshot>();
         for (var campaign : downloadCampaigns(page, aliasCacheDirectory, date)) {
+            checkStop();
             var adSetList = downloadAdSets(page, aliasCacheDirectory, date, campaign.id()).stream()
                     .map(adSet -> new AdSet(adSet, List.of(), List.of(), List.of()))
                     .toList();
@@ -717,22 +790,74 @@ public class FetchAds {
             boolean offlineMode,
             HttpFetcher fetcher
     ) {
+        checkStop();
+        var firstPage = pathForPage.apply(1);
+        var marker = firstPage.resolveSibling(firstPage.getFileName() + ".incomplete");
+        var interruptedReport = Files.exists(marker);
+        if (offlineMode) {
+            if (interruptedReport) {
+                throw new IllegalStateException("Cannot read an incomplete eMAG Ads report offline: " + marker);
+            }
+            return collectPages(uriForPage, pathForPage, responseType, itemsFromResponse, CacheMode.OFFLINE, fetcher);
+        }
+        if (!interruptedReport) {
+            if (!hasStopCheckpoint()) {
+                return collectPages(uriForPage, pathForPage, responseType, itemsFromResponse, CacheMode.ONLINE, fetcher);
+            }
+            try {
+                return collectPages(uriForPage, pathForPage, responseType, itemsFromResponse, CacheMode.CACHED_ONLY, fetcher);
+            } catch (IncompleteCachedReport ignored) {
+                // Refresh all pages together if only part of an earlier report is available.
+            }
+        }
+
+        checkStop();
+        markReportIncomplete(marker);
+        var result = collectPages(uriForPage, pathForPage, responseType, itemsFromResponse, CacheMode.REFRESH, fetcher);
+        markReportComplete(marker);
+        return result;
+    }
+
+    private enum CacheMode {
+        ONLINE, OFFLINE, CACHED_ONLY, REFRESH
+    }
+
+    private static final class IncompleteCachedReport extends RuntimeException {
+    }
+
+    private static <T, R extends AdsResponse> List<T> collectPages(
+            IntFunction<URIBuilder> uriForPage,
+            IntFunction<Path> pathForPage,
+            Class<R> responseType,
+            Function<R, List<T>> itemsFromResponse,
+            CacheMode cacheMode,
+            HttpFetcher fetcher
+    ) {
         int pageNumber = 1;
-        int totalPages;
+        int totalPages = -1;
         List<T> result = new ArrayList<>();
         try {
             do {
+                checkStop();
                 var uri = uriForPage.apply(pageNumber).build();
                 var path = pathForPage.apply(pageNumber);
                 var downloadedPage = loadPage(
                         path,
                         uri.toASCIIString(),
                         pageNumber == 1,
-                        offlineMode,
+                        cacheMode,
                         responseType,
                         itemsFromResponse,
                         fetcher
                 );
+                if (totalPages >= 0 && totalPages != downloadedPage.pageCount()) {
+                    if (cacheMode == CacheMode.CACHED_ONLY) {
+                        throw new IncompleteCachedReport();
+                    }
+                    if (cacheMode == CacheMode.REFRESH || hasStopCheckpoint()) {
+                        throw new IllegalStateException("eMAG Ads page count changed while fetching " + uri);
+                    }
+                }
                 result.addAll(downloadedPage.items());
                 totalPages = downloadedPage.pageCount();
                 pageNumber++;
@@ -752,20 +877,42 @@ public class FetchAds {
             Function<R, List<T>> itemsFromResponse,
             HttpFetcher fetcher
     ) {
+        return loadPage(path, url, doWait, offlineMode ? CacheMode.OFFLINE : CacheMode.ONLINE,
+                responseType, itemsFromResponse, fetcher);
+    }
+
+    private static <T, R extends AdsResponse> DownloadedPage<T> loadPage(
+            Path path,
+            String url,
+            boolean doWait,
+            CacheMode cacheMode,
+            Class<R> responseType,
+            Function<R, List<T>> itemsFromResponse,
+            HttpFetcher fetcher
+    ) {
         Objects.requireNonNull(path);
         Objects.requireNonNull(url);
         Objects.requireNonNull(responseType);
         Objects.requireNonNull(itemsFromResponse);
         Objects.requireNonNull(fetcher);
 
-        if (Files.exists(path)) {
+        checkStop();
+        if (cacheMode != CacheMode.REFRESH && Files.exists(path)) {
             try {
                 return decodePage(Files.readString(path), responseType, itemsFromResponse);
             } catch (IOException e) {
+                if (cacheMode == CacheMode.CACHED_ONLY && e instanceof NoSuchFileException) {
+                    throw new IncompleteCachedReport();
+                }
                 throw new RuntimeException("Error reading cached eMAG Ads response from %s.".formatted(path), e);
+            } catch (CancellationException e) {
+                throw e;
             } catch (RuntimeException e) {
-                if (offlineMode) {
+                if (cacheMode == CacheMode.OFFLINE) {
                     throw new RuntimeException("Cached eMAG Ads response is invalid: %s".formatted(path), e);
+                }
+                if (cacheMode == CacheMode.CACHED_ONLY) {
+                    throw new IncompleteCachedReport();
                 }
                 try {
                     Files.deleteIfExists(path);
@@ -779,13 +926,17 @@ public class FetchAds {
             }
         }
 
-        if (offlineMode) {
+        if (cacheMode == CacheMode.CACHED_ONLY) {
+            throw new IncompleteCachedReport();
+        }
+        if (cacheMode == CacheMode.OFFLINE) {
             throw new IllegalStateException("Could not load %s because ads.offline is true and no valid cache exists."
                     .formatted(url));
         }
         if (doWait) {
-            randomWait(0.05, 0.2);
+            waitForDashboard(0.05, 0.2);
         }
+        checkStop();
         var httpResult = fetcher.fetch(url);
         if (!httpResult.ok()) {
             if (httpResult.status() == 401) {
@@ -796,14 +947,46 @@ public class FetchAds {
         }
 
         var downloadedPage = decodePage(httpResult.body(), responseType, itemsFromResponse);
+        checkStop();
+        writeCachePage(path, httpResult.body());
+        logger.log(INFO, "Retrieved %s and stored to %s.".formatted(url, path));
+        return downloadedPage;
+    }
+
+    private static void markReportIncomplete(Path marker) {
         try {
-            Files.createDirectories(path.toAbsolutePath().normalize().getParent());
-            Files.writeString(path, httpResult.body());
+            Files.createDirectories(marker.toAbsolutePath().normalize().getParent());
+            Files.writeString(marker, "");
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not mark eMAG Ads cache incomplete: " + marker, e);
+        }
+    }
+
+    private static void markReportComplete(Path marker) {
+        try {
+            Files.deleteIfExists(marker);
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not mark eMAG Ads cache complete: " + marker, e);
+        }
+    }
+
+    private static void writeCachePage(Path path, String response) {
+        try {
+            var directory = Files.createDirectories(path.toAbsolutePath().normalize().getParent());
+            var temporary = Files.createTempFile(directory, ".ads-", ".tmp");
+            try {
+                Files.writeString(temporary, response);
+                try {
+                    Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException unsupported) {
+                    Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
         } catch (IOException e) {
             throw new RuntimeException("Could not cache eMAG Ads response at %s.".formatted(path), e);
         }
-        logger.log(INFO, "Retrieved %s and stored to %s.".formatted(url, path));
-        return downloadedPage;
     }
 
     private static HttpResult fetch(Page page, String url) {
@@ -820,16 +1003,19 @@ public class FetchAds {
         Objects.requireNonNull(sleeper);
 
         for (var attempt = 0; ; attempt++) {
+            checkStop();
             long initialDelay;
             String reason;
             try {
                 var response = fetcher.fetch(url);
+                checkStop();
                 if (!retryUnauthorized || response.ok() || response.status() != 401 || attempt == MAX_REQUEST_RETRIES) {
                     return response;
                 }
                 reason = "returned HTTP 401 Unauthorized";
                 initialDelay = INITIAL_UNAUTHORIZED_RETRY_DELAY_MILLISECONDS;
             } catch (PlaywrightException failure) {
+                checkStop();
                 if (attempt == MAX_REQUEST_RETRIES) {
                     throw failure;
                 }
@@ -841,7 +1027,7 @@ public class FetchAds {
             logger.log(WARNING, "eMAG Ads request %s for %s. Retrying after %d s; retries remaining=%d."
                     .formatted(reason, url, retryDelay / 1_000, MAX_REQUEST_RETRIES - attempt));
             try {
-                sleeper.sleep(retryDelay);
+                waitWithCheckpoint(retryDelay, sleeper);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new RuntimeException(
@@ -853,12 +1039,43 @@ public class FetchAds {
     }
 
     private static HttpResult fetchOnce(Page page, String url) {
+        checkStop();
         var response = page.request().get(url);
         try {
+            checkStop();
             return new HttpResult(response.ok(), response.status(), response.statusText(), response.text());
         } finally {
             response.dispose();
         }
+    }
+
+    static void waitForDashboard(double fromSeconds, double toSeconds) {
+        if (!hasStopCheckpoint()) {
+            randomWait(fromSeconds, toSeconds);
+            return;
+        }
+        var delay = (long) (ThreadLocalRandom.current().nextDouble(fromSeconds, toSeconds) * 1_000);
+        try {
+            waitWithCheckpoint(delay, Thread::sleep);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Interrupted during eMAG dashboard wait.", e);
+        }
+    }
+
+    private static void waitWithCheckpoint(long delay, Sleeper sleeper) throws InterruptedException {
+        var checkpoint = stopCheckpoint.orElse(noStopCheckpoint);
+        if (checkpoint == noStopCheckpoint) {
+            sleeper.sleep(delay);
+            return;
+        }
+        while (delay > 0) {
+            checkpoint.run();
+            var interval = Math.min(delay, STOP_CHECK_INTERVAL_MILLISECONDS);
+            sleeper.sleep(interval);
+            delay -= interval;
+        }
+        checkpoint.run();
     }
 
     private static <T, R extends AdsResponse> DownloadedPage<T> decodePage(
@@ -929,30 +1146,31 @@ public class FetchAds {
      * @param user user information needed for the login.
      */
     private static void login(Page page, UserPassword user) {
+        checkStop();
         page.navigate("https://auth.emag.net/login");
-        randomWait(1.0, 2.0);
+        waitForDashboard(1.0, 2.0);
         page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Enter your username or e-mail")).dblclick();
-        randomWait(1.0, 1.5);
+        waitForDashboard(1.0, 1.5);
         page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Enter your username or e-mail")).fill(user.getUsername());
-        randomWait(1.0, 1.5);
+        waitForDashboard(1.0, 1.5);
         page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Next")).click();
-        randomWait(1.0, 1.5);
+        waitForDashboard(1.0, 1.5);
         page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Enter your password")).click();
-        randomWait(1.0, 1.5);
+        waitForDashboard(1.0, 1.5);
         page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Enter your password")).fill(user.getPassword());
-        randomWait(1.0, 1.5);
+        waitForDashboard(1.0, 1.5);
         page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Login")).click();
-        randomWait(2.0, 7.0);
+        waitForDashboard(2.0, 7.0);
         page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Introdu OTP")).click();
-        randomWait(1.0, 2.0);
+        waitForDashboard(1.0, 2.0);
         page.getByRole(AriaRole.TEXTBOX, new Page.GetByRoleOptions().setName("Introdu OTP")).fill(genOTP(user.getOtpAuth()));
-        randomWait(1.0, 1.5);
+        waitForDashboard(1.0, 1.5);
         page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Logare")).click();
-        randomWait(2.0, 3.0);
+        waitForDashboard(2.0, 3.0);
         page.navigate("https://marketplace.emag.ro/dashboard");
-        randomWait(2.0, 3.0);
+        waitForDashboard(2.0, 3.0);
         page.navigate("https://advertising.emag.net/");
-        randomWait(5.0, 8.0);
+        waitForDashboard(5.0, 8.0);
     }
 
 

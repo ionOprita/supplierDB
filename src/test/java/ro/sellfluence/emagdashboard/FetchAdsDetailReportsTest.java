@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,6 +50,53 @@ class FetchAdsDetailReportsTest {
         assertEquals(List.of(report(1), report(3)), persisted);
         assertEquals(skipped(2) + "\n" + skipped(4), failure.getMessage());
         assertNull(failure.getCause(), "Completing with gaps is still a task failure");
+    }
+
+    @Test
+    void stopAfterAnUnauthorizedReportDiscardsTheUnwrittenDayAndPreservesTheStopOutcome() {
+        var progress = new FetchAds.DetailFetchProgress();
+        var visited = new ArrayList<Integer>();
+        var persisted = new ArrayList<AdsAdsetReport<String>>();
+        var stopped = new CancellationException("Stop requested");
+
+        var result = assertThrows(CancellationException.class, () -> FetchAds.withStopCheckpoint(
+                () -> {
+                    if (visited.size() == 2) throw stopped;
+                }, () -> progress.run(() -> transfer(List.of(1, 2, 3), key -> {
+                    visited.add(key);
+                    if (key == 2) {
+                        throw new FetchAds.UnauthorizedException("https://advertising.emag.net/report/2");
+                    }
+                    return List.of(report(key));
+                }, persisted::addAll, progress))));
+
+        assertSame(stopped, result);
+        assertEquals(List.of(1, 2), visited);
+        assertTrue(persisted.isEmpty());
+
+        var retry = new FetchAds.DetailFetchProgress();
+        retry.run(() -> transfer(List.of(1, 2, 3), key -> List.of(report(key)), persisted::addAll, retry));
+        assertEquals(List.of(report(1), report(2), report(3)), persisted);
+    }
+
+    @Test
+    void aStopDuringRetryBackoffEndsTheWaitAndPreventsAnotherRequest() {
+        var requests = new ArrayList<String>();
+        var waits = new ArrayList<Long>();
+        var stopped = new CancellationException("Stop requested");
+        var url = "https://advertising.emag.net/report";
+
+        var result = assertThrows(CancellationException.class, () -> FetchAds.withStopCheckpoint(
+                () -> {
+                    if (!waits.isEmpty()) throw stopped;
+                }, () -> FetchAds.fetchWithRetry(url, request -> {
+                    requests.add(request);
+                    return new FetchAds.HttpResult(false, 401, "Unauthorized", "");
+                }, waits::add, true)));
+
+        assertSame(stopped, result);
+        assertEquals(List.of(url), requests);
+        assertEquals(List.of(250L), waits);
     }
 
     @Test

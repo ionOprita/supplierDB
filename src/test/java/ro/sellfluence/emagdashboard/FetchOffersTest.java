@@ -17,6 +17,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -121,6 +122,18 @@ class FetchOffersTest {
                 "{\"data\":{\"offers\":{\"items\":[],\"totalNumberOfItems\":0}}}", disposed));
 
         assertEquals(0, response.data().offers().totalNumberOfItems());
+        assertTrue(disposed.get());
+    }
+
+    @Test
+    void disposesTheResponseWhenThePostRequestCheckpointStops() {
+        var disposed = new AtomicBoolean();
+        var stopped = new IllegalStateException("Stop requested");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> FetchOffers.decodeResponse(
+                httpResponse(200, "not JSON", disposed), () -> { throw stopped; }));
+
+        assertSame(stopped, thrown);
         assertTrue(disposed.get());
     }
 
@@ -238,6 +251,67 @@ class FetchOffersTest {
 
         assertSame(failure, thrown);
         assertFalse(stored.get());
+    }
+
+    @Test
+    void discardsAnInterruptedPaginationAndPublishesOnlyTheCompleteRetry() {
+        var pages = new ArrayList<Integer>();
+        var snapshots = new ArrayList<List<Offer>>();
+        var stopOnSecondPage = new AtomicBoolean(true);
+        var stopRequested = new AtomicBoolean();
+        var stopped = new IllegalStateException("Stop requested");
+        Runnable checkpoint = () -> {
+            if (stopRequested.get()) {
+                throw stopped;
+            }
+        };
+        Supplier<OffersResponse> fetch = () -> FetchOffers.getOffers(pageNumber -> {
+            pages.add(pageNumber);
+            if (pageNumber == 0) {
+                return page(26, 0, 25);
+            }
+            stopRequested.set(stopOnSecondPage.get());
+            return page(26, 25, 26);
+        }, checkpoint);
+        FetchOffers.SnapshotStore store = (vendor, date, data, fetchedAt) -> {
+            snapshots.add(data.offers().items());
+            return data.offers().items().size();
+        };
+
+        var thrown = assertThrows(IllegalStateException.class,
+                () -> FetchOffers.transferOffersToDB(vendorId, clock, fetch, store, checkpoint));
+        assertSame(stopped, thrown);
+        assertEquals(List.of(0, 1), pages);
+        assertTrue(snapshots.isEmpty());
+
+        stopOnSecondPage.set(false);
+        stopRequested.set(false);
+        FetchOffers.transferOffersToDB(vendorId, clock, fetch, store, checkpoint);
+
+        assertEquals(List.of(0, 1, 0, 1), pages);
+        assertEquals(1, snapshots.size());
+        assertEquals(26, snapshots.getFirst().size());
+        assertEquals("offer_25", snapshots.getFirst().getLast().id());
+    }
+
+    @Test
+    void checksForAStopBeforeReplacingTheDailySnapshot() {
+        var fetched = new AtomicBoolean();
+        var stopped = new IllegalStateException("Stop requested");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> FetchOffers.transferOffersToDB(
+                vendorId, clock, () -> {
+                    fetched.set(true);
+                    return page(1, 0, 1);
+                }, (vendor, date, data, fetchedAt) -> {
+                    throw new AssertionError("A stopped attempt cannot replace the snapshot");
+                }, () -> {
+                    if (fetched.get()) {
+                        throw stopped;
+                    }
+                }));
+
+        assertSame(stopped, thrown);
     }
 
     @Test

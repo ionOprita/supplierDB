@@ -32,8 +32,8 @@ import java.util.logging.Logger;
 
 import static java.util.logging.Level.INFO;
 import static java.util.logging.Level.SEVERE;
+import static ro.sellfluence.emagdashboard.FetchAds.waitForDashboard;
 import static ro.sellfluence.emagdashboard.FetchAds.withPlaywrightSession;
-import static ro.sellfluence.support.UsefulMethods.randomWait;
 
 public class FetchOffers {
     private static final Logger logger = Logs.getConsoleAndFileLogger("FetchOffers", INFO, 10, 100_000);
@@ -64,13 +64,14 @@ public class FetchOffers {
         );
     }
 
-    static OffersResponse getOffers(Page page) {
+    private static OffersResponse getOffers(Page page, Runnable checkpoint) {
+        checkpoint.run();
         page.navigate("https://marketplace.emag.ro/offers/list");
-        randomWait(4.0, 6.0);
-        return getOffers(pageNumber -> getOffersPage(page, pageNumber));
+        waitForDashboard(4.0, 6.0);
+        return getOffers(pageNumber -> getOffersPage(page, pageNumber, checkpoint), checkpoint);
     }
 
-    private static OffersResponse getOffersPage(Page page, int pageNumber) {
+    private static OffersResponse getOffersPage(Page page, int pageNumber, Runnable checkpoint) {
         var query = """
                 query offers($filters: OfferFilterInput!) {
                   offers(filters: $filters) {
@@ -202,11 +203,17 @@ public class FetchOffers {
         );
 
         logger.log(INFO, "Fetching offers page " + pageNumber);
-        return decodeResponse(sendGraphQLRequest(page, "offers", query, variables));
+        checkpoint.run();
+        return decodeResponse(sendGraphQLRequest(page, "offers", query, variables), checkpoint);
     }
 
     static OffersResponse decodeResponse(APIResponse response) {
+        return decodeResponse(response, () -> {});
+    }
+
+    static OffersResponse decodeResponse(APIResponse response, Runnable checkpoint) {
         try {
+            checkpoint.run();
             if (response.status() != 200) {
                 throw new IllegalStateException("eMAG offers request failed with HTTP %d %s."
                         .formatted(response.status(), response.statusText()));
@@ -231,11 +238,18 @@ public class FetchOffers {
 
     /** Fetch every page before exposing a snapshot that can replace existing daily data. */
     static OffersResponse getOffers(IntFunction<OffersResponse> fetchPage) {
+        return getOffers(fetchPage, () -> {});
+    }
+
+    static OffersResponse getOffers(IntFunction<OffersResponse> fetchPage, Runnable checkpoint) {
         var items = new ArrayList<Offer>();
         var ids = new HashSet<String>();
         Integer expectedTotal = null;
         for (int pageNumber = 0; ; pageNumber++) {
-            var offers = requireOffers(fetchPage.apply(pageNumber));
+            checkpoint.run();
+            var response = fetchPage.apply(pageNumber);
+            checkpoint.run();
+            var offers = requireOffers(response);
             if (expectedTotal == null) {
                 expectedTotal = offers.totalNumberOfItems();
             } else if (!expectedTotal.equals(offers.totalNumberOfItems())) {
@@ -275,8 +289,13 @@ public class FetchOffers {
 
     /** Fetch the vendor's current offers and replace its snapshot for the fetch date. */
     public static void fetchOffers(String alias, EmagMirrorDB mirrorDB, Clock clock) {
+        fetchOffers(alias, mirrorDB, clock, () -> {});
+    }
+
+    public static void fetchOffers(String alias, EmagMirrorDB mirrorDB, Clock clock, Runnable checkpoint) {
         Objects.requireNonNull(mirrorDB);
         Objects.requireNonNull(clock);
+        checkpoint.run();
         if (Boolean.parseBoolean(System.getProperty("ads.offline", "false"))) {
             throw new IllegalStateException("Offers snapshots require a live fetch; ads.offline must be false.");
         }
@@ -287,7 +306,8 @@ public class FetchOffers {
             throw new IllegalStateException("Cannot resolve the offers vendor for account " + alias + ".", exception);
         }
         withPlaywrightSession(alias, (page, _) -> transferOffersToDB(
-                vendorId, clock, () -> getOffers(page), mirrorDB::storeOffersSnapshot));
+                vendorId, clock, () -> getOffers(page, checkpoint), mirrorDB::storeOffersSnapshot, checkpoint
+        ), checkpoint);
     }
 
     @FunctionalInterface
@@ -296,6 +316,12 @@ public class FetchOffers {
     }
 
     static void transferOffersToDB(UUID vendorId, Clock clock, Supplier<OffersResponse> fetch, SnapshotStore store) {
+        transferOffersToDB(vendorId, clock, fetch, store, () -> {});
+    }
+
+    static void transferOffersToDB(UUID vendorId, Clock clock, Supplier<OffersResponse> fetch, SnapshotStore store,
+                                   Runnable checkpoint) {
+        checkpoint.run();
         var response = fetch.get();
         var offers = requireOffers(response);
         if (offers.items().size() != offers.totalNumberOfItems()) {
@@ -303,6 +329,7 @@ public class FetchOffers {
         }
         var fetchedAt = clock.instant();
         var fetchDate = fetchedAt.atZone(ZoneId.of("Europe/Bucharest")).toLocalDate();
+        checkpoint.run();
         try {
             var rows = store.store(vendorId, fetchDate, response.data(), fetchedAt);
             logger.log(INFO, "Stored %d offers for %s (vendor %s).".formatted(rows, fetchDate, vendorId));

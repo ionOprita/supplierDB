@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -205,13 +206,84 @@ class FetchAdsUnauthorizedTest {
         assertEquals(campaignPage(2), Files.readString(pagePath(2)));
     }
 
+    @Test
+    void stoppedReportRejectsOfflineReadAndRefreshesEveryPageOnRetry() throws IOException {
+        var requestedUrls = new ArrayList<String>();
+        var stopped = new CancellationException("Stop after the first page commits to cache");
+
+        var failure = assertThrows(CancellationException.class, () -> FetchAds.withStopCheckpoint(() -> {
+            if (Files.exists(pagePath(1))) throw stopped;
+        }, () -> downloadPageNumbers(url -> {
+            requestedUrls.add(url);
+            return SUCCESS;
+        })));
+
+        assertSame(stopped, failure);
+        assertEquals(List.of(pageUrl(1)), requestedUrls);
+        assertEquals(campaignPage(1), Files.readString(pagePath(1)));
+        assertFalse(Files.exists(pagePath(2)));
+        assertThrows(IllegalStateException.class, () -> downloadPageNumbers(true, url -> {
+            throw new AssertionError("Offline mode must not fetch " + url);
+        }));
+
+        requestedUrls.clear();
+        var refreshed = downloadPageNumbers(url -> {
+            requestedUrls.add(url);
+            return new FetchAds.HttpResult(true, 200, "OK", campaignPage(requestedUrls.size()));
+        });
+
+        assertEquals(List.of(pageUrl(1), pageUrl(2)), requestedUrls);
+        assertEquals(List.of(1, 2), refreshed);
+        assertEquals(List.of(1, 2), downloadPageNumbers(true, url -> {
+            throw new AssertionError("A completed report must be available offline");
+        }));
+    }
+
+    @Test
+    void checkpointEnabledRunRefreshesPartialCacheAsAUnit() throws IOException {
+        Files.writeString(pagePath(1), campaignPage(1));
+        var requestedUrls = new ArrayList<String>();
+        var reports = new ArrayList<List<Integer>>();
+
+        FetchAds.withStopCheckpoint(() -> {}, () -> reports.add(downloadPageNumbers(url -> {
+            requestedUrls.add(url);
+            return new FetchAds.HttpResult(true, 200, "OK", campaignPage(requestedUrls.size()));
+        })));
+
+        assertEquals(List.of(pageUrl(1), pageUrl(2)), requestedUrls);
+        assertEquals(List.of(List.of(1, 2)), reports);
+        FetchAds.withStopCheckpoint(() -> {}, () ->
+                assertEquals(List.of(1, 2), downloadPageNumbers(url -> {
+                    throw new AssertionError("A complete cache must not fetch " + url);
+                })));
+    }
+
+    @Test
+    void pageCountChangeDoesNotPublishACompleteCache() {
+        var failure = assertThrows(IllegalStateException.class, () -> FetchAds.withStopCheckpoint(() -> {},
+                () -> downloadPageNumbers(url -> {
+                    var body = url.equals(pageUrl(1)) ? campaignPage(1)
+                            : campaignPage(2).replace("\"pageCount\": 2", "\"pageCount\": 1");
+                    return new FetchAds.HttpResult(true, 200, "OK", body);
+                })));
+
+        assertTrue(failure.getMessage().contains("page count changed"));
+        assertThrows(IllegalStateException.class, () -> downloadPageNumbers(true, url -> {
+            throw new AssertionError("Offline mode must not fetch " + url);
+        }));
+    }
+
     private List<Integer> downloadPageNumbers(FetchAds.HttpFetcher fetcher) {
+        return downloadPageNumbers(false, fetcher);
+    }
+
+    private List<Integer> downloadPageNumbers(boolean offline, FetchAds.HttpFetcher fetcher) {
         return FetchAds.downloadPages(
                 page -> new URIBuilder(URI.create(URL)).setParameter("page", Integer.toString(page)),
                 this::pagePath,
                 AdsCampaignsResponse.class,
                 response -> List.of(response.meta.page()),
-                false,
+                offline,
                 fetcher
         );
     }

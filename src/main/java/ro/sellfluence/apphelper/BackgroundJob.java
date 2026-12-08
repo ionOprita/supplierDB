@@ -380,35 +380,35 @@ public class BackgroundJob {
     private static void addDashboardTasks(List<TaskDefinition> definitions, EmagMirrorDB db, Clock clock, String alias) {
         final var lane = emagDashboardLane + ":" + alias;
         // Offers have priority when due, while sharing the account's serial lane prevents overlapping logins.
-        definitions.add(offersTask(alias, () -> FetchOffers.fetchOffers(alias, db, clock)));
+        definitions.add(offersTask(alias, checkpoint -> FetchOffers.fetchOffers(alias, db, clock, checkpoint)));
         var campaignsTaskName = adsCampaignsTaskName(alias);
         definitions.add(adsTask(
                 campaignsTaskName,
                 lane,
                 null,
                 clock,
-                (startDate, endDate) -> FetchAds.fetchAdsAndCampaigns(alias, db, startDate, endDate)
+                (startDate, endDate, checkpoint) -> FetchAds.fetchAdsAndCampaigns(alias, db, startDate, endDate, checkpoint)
         ));
         definitions.add(adsTask(
                 "Fetch Ads keywords for " + alias,
                 lane,
                 campaignsTaskName,
                 clock,
-                (startDate, endDate) -> FetchAds.fetchKeywords(alias, db, startDate, endDate)
+                (startDate, endDate, checkpoint) -> FetchAds.fetchKeywords(alias, db, startDate, endDate, checkpoint)
         ));
         definitions.add(adsTask(
                 "Fetch Ads search phrases for " + alias,
                 lane,
                 campaignsTaskName,
                 clock,
-                (startDate, endDate) -> FetchAds.fetchSearchPhrases(alias, db, startDate, endDate)
+                (startDate, endDate, checkpoint) -> FetchAds.fetchSearchPhrases(alias, db, startDate, endDate, checkpoint)
         ));
         definitions.add(adsTask(
                 "Fetch Ads targeted products for " + alias,
                 lane,
                 campaignsTaskName,
                 clock,
-                (startDate, endDate) -> FetchAds.fetchTargetedProducts(alias, db, startDate, endDate)
+                (startDate, endDate, checkpoint) -> FetchAds.fetchTargetedProducts(alias, db, startDate, endDate, checkpoint)
         ));
         definitions.add(new TaskDefinition(
                 "Delete cached files for " + alias,
@@ -425,7 +425,7 @@ public class BackgroundJob {
         return "Fetch Ads campaigns and ad sets for " + alias;
     }
 
-    static TaskDefinition offersTask(String alias, CheckedAction action) {
+    static TaskDefinition offersTask(String alias, StoppableAction action) {
         return new TaskDefinition(
                 "Fetch offers for " + alias,
                 emagDashboardLane + ":" + alias,
@@ -433,6 +433,7 @@ public class BackgroundJob {
                 executeHourly,
                 runAlways,
                 null,
+                true,
                 action
         );
     }
@@ -452,7 +453,7 @@ public class BackgroundJob {
 
     @FunctionalInterface
     interface DateRangeAction {
-        void run(LocalDate startDate, LocalDate endDate) throws Exception;
+        void run(LocalDate startDate, LocalDate endDate, Runnable checkpoint) throws Exception;
     }
 
     static TaskDefinition adsTask(
@@ -469,9 +470,10 @@ public class BackgroundJob {
                 executeHourly,
                 runOnlyInTheMorning,
                 prerequisiteTaskName,
-                () -> {
+                true,
+                checkpoint -> {
                     var endDate = LocalDate.now(clock);
-                    action.run(endDate.minusDays(31), endDate);
+                    action.run(endDate.minusDays(31), endDate, checkpoint);
                 }
         );
     }

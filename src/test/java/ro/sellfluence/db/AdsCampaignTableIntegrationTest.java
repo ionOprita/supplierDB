@@ -141,6 +141,33 @@ class AdsCampaignTableIntegrationTest {
     }
 
     @Test
+    void retryingAnOverlappingWindowUpdatesCommittedAdsReportsWithoutDuplicatingRows() throws SQLException {
+        writeDashboardReports(snapshot(FIRST_DAY, "Before stop", 2));
+        db.commit();
+        var existingPhraseId = phraseId(firstVendor);
+
+        writeDashboardReports(snapshot(FIRST_DAY, "Retried", 5));
+        writeDashboardReports(snapshot(SECOND_DAY, "New day", 8));
+        db.commit();
+
+        for (var table : ADS_TABLES) {
+            assertEquals(2, rowCount(table), table);
+        }
+        assertEquals(existingPhraseId, phraseId(firstVendor, FIRST_DAY));
+        assertReportValues(firstVendor, AdsReportPeriod.singleDay(FIRST_DAY), "Retried", 5);
+        assertReportValues(firstVendor, AdsReportPeriod.singleDay(SECOND_DAY), "New day", 8);
+    }
+
+    private void writeDashboardReports(AdsCampaignSnapshot snapshot) throws SQLException {
+        AdsCampaignTable.upsertCampaignsAndAdsets(db, firstVendor, List.of(snapshot));
+        var key = new AdsAdsetKey(firstVendor, snapshot.reportDate(), CAMPAIGN_ID, ADSET_ID);
+        var adset = snapshot.adSets().getFirst();
+        AdsCampaignTable.upsertKeywordReports(db, List.of(new AdsAdsetReport<>(key, adset.keywords())));
+        AdsCampaignTable.upsertSearchPhraseReports(db, List.of(new AdsAdsetReport<>(key, adset.searchPrases())));
+        AdsCampaignTable.upsertTargetedProductReports(db, List.of(new AdsAdsetReport<>(key, adset.targetedProducts())));
+    }
+
+    @Test
     void periodTotalsAndLatestNamesAreComputedWithinEachVendor() throws SQLException {
         AdsCampaignTable.upsertCampaigns(db, firstVendor, List.of(
                 snapshot(FIRST_DAY, "First old", 2), snapshot(SECOND_DAY, "First latest", 3)
@@ -259,8 +286,13 @@ class AdsCampaignTableIntegrationTest {
     }
 
     private long phraseId(UUID vendor) throws SQLException {
-        try (var s = db.prepareStatement("SELECT id FROM ads_search_phrase WHERE vendor_id = ?")) {
+        return phraseId(vendor, FIRST_DAY);
+    }
+
+    private long phraseId(UUID vendor, LocalDate date) throws SQLException {
+        try (var s = db.prepareStatement("SELECT id FROM ads_search_phrase WHERE vendor_id = ? AND report_date = ?")) {
             s.setObject(1, vendor);
+            s.setObject(2, date);
             try (var rs = s.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);

@@ -183,7 +183,7 @@ class BackgroundJobTest {
         var executor = new HoldingExecutor();
         var definition = BackgroundJob.adsTask(
                 "ads", "ads:sellfusion", null, clockAt(now),
-                (startDate, endDate) -> dateRange.set(List.of(startDate, endDate))
+                (startDate, endDate, _) -> dateRange.set(List.of(startDate, endDate))
         );
         var job = new BackgroundJob(new FakeTaskStore(), executor, clockAt(now), List.of(definition));
 
@@ -565,7 +565,7 @@ class BackgroundJobTest {
         var failure = new AdsPartialFailureException(issues, new IllegalStateException("HTTP 401"));
         var started = NOW.withHour(3);
         var definition = BackgroundJob.adsTask(
-                "ads", "ads:sellfusion", null, clockAt(started), (_, _) -> {
+                "ads", "ads:sellfusion", null, clockAt(started), (_, _, _) -> {
                     throw failure;
                 }
         );
@@ -647,15 +647,54 @@ class BackgroundJobTest {
     }
 
     @Test
-    void offersAreEligibleAllDayButWaitAnHourFromStartAfterSuccessOrFailure() {
-        var definition = BackgroundJob.offersTask("sellfusion", () -> {});
+    void allDashboardFetchesAcceptIndividualStopsWithCacheCleanupOutsideTheDashboardLane() {
+        var definitions = BackgroundJob.dashboardTaskDefinitions(null, clockAt(NOW), List.of("sellfusion", "second"));
+        var executor = new HoldingExecutor();
+        var store = new FakeTaskStore();
+        var job = new BackgroundJob(store, executor, clockAt(NOW), definitions);
+        var dashboardFetches = definitions.stream()
+                .filter(definition -> !definition.lane().equals(BackgroundJob.localLane))
+                .map(BackgroundJob.TaskDefinition::name).toList();
+
+        assertEquals(10, dashboardFetches.size());
+        assertEquals(dashboardFetches, job.stoppableTaskNames());
+        assertEquals(BackgroundJob.StopResult.UNKNOWN_TASK, job.requestStop("Delete cached files for sellfusion"));
+
+        for (var taskName : dashboardFetches) {
+            assertEquals(ACCEPTED, job.requestRun(taskName).status());
+            assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(taskName));
+            assertEquals(List.of(taskName), job.stoppingTaskNames());
+            executor.runAll();
+            assertEquals("Stopped on request.", store.completedTaskErrors.get(taskName));
+            assertTrue(job.stoppingTaskNames().isEmpty());
+        }
+        assertTrue(store.completedTaskExceptions.isEmpty());
+    }
+
+    @Test
+    void stoppedAdsCampaignFetchRetriesAfterAnHourWithinTheMorningWindow() {
+        var now = NOW.withHour(3);
+        var definition = BackgroundJob.dashboardTaskDefinitions(null, clockAt(now), List.of("sellfusion")).get(1);
+        var stopped = completedAttempt(definition.name(), now, now.plusMinutes(5), "Stopped on request.");
+        assertEligibleAt(definition, stopped, now.plusHours(1).minusNanos(1), false);
+        assertEligibleAt(definition, stopped, now.plusHours(1), true);
+
+        var lateStart = now.withHour(6).withMinute(30);
+        var stoppedLate = completedAttempt(definition.name(), lateStart, lateStart.plusMinutes(5), "Stopped on request.");
+        assertEligibleAt(definition, stoppedLate, lateStart.plusHours(1), false);
+        assertEligibleAt(definition, stoppedLate, lateStart.plusDays(1).withHour(0).withMinute(0), true);
+    }
+
+    @Test
+    void offersAreEligibleAllDayButWaitAnHourFromStartAfterSuccessFailureOrStop() {
+        var definition = BackgroundJob.offersTask("sellfusion", _ -> {});
         for (var hour : List.of(0, 7, 14, 23)) {
             var now = NOW.withHour(hour);
             var firstRun = new HoldingExecutor();
             new BackgroundJob(new FakeTaskStore(), firstRun, clockAt(now), List.of(definition)).performWork();
             assertEquals(1, firstRun.queuedCount(), "Offers should be eligible at hour " + hour);
 
-            for (var error : List.of("", "login failed")) {
+            for (var error : List.of("", "login failed", "Stopped on request.")) {
                 var store = new FakeTaskStore();
                 var lastAttempt = now.minusMinutes(59);
                 store.put(completedAttempt(definition.name(), lastAttempt, lastAttempt.plusMinutes(5), error));
@@ -799,7 +838,7 @@ class BackgroundJobTest {
                 reviewTask,
                 task("orders", BackgroundJob.emagApiLane, () -> {}),
                 task("sheets", BackgroundJob.googleApiLane, () -> {}),
-                BackgroundJob.offersTask("sellfusion", () -> {})
+                BackgroundJob.offersTask("sellfusion", _ -> {})
         ));
         assertEquals(BackgroundJob.PauseResult.UPDATED, job.setTaskPaused(reviewTask.name(), true));
 
@@ -810,7 +849,7 @@ class BackgroundJobTest {
         assertEquals(4, activeTasks(job).size());
         assertEquals(reviewTask.name(), activeTasks(job).get(BackgroundJob.emagReviewsLane));
         assertEquals(BUSY, job.requestRun(reviewTask.name()).status());
-        assertEquals(List.of(reviewTask.name()), job.stoppableTaskNames());
+        assertTrue(job.stoppableTaskNames().contains(reviewTask.name()));
 
         assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(reviewTask.name()));
         assertEquals(List.of(reviewTask.name()), job.stoppingTaskNames());
@@ -995,7 +1034,7 @@ class BackgroundJobTest {
     private static int adsSubmissionsAt(LocalDateTime now) {
         var executor = new HoldingExecutor();
         var clock = clockAt(now);
-        var definition = BackgroundJob.adsTask("ads", "ads:sellfusion", null, clock, (_, _) -> {
+        var definition = BackgroundJob.adsTask("ads", "ads:sellfusion", null, clock, (_, _, _) -> {
         });
         new BackgroundJob(new FakeTaskStore(), executor, clock, List.of(definition)).performWork();
         return executor.queuedCount();
