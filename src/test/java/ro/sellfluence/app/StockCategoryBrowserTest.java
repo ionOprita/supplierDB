@@ -105,6 +105,7 @@ class StockCategoryBrowserTest {
             page.navigate("https://stock.test" + PAGE);
             assertThat(page.locator("#scFrom")).hasValue("2026-09");
             assertThat(page.locator("#scTo")).hasValue("2027-06");
+            assertThat(page.locator(".sc-controls").getByText("Perioadă", new Locator.GetByTextOptions().setExact(true))).isHidden();
             assertThat(page.locator("#scView, .sc-sheet, .sc-help")).hasCount(0);
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).isVisible();
             var incoming = cell(page, "PNK1", "2027-05", "stockEom");
@@ -112,7 +113,11 @@ class StockCategoryBrowserTest {
             assertThat(incoming).containsText("Intrări 50 buc.");
             assertThat(page.locator("thead th[data-month]")).hasCount(10);
             var arrivalMonth = page.locator("thead th[data-month='2027-05']");
-            assertThat(arrivalMonth).containsText("Import");
+            assertThat(arrivalMonth.locator("small")).hasText("+50 buc.");
+            assertThat(arrivalMonth.locator("small")).hasAttribute("title", Pattern.compile("Intrări din importuri"));
+            assertThat(page.locator("thead")).not().containsText("Import");
+            assertThat(page.locator("thead th[data-month='2027-04']")).hasText("aprilie 2027");
+            assertThat(page.locator("#scProducts")).not().containsText("Intrări 0 buc.");
             assertStockColours(page, arrivalMonth);
             assertNull(cell(page, "PNK2", "2027-05", "stockEom").getAttribute("data-import"));
             assertThat(cell(page, "PNK1", "2027-02", "stockEom")).hasAttribute("data-stock-state", "depleted");
@@ -130,10 +135,12 @@ class StockCategoryBrowserTest {
             assertCategoryIndicators(page);
             assertThat(sales.locator(".sc-formula")).hasText("Vânzări estimate · 60 buc.");
             assertThat(sales.locator(".sc-formula")).hasAttribute("title", Pattern.compile("27 × 200 / 90"));
-            assertCollapsibleReadOnlySummary(page);
+            assertThat(cell(page, "PNK2", "2027-01", "stockEom").locator(".sc-formula"))
+                    .hasText("Vânzări estimate · 40 buc.");
+            assertThat(cell(page, "PNK2", "2027-02", "stockEom").locator(".sc-formula"))
+                    .hasText("Vânzări estimate · 41 buc.");
             incoming.locator(".sc-import-details summary").click();
-            var importButton = incoming.locator(".sc-edit-base");
-            importButton.click();
+            incoming.locator(".sc-edit-base").click();
             assertThat(page.locator("#scImportQty")).hasValue("50");
             page.locator("#scImportQty").fill("0");
             page.locator("#scImportSave").click();
@@ -142,10 +149,11 @@ class StockCategoryBrowserTest {
             assertEquals("2027-05", planned.get().get("month").getAsString());
             assertEquals(0, planned.get().get("plannedImports").getAsInt());
             assertNull(incoming.getAttribute("data-import"));
+            assertThat(incoming.locator(".sc-import-details")).hasCount(0);
+            assertThat(arrivalMonth).hasText("mai 2027");
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "deficit");
             assertThat(cell(page, "PNK2", "2027-05", "stockEom")).hasAttribute("data-stock-state", "available");
-            importButton.click();
-            assertThat(page.locator("#scImportQty")).hasValue("0");
+            openBaseFromEmptyMonth(page, incoming);
             conflict.set(true);
             page.locator("#scImportQty").fill("28");
             page.locator("#scImportSave").click();
@@ -153,13 +161,13 @@ class StockCategoryBrowserTest {
             assertThat(page.locator("#scImportQty")).hasValue("28");
             assertThat(page.locator("#scImportSave")).isDisabled();
             page.locator("#scImportReload").click();
-            importButton.click();
-            assertThat(page.locator("#scImportQty")).hasValue("0");
+            openBaseFromEmptyMonth(page, incoming);
             page.locator("#scImportReset").click();
             assertThat(incoming).hasAttribute("data-import", "true");
             assertTrue(planned.get().get("plannedImports").isJsonNull());
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "low");
             assertShipments(page, incoming, shipments);
+            assertThat(arrivalMonth.locator("small")).hasText("+440 buc.");
             assertThat(cell(page, "PNK1", "2026-11", "stockEom")).containsText("Vânzări finalizate · 27 buc.");
             assertThat(cell(page, "PNK2", "2026-11", "stockEom")).containsText("Vânzări finalizate · 0 buc.");
             var closing = cell(page, "PNK2", "2026-11", "stockEom");
@@ -195,9 +203,18 @@ class StockCategoryBrowserTest {
         assertThat(input).hasValue(value);
     }
 
+    private static void openBaseFromEmptyMonth(Page page, Locator cell) {
+        cell.locator(".sc-edit-import").click();
+        assertThat(page.locator("#scShipmentBase")).hasText("Modifică baza");
+        page.locator("#scShipmentBase").click();
+        assertThat(page.locator("#scShipmentDialog")).isHidden();
+        assertThat(page.locator("#scImportQty")).hasValue("0");
+    }
+
     private static void assertCategoryIndicators(Page page) {
         var totals = page.locator(".sc-totals");
-        assertThat(totals.locator("[data-metric='actualSales'], [data-metric='usedSales'], details")).hasCount(0);
+        assertThat(totals.locator("[data-metric='actualSales'], [data-metric='usedSales'], [data-metric='imports'], details")).hasCount(0);
+        assertThat(totals).not().containsText("Intrări din importuri");
         assertThat(totals.locator("tr:has([data-metric='stockEom']) th")).hasText("Stoc total");
         var market = totals.locator("tr:has([data-metric='marketUnits'])");
         assertThat(market.locator("th")).hasText("Piață");
@@ -208,7 +225,13 @@ class StockCategoryBrowserTest {
         assertThat(share.locator("[data-month='2026-11']")).hasText("30 %");
         assertThat(share.locator("[data-month='2026-10']")).hasText("0 %");
         assertThat(share.locator("[data-month='2026-09']")).hasText("—");
-        assertThat(share.locator("[data-month='2027-01']")).hasText("—");
+        var january = share.locator("[data-month='2027-01']");
+        // Use the adjusted 30 units for the trimmer and the unrounded 40.25 for the shaver.
+        assertThat(january).hasText("≈ 43,63 %");
+        assertThat(january).hasAttribute("title", Pattern.compile("estimat", Pattern.CASE_INSENSITIVE));
+        assertThat(share.locator("[data-month='2027-03']")).hasText("—"); // Zero market volume.
+        assertThat(share.locator("[data-month='2027-04']")).hasText("≈ 0 %");
+        assertThat(share.locator("[data-month='2027-06']")).hasText("—"); // Missing demand for one product.
         var trimmer = cell(page, "PNK1", "2027-01", "stockEom");
         var shaver = cell(page, "PNK2", "2027-01", "stockEom");
         assertThat(trimmer.locator(".sc-stock-value")).hasText("5");
@@ -224,27 +247,47 @@ class StockCategoryBrowserTest {
         for (String button : List.of(".sc-edit-closing", ".sc-edit", ".sc-edit-import")) {
             assertThat(product.locator(button)).hasAttribute("title", Pattern.compile(".+"));
         }
+        var stockTitle = Pattern.compile("stoc(ul)? final", Pattern.CASE_INSENSITIVE);
+        assertThat(product.locator(".sc-stock-value")).hasAttribute("title", stockTitle);
+        var productName = page.locator("tr:has(td[data-pnk='PNK1']) th[scope='row']");
+        assertThat(productName).containsText("Trimmer");
+        assertThat(productName).containsText("PNK1");
+        assertThat(productName).not().containsText("Sellfusion");
+        assertThat(toggle).hasText("View simplificat");
         assertThat(toggle).hasAttribute("aria-expanded", "true");
         toggle.press("Enter");
+        assertThat(toggle).hasText("View detaliat");
         assertThat(toggle).hasAttribute("aria-expanded", "false");
         assertThat(totals).isHidden();
-        assertThat(page.locator(".sc-legend")).isHidden();
-        assertThat(product).containsText("Vânzări finalizate · 20 buc.");
+        assertThat(product.locator(".sc-stock-value")).hasAttribute("title", stockTitle);
+        var legendItems = page.locator(".sc-legend li:visible");
+        assertThat(legendItems).hasText(new String[]{"Intrare din import", "Stoc redus", "Stoc zero sau negativ"});
+        assertThat(productName).containsText("PNK1");
+        assertThat(productName).not().containsText("Sellfusion");
+        assertThat(page.locator("#scProducts")).not().containsText(Pattern.compile("Vânzări (finalizate|estimate|corectate)"));
+        assertThat(page.locator("#scProducts")).not().containsText("Intrări 0 buc.");
+        assertThat(page.locator("thead th[data-month='2027-05']")).hasText("mai 2027");
         assertThat(page.locator("#scProducts button, #scProducts input")).hasCount(0);
         chooseMonth(page, "#scFrom", "2026-10");
         page.reload();
         assertThat(product).isVisible();
+        assertThat(toggle).hasText("View detaliat");
         assertThat(toggle).hasAttribute("aria-expanded", "false");
+        assertThat(legendItems).hasCount(3);
         assertThat(totals).isHidden();
         assertThat(page.locator("#scProducts button, #scProducts input")).hasCount(0);
         var arrival = cell(page, "PNK1", "2027-05", "stockEom");
         arrival.locator(".sc-import-details summary").click();
         assertThat(arrival).containsText("Bază din foaie · 50 buc.");
         toggle.click();
+        assertThat(toggle).hasText("View simplificat");
         assertThat(toggle).hasAttribute("aria-expanded", "true");
         assertThat(page.locator(".sc-legend")).isVisible();
         assertThat(totals).isVisible();
         assertThat(product.locator(".sc-edit-closing")).isVisible();
+        assertThat(product).containsText("Vânzări finalizate · 20 buc.");
+        assertThat(product).containsText("Vânzări estimate · 60 buc.");
+        assertThat(product).containsText("Vânzări corectate · 63 buc.");
     }
 
     // Called with the live local HTTP routes and isolated PostgreSQL schema from the integration suite.
@@ -305,10 +348,12 @@ class StockCategoryBrowserTest {
             assertThat(total.locator(".sc-stock-value")).hasText("847");
             assertThat(total.locator("button")).hasCount(0);
 
+            assertThat(stock.locator(".sc-import-details")).hasCount(0);
             stock.locator(".sc-edit-import").click();
             page.locator("#scShipmentQty").fill("10");
             page.locator("#scShipmentSave").click();
             assertThat(number).hasText("810");
+            assertThat(stock.locator(".sc-receipt")).hasText("Intrări 10 buc.");
             assertThat(cell(page, "B1", following.toString(), "stockEom").locator(".sc-stock-value")).hasText("810");
             number.click();
             quantity.fill("805");
@@ -366,6 +411,7 @@ class StockCategoryBrowserTest {
         save.click();
         assertThat(corrected).containsText("63 buc.");
         assertThat(sales).containsText("20");
+        assertCollapsibleReadOnlySummary(page);
 
         editor.click();
         operation.selectOption("set");
@@ -494,6 +540,8 @@ class StockCategoryBrowserTest {
         assertThat(stockoutLabel).hasText("Stoc zero sau negativ");
         var mixed = cell(page, "PNK1", "2027-03", "stockEom");
         var risk = cell(page, "PNK1", "2027-01", "stockEom");
+        var plainHeader = page.locator("thead th[data-month='2027-01']");
+        var receiptOnly = cell(page, "PNK1", "2027-05", "stockEom");
         assertThat(risk).hasAttribute("data-stock-state", "low");
         assertThat(mixed).hasAttribute("data-stock-state", "deficit");
         assertThat(mixed).hasAttribute("data-import", "true");
@@ -504,12 +552,18 @@ class StockCategoryBrowserTest {
             assertColour(receiptLabel, "green");
             assertColour(riskLabel, "amber");
             assertColour(stockoutLabel, "red");
-            assertColour(arrivalMonth, "green");
+            var background = "el => getComputedStyle(el).backgroundColor";
+            var headerBackground = (String) plainHeader.evaluate(background);
+            assertThat(arrivalMonth).hasCSS("background-color", headerBackground);
+            assertThat(arrivalMonth).hasCSS("color", (String) plainHeader.evaluate("el => getComputedStyle(el).color"));
+            assertThat(arrivalMonth).hasCSS("box-shadow", (String) plainHeader.evaluate("el => getComputedStyle(el).boxShadow"));
+            if (theme.equals("light")) assertEquals("rgb(255, 255, 255)", headerBackground);
+            else assertFalse(headerBackground.equals("rgb(255, 255, 255)"));
+            assertColour(receiptOnly.locator(".sc-receipt"), "green");
             assertColour(mixed.locator(".sc-edit-import"), "green");
             assertColour(mixed.locator(".sc-stock-value"), "red");
             var stockout = cell(page, "PNK1", "2027-02", "stockEom");
             assertColour(stockout.locator(".sc-stock-note"), "red");
-            var background = "el => getComputedStyle(el).backgroundColor";
             assertEquals(stockout.evaluate(background), mixed.evaluate(background));
             assertColour(risk.locator(".sc-stock-note"), "amber");
         }
@@ -548,10 +602,20 @@ class StockCategoryBrowserTest {
         return switch (month) {
             case "2026-11" -> Map.of("month", month, "imports", 0, "observedClosingStock", 47,
                     "stockEom", 47, "stockBasis", "employee", "calculatedClosingStock", 50, "actualSales", 0);
-            case "2027-01" -> Map.of("month", month, "imports", 0, "stockEom", 49.5, "stockBasis", "estimated");
+            case "2027-01", "2027-02" -> {
+                boolean january = month.equals("2027-01");
+                double estimate = january ? 40.25 : 40.5;
+                var formula = january ? Map.of("sales", 50, "multiplier", 161, "divisor", 200)
+                        : Map.of("sales", 40.25, "multiplier", 162, "divisor", 161);
+                yield Map.of("month", month, "imports", 0, "stockEom", january ? 49.5 : 50, "stockBasis", "estimated",
+                        "salesBasis", "market_trend", "usedMonthlySales", estimate, "baseMonthlySales", estimate,
+                        "forecastFormula", formula);
+            }
             case "2026-07", "2026-08", "2026-10" -> Map.of("month", month, "imports", 0, "stockEom", 50, "actualSales", 0);
+            case "2027-03", "2027-04" -> Map.of("month", month, "imports", 0, "stockEom", 50,
+                    "usedMonthlySales", 0, "stockBasis", "estimated");
             case "2026-12" -> Map.of("month", month, "imports", 0, "actualSales", 0, "openingStock", 47, "stockEom", 50,
-                    "stockBasis", "estimated", "sheetOffset", 0, "offset", 3, "offsetOverride", 3);
+                    "stockBasis", "estimated", "sheetOffset", 0, "offset", 3, "offsetOverride", 3, "usedMonthlySales", 50);
             default -> Map.of("month", month, "imports", 0, "stockEom", 50, "stockBasis", "estimated");
         };
     }
@@ -586,9 +650,11 @@ class StockCategoryBrowserTest {
         for (var month = from; !month.isAfter(to); month = month.plusMonths(1)) {
             var key = month.toString();
             int marketUnits = switch (key) {
-                case "2026-08" -> 0;
+                case "2026-08", "2027-03" -> 0;
                 case "2026-11" -> 90;
                 case "2026-12" -> 200;
+                case "2027-01" -> 161;
+                case "2027-02" -> 162;
                 default -> 100;
             };
             months.add(Map.of("month", key, "marketUnits", marketUnits));
@@ -598,6 +664,15 @@ class StockCategoryBrowserTest {
             point.put("projectedSales", 30);
             point.put("usedMonthlySales", key.equals("2026-11") ? 27 : 30);
             point.put("baseMonthlySales", key.equals("2026-11") ? 27 : 30);
+            if (key.equals("2027-01")) {
+                point.put("baseMonthlySales", 25);
+                point.put("salesAdjustment", 5);
+            }
+            if (key.equals("2027-04")) {
+                point.put("usedMonthlySales", 0);
+                point.put("baseMonthlySales", 0);
+                point.put("projectedSales", 0);
+            }
             point.put("stockBasis", "estimated");
             if (key.equals("2026-11")) point.put("actualSales", 27);
             if (key.equals("2026-07") || key.equals("2026-08")) point.put("actualSales", 5);

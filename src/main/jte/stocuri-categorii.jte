@@ -11,8 +11,7 @@
             <label for="scCategory">Categorie
                 <select id="scCategory" disabled></select>
             </label>
-            <fieldset class="sc-period">
-                <legend>Perioadă</legend>
+            <fieldset class="sc-period" aria-label="Perioadă">
                 <label for="scFrom">De la
                     <input type="month" id="scFrom" required disabled>
                 </label>
@@ -27,17 +26,13 @@
         <section id="scReport" hidden aria-labelledby="scHeading">
             <header class="sc-report-heading">
                 <h2 id="scHeading"></h2>
-                <span id="scRange"></span>
-                <small>Cantități în bucăți</small>
-                <button id="scSummaryToggle" type="button" aria-expanded="true" aria-controls="scSummaryInfo scProducts">Restrânge rezumatul</button>
+                <button id="scSummaryToggle" type="button" aria-expanded="true" aria-controls="scProducts">View simplificat</button>
             </header>
-            <div id="scSummaryInfo">
-                <ul class="sc-legend" aria-label="Legenda culorilor">
-                    <li class="sc-legend-import">Intrare din import</li>
-                    <li class="sc-legend-low" id="scLowStock">Stoc redus</li>
-                    <li class="sc-legend-depleted">Stoc zero sau negativ</li>
-                </ul>
-            </div>
+            <ul class="sc-legend" aria-label="Legenda culorilor">
+                <li class="sc-legend-import">Intrare din import</li>
+                <li class="sc-legend-low" id="scLowStock">Stoc redus</li>
+                <li class="sc-legend-depleted">Stoc zero sau negativ</li>
+            </ul>
             <p id="scCoverage" hidden></p>
             <div id="scProducts"></div>
         </section>
@@ -92,6 +87,7 @@
                 <div class="sc-dialog-actions">
                     <button id="scShipmentSave" type="submit" class="primary-action">Salvează</button>
                     <button id="scShipmentCancel" type="button">Închide</button>
+                    <button id="scShipmentBase" type="button" hidden>Modifică baza</button>
                 </div>
             </form>
         </dialog>

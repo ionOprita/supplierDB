@@ -4,7 +4,7 @@ Open **Stocuri → Categorii** to see expected stock by product and month. Use *
 
 ## Stock categories and monthly estimates
 
-Choose a group, category and period. The default covers the previous three months, the current month and the next six, within the category's available history and forecast. **Restrânge rezumatul** switches the grid to read-only. Expand it to edit again. Hover over a control for a short explanation.
+Choose a group, category and period. The default covers the previous three months, the current month and the next six, within the category's available history and forecast. **View simplificat** shows stock and arrivals in read-only mode. **View detaliat** adds sales, category totals and editing. Both views show the color legend.
 
 ### Where the closing stock comes from
 
@@ -16,13 +16,13 @@ Choose a group, category and period. The default covers the previous three month
 | Calculated closing | `opening stock + imports + signed withdrawals + signed correction − demand`. It stays blank if either opening stock or demand is unknown. |
 | Stoc final | By default, use the employee closing count, then the worksheet count at the start of the next month when that date has arrived, then the calculated closing. After a direct edit, use the entered stock plus changes in opening stock and stock movements, minus changes in demand. Only changes with a known starting value count. When the monthly sales estimate is unavailable, the edit tracks known sales. |
 
-**Stoc total** sums the product balances for the month. Stock is displayed in whole units (4.5 appears as 5). Calculations and totals use the underlying quantities before rounding. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
+**Stoc total** sums the product balances for the month. Stock and sales forecasts are displayed in whole units (40.25 appears as 40 and 40.5 as 41). Calculations and totals use the underlying quantities before rounding. [Stock calculation and count precedence](../src/main/java/ro/sellfluence/db/StockCategoryReport.java) · [Worksheet counts and movements](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
 ### Sales, forecasts and risk colors
 
 **Vânzări finalizate** appears beside each product in its order month. It sums the units sold under that PNK across the selected group's eMAG accounts. A later cancellation or reversal removes the sale. Zero means no finalized units in a covered month, and a dash indicates unavailable data. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
 
-**Piață** comes from row 3, `Tot. cat. sales/month`, in the imported category sheet. The percentage below it is the group's finalized units in that category and month divided by the monthly market volume. For example, 20 finalized units out of 200 gives **10%**. The current month counts sales to date. Future months, incomplete sales history and missing or zero market volume show a dash. [Category sheet reader](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
+**Piață** comes from row 3, `Tot. cat. sales/month`, in the imported category sheet. **Cota noastră de piață** divides the group’s sales in that category by its monthly market volume. Past and current months use finalized units to date. Future months use the sum of the products’ unrounded monthly sales forecasts, including adjustments, and show **≈**. A dash indicates missing sales data or missing or zero market volume. [Category sheet reader](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
 | Period | Demand used for closing stock |
 | --- | --- |
@@ -44,7 +44,7 @@ Green marks an incoming shipment. Zero and negative closing stock appear in red.
 | **Ajustează** · Monthly sales | In the current or a past month, set an exact sales total or enter a signed adjustment. Setting 47, then adding +3 and +2, gives **52 units** used in the stock calculation. Setting a new total starts again from that value. |
 | **Ajustează** · Automatic estimate | With no fixed total, adjustments apply to the monthly sales calculation. With 20 finalized and 60 forecast, +3 gives **63 forecast**. Clearing all sales corrections for that product and month restores automatic sales. |
 
-For example, with a monthly base of 10, adding shipments of 350 and 50 gives **410 incoming units**. Correcting the first shipment to 340 changes the total to **400**. The month breakdown shows the base separately and lets you adjust it or restore the worksheet value. Count each shipment once. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
+With a monthly base of 10, shipments of 350 and 50 give **410 incoming units**. In the detailed view, the month header shows the category's incoming quantity. Open a product's receipts to see its base and shipments. For a month with no receipts, use **+ Import → Modifică baza** to edit or restore the base. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
 
 ## Import dossiers and landed cost
 

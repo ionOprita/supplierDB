@@ -21,7 +21,6 @@
 #importsTrash > p { margin: .5rem 0 1rem; color: var(--muted); }
 #deleteImport { color: var(--danger); }
 .imports-register-tools { margin-bottom: .9rem; align-items: end; justify-content: flex-end; }
-#stockImports .imports-register-tools h2 { margin-inline-end: auto; }
 #stockImports h2 { font-size: 1.2rem; line-height: 1.35; letter-spacing: -.025em; }
 #stockImports h3, #stockImports summary { font-weight: 700; font-size: 1rem; }
 #stockImports h4 { font-size: .96rem; }
@@ -45,7 +44,8 @@
 .imports-workflow-badge[data-state="ready"] { color: var(--app-active-text); background: var(--app-active-bg); }
 .imports-workflow-badge[data-state="finalized"] { color: var(--success); background: var(--success-bg); }
 .imports-section-count { margin-inline-start: .7rem; }
-#importWorkflow:not(:empty) { display: inline-block; margin-inline-start: .75rem; font-size: .85rem; }
+#importWorkflow:not(:empty) { display: inline-block; font-size: .85rem; }
+#importState:not(:empty) + #importWorkflow { margin-inline-start: .75rem; }
 #importConfirmation:not(:empty) { display: block; margin-top: .2rem; color: var(--muted); }
 .imports-missing { display: block; color: var(--imports-warning); font-size: .85rem; line-height: 1.4; }
 .imports-group-issue:empty { display: none; }

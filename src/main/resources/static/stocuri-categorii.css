@@ -12,17 +12,14 @@
 .sc-controls select { display: block; width: 100%; min-width: 9rem; }
 #stockCategories .sc-controls :is(select, input) { margin-top: .3rem; }
 .sc-period { display: flex; gap: .65rem; flex-wrap: wrap; min-width: 0; margin: 0; padding: 0; border: 0; }
-.sc-period legend { padding: 0; font-size: .88rem; font-weight: 600; }
 .sc-period input { display: block; width: 100%; }
 #stockCategories button:disabled { cursor: default; opacity: .55; }
 #scNotice:not(:empty), #scRetry { margin-top: 1rem; }
 #stockCategories [data-error] { color: var(--danger); }
 #scReport { margin-top: 1.25rem; }
 #stockCategories h2 { font-size: 1.2rem; line-height: 1.4; }
-.sc-report-heading { display: flex; gap: .25rem .9rem; align-items: baseline; flex-wrap: wrap; }
-.sc-report-heading small { margin-left: auto; color: var(--muted); }
+.sc-report-heading { display: flex; gap: .25rem .9rem; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
 #scSummaryToggle { padding: .24rem .55rem; font-size: .85rem; }
-#scRange { color: var(--muted); }
 .sc-legend { display: flex; flex-wrap: wrap; gap: .4rem .8rem; list-style: none; padding: 0; margin: .55rem 0; }
 .sc-legend li { padding: .18rem .48rem; border-inline-start: .25rem solid; border-radius: .2rem; font-size: .79rem; }
 .sc-legend-import { background: var(--success-bg); color: var(--success); }
@@ -44,7 +41,7 @@
 #stockCategories tr > :last-child { border-right: 0; }
 #stockCategories table small { display: block; color: var(--muted); font-weight: normal; font-size: .74rem; }
 #stockCategories thead { position: sticky; top: 0; z-index: 3; }
-#stockCategories thead th { position: static; background: var(--surface-alt); text-align: center; vertical-align: middle; }
+#stockCategories thead th { position: static; background: var(--surface); text-align: center; vertical-align: middle; }
 #stockCategories thead .sc-sticky, #stockCategories .sc-sticky {
   position: sticky; left: 0; z-index: 1; text-align: left; min-width: 10rem; max-width: 14rem; overflow-wrap: anywhere;
 }
@@ -65,11 +62,8 @@
 #stockCategories .sc-edit-closing:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #stockCategories .sc-stock-note { font-weight: 600; }
 #stockCategories [data-stock-state="unknown"] .sc-stock-value { color: var(--muted); }
-#stockCategories :is(th, td)[data-import="true"] { background: var(--success-bg); }
-#stockCategories :is(thead, .sc-totals) [data-import="true"],
-#stockCategories thead [data-import="true"] small,
+#stockCategories td[data-import="true"] { background: var(--success-bg); }
 #stockCategories [data-import="true"] :is(.sc-receipt, .sc-edit-import) { color: var(--success); }
-#stockCategories thead [data-import="true"] { box-shadow: inset 0 3px var(--success); }
 /* A receipt can coincide with a shortage. Keep the closing balance state on the cell and the receipt on its label. */
 #stockCategories td:is([data-stock-state="depleted"], [data-stock-state="deficit"]) {
   color: var(--danger); background: var(--error-bg);
@@ -117,7 +111,6 @@
   .sc-period label { flex: 1 1 8rem; min-width: 0; }
   .sc-controls select { min-width: 0; }
   #stockCategories :is(thead .sc-sticky, .sc-sticky) { min-width: 7rem; max-width: 8rem; }
-  .sc-report-heading small { margin-left: 0; }
 }
 #scShipmentConfirmation:not(:empty) { margin: .75rem 0; }
 #scShipmentConfirmation:empty { display: none; }

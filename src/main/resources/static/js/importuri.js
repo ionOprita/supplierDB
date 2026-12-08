@@ -270,9 +270,12 @@ function main() {
     byId('importHeading').textContent = draft.fields.reference ? 'Import ' + draft.fields.reference :
       (draft.id ? draft.fields.title || 'Import fără referință' : 'Import nou');
     const state = byId('importState');
-    state.textContent = GROUP_NAMES[group.key] || group.key;
-    if (draft.fields.status) state.append(document.createTextNode(' · '), statusBadge(draft.fields.status));
-    if (plannedMonth) state.append(' · Sosire planificată în ' + arrivalMonth.format(new Date(plannedMonth + '-01T00:00:00Z')));
+    state.replaceChildren();
+    if (draft.fields.status) state.append(statusBadge(draft.fields.status));
+    if (plannedMonth) {
+      if (draft.fields.status) state.append(' · ');
+      state.append('Sosire planificată în ' + arrivalMonth.format(new Date(plannedMonth + '-01T00:00:00Z')));
+    }
   }
 
   function updateWorkflow() {
@@ -835,19 +838,26 @@ function main() {
     updateWorkflow();
     costs.replaceChildren();
     const totals = node('dl', null, 'imports-totals');
-    const entries = [
-      ['Cantitate', metric(c.totals.units) + ' buc.'], ['Total cu TVA', metric(c.totals.totalRon, true) + ' RON'],
-      ['Curs achiziție', metric(c.totals.weightedPurchaseRate) + ' RON/USD'], ['Curs transport', metric(c.totals.weightedFreightRate) + ' RON/USD'],
-      ['Greutate', metric(c.totals.kg) + ' kg'], ['Volum', metric(c.totals.m3) + ' m³'],
-      ...deliveryDates(draft.fields.arrivalDate, c.eta, currentTracking(), /^da$/i.test(draft.fields.twoStop?.trim())), ['Durată producție', metric(c.totals.productionDays) + ' zile'],
-      ['Durată transport efectivă', metric(c.totals.actualTransitDays) + ' zile']
-    ];
-    for (const [label, value] of entries) {
+    function addTotal(label, value, workflowField) {
       const block = node('div');
-      if (label === 'Total cu TVA') block.dataset.workflowField = 'totals.totalRon';
+      if (workflowField) block.dataset.workflowField = workflowField;
       block.append(node('dt', label), node('dd', value));
       totals.append(block);
     }
+    function addMetric(label, value, unit) {
+      if (value != null) addTotal(label, metric(value) + ' ' + unit);
+    }
+    addMetric('Cantitate', c.totals.units, 'buc.');
+    addTotal('Total cu TVA', metric(c.totals.totalRon, true) + ' RON', 'totals.totalRon');
+    addMetric('Curs achiziție', c.totals.weightedPurchaseRate, 'RON/USD');
+    addMetric('Curs transport', c.totals.weightedFreightRate, 'RON/USD');
+    addMetric('Greutate', c.totals.kg, 'kg');
+    addMetric('Volum', c.totals.m3, 'm³');
+    for (const [label, date] of deliveryDates(draft.fields.arrivalDate, c.eta, currentTracking(), /^da$/i.test(draft.fields.twoStop?.trim()))) {
+      addTotal(label, date);
+    }
+    addMetric('Durată producție', c.totals.productionDays, 'zile');
+    addMetric('Durată transport efectivă', c.totals.actualTransitDays, 'zile');
     costs.append(totals);
     const payments = table(['Cost', 'Datorat (RON)', 'Plătit (RON)', 'Sold (RON)', 'Datorat (USD)', 'Plătit (USD)', 'Sold (USD)']);
     for (const [kind, title] of Object.entries(PAYMENTS)) {

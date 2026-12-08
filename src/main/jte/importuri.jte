@@ -16,9 +16,8 @@
         </div>
         <div id="importNotice" role="status" aria-live="polite"></div>
         <button id="importsRetry" type="button" hidden>Reîncearcă</button>
-        <section id="importsRegister" hidden aria-labelledby="registerTitle">
+        <section id="importsRegister" hidden aria-label="Registrul de importuri">
             <div class="imports-register-tools">
-                <h2 id="registerTitle">Registrul de importuri</h2>
                 <label for="importWorkflowFilter">Stare dosar
                     <select id="importWorkflowFilter"><option value="">Toate stările</option></select>
                 </label>
