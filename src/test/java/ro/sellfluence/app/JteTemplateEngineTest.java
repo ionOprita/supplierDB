@@ -126,9 +126,12 @@ class JteTemplateEngineTest {
 
             var html = output.toString();
             var laneFilterIndex = html.indexOf("id=\"taskLaneFilter\"");
+            var laneFilterEnd = html.indexOf("</select>", laneFilterIndex);
+            var importTrackingLaneIndex = html.indexOf("<option value=\"importTrackingLane\">Import Tracking</option>");
             var localLaneIndex = html.indexOf("<option value=\"localLane\">Local</option>");
             assertTrue(laneFilterIndex >= 0 && localLaneIndex > laneFilterIndex
-                    && localLaneIndex < html.indexOf("</select>", laneFilterIndex));
+                    && localLaneIndex < laneFilterEnd);
+            assertTrue(importTrackingLaneIndex > laneFilterIndex && importTrackingLaneIndex < laneFilterEnd);
             var dialogIndex = html.indexOf("<dialog id=\"taskErrorDialog\"");
             assertTrue(dialogIndex > html.indexOf("</table>"));
             assertTrue(html.contains("aria-labelledby=\"taskErrorTitle\""));

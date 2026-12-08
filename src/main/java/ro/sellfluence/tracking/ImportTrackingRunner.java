@@ -12,7 +12,13 @@ public final class ImportTrackingRunner {
     private ImportTrackingRunner() {}
 
     public static void run(ImportTrackingTable table, ImportTrackingProviders providers) throws SQLException, InterruptedException {
+        run(table, providers, () -> {});
+    }
+
+    public static void run(ImportTrackingTable table, ImportTrackingProviders providers, Runnable checkpoint)
+            throws SQLException, InterruptedException {
         for (int i = 0; i < BATCH_SIZE; i++) {
+            checkpoint.run();
             var next = table.claim();
             if (next.isEmpty()) return;
             var claim = next.get();
@@ -41,6 +47,8 @@ public final class ImportTrackingRunner {
                 Thread.currentThread().interrupt();
                 throw e;
             }
+            // Once a shipment is claimed, record its outcome before observing a stop.
+            checkpoint.run();
         }
     }
 

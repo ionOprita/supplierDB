@@ -291,9 +291,8 @@ public class BackgroundJob {
         Objects.requireNonNull(clock, "clock");
 
         var definitions = new ArrayList<TaskDefinition>();
-        definitions.add(new TaskDefinition(
-                "Refresh import shipment tracking", "importTrackingLane", executeHourly, runAlways,
-                () -> ImportTrackingRunner.run(db.importTracking(), new ImportTrackingProviders())
+        definitions.add(importTrackingTask(
+                checkpoint -> ImportTrackingRunner.run(db.importTracking(), new ImportTrackingProviders(), checkpoint)
         ));
         definitions.addAll(googleApiTaskDefinitions(db, clock));
         definitions.addAll(emagApiTaskDefinitions(db));
@@ -301,6 +300,13 @@ public class BackgroundJob {
         definitions.add(reviewsTask(checkpoint -> FetchReviews.fetchReviews(db, clock, checkpoint)));
         definitions.addAll(dashboardTaskDefinitions(db, clock, dashboardAliases));
         return List.copyOf(definitions);
+    }
+
+    static TaskDefinition importTrackingTask(StoppableAction action) {
+        return new TaskDefinition(
+                "Refresh import shipment tracking", "importTrackingLane", executeHourly, executeHourly,
+                runAlways, null, true, action
+        );
     }
 
     static List<TaskDefinition> googleApiTaskDefinitions(EmagMirrorDB db, Clock clock) {

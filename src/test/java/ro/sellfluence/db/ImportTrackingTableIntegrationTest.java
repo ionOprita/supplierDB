@@ -23,6 +23,7 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -237,6 +238,69 @@ class ImportTrackingTableIntegrationTest {
     }
 
     @Test
+    void stoppingBeforeTheFirstClaimLeavesTheReferenceAvailableForRetry() throws Exception {
+        var id = enrolled("A","{\"orderDate\":\"2026-03-01\"}",PARCEL);
+        sql.commit();
+        var provider = new TestProvider(DELIVERED);
+        var stopped = new CancellationException("Stop before claiming");
+
+        assertSame(stopped, assertThrows(CancellationException.class,
+                () -> ImportTrackingRunner.run(jobs, provider, () -> { throw stopped; })));
+
+        assertEquals("PENDING", ImportTrackingTable.view(sql, id).state());
+        assertEquals(0, provider.registrations);
+        assertEquals(0, provider.reads);
+        ImportTrackingRunner.run(jobs, provider);
+        assertEquals(1, provider.registrations);
+        assertEquals(1, provider.reads);
+        assertEquals(ARRIVAL.toString(), arrival(id));
+    }
+
+    @Test
+    void savesInFlightRegistrationAndDeliveryBeforeStoppingAndResumesWithoutRepeats() throws Exception {
+        var first = enrolled("A","{\"orderDate\":\"2026-03-01\"}",PARCEL);
+        var secondReference = new ImportTrackingReference("17TRACK", "AWB", "TEST00002", "UPS");
+        var second = enrolled("B","{\"orderDate\":\"2026-03-01\"}",secondReference);
+        prioritizeTrackingReference(first);
+        var provider = new TestProvider(DELIVERED);
+        var stopped = new CancellationException("Stop after the active shipment");
+
+        assertSame(stopped, assertThrows(CancellationException.class,
+                () -> ImportTrackingRunner.run(jobs, provider, () -> {
+                    if (provider.registrations == 1) throw stopped;
+                })));
+
+        assertEquals(1, provider.registrations);
+        assertEquals(0, provider.reads);
+        assertEquals("ACTIVE", ImportTrackingTable.view(sql, first).state());
+        assertEquals("PENDING", ImportTrackingTable.view(sql, second).state());
+        assertNull(arrival(first));
+        assertNull(arrival(second));
+
+        prioritizeTrackingReference(first);
+        assertSame(stopped, assertThrows(CancellationException.class,
+                () -> ImportTrackingRunner.run(jobs, provider, () -> {
+                    if (provider.reads == 1) throw stopped;
+                })));
+
+        assertEquals(1, provider.registrations);
+        assertEquals(1, provider.reads);
+        assertEquals("COMPLETE", ImportTrackingTable.view(sql, first).state());
+        assertEquals(ARRIVAL.toString(), arrival(first));
+        assertEquals("2", scalar("SELECT revision FROM stock_import WHERE id=?", first));
+        assertEquals("PENDING", ImportTrackingTable.view(sql, second).state());
+        assertNull(arrival(second));
+
+        ImportTrackingRunner.run(jobs, provider);
+        assertEquals(2, provider.registrations);
+        assertEquals(2, provider.reads);
+        assertEquals("COMPLETE", ImportTrackingTable.view(sql, second).state());
+        assertEquals(ARRIVAL.toString(), arrival(second));
+        assertEquals("2", scalar("SELECT revision FROM stock_import WHERE id=?", first));
+        assertEquals("2", scalar("SELECT revision FROM stock_import WHERE id=?", second));
+    }
+
+    @Test
     void undatedImportsUseEnrollmentDayAndRejectFutureDeliveryAndOldPortEvents() throws Exception {
         var oldParcel = enrolled("A","{}",PARCEL);
         var oldContainer = enrolled("A","{}",OCEAN);
@@ -320,6 +384,14 @@ class ImportTrackingTableIntegrationTest {
 
     private void makeDue() throws SQLException {
         try (var s = sql.createStatement()) { s.executeUpdate("UPDATE stock_tracking_reference SET next_check=now()"); }
+        sql.commit();
+    }
+
+    private void prioritizeTrackingReference(UUID importId) throws SQLException {
+        update("""
+                UPDATE stock_tracking_reference SET next_check=now()-interval '1 hour'
+                WHERE id=(SELECT tracking_reference_id FROM stock_import WHERE id=?)
+                """, importId);
         sql.commit();
     }
 }

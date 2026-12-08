@@ -6,6 +6,8 @@ import ro.sellfluence.tracking.ImportTrackingProviders.ProviderException;
 
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -81,6 +83,38 @@ class ImportTrackingProvidersTest {
                 assertEquals("17", clients.register("SHIPSGO",kind,"TEST/01","TEST").externalId());
             }
         }
+    }
+
+    @Test void shipsGoRetryAfterLostRegistrationReplyUsesTheSameReference() throws Exception {
+        assertLostRegistrationReplyRecovered("SHIPSGO", "CONTAINER", CONTAINER, null, "17",
+                new TrackingHttp.Response(409, """
+                        {"message":"ALREADY_EXISTS","shipment":{"id":17,"container_number":"TSTU0000000"}}
+                        """));
+    }
+
+    @Test void track17RetryAfterLostRegistrationReplyUsesTheSameReferenceAndCarrier() throws Exception {
+        assertLostRegistrationReplyRecovered("17TRACK", "AWB", AWB, "FEDEX", "100003", ok(batch("", """
+                {"number":"PILOT0001","error":{"code":-18019901,"message":"synthetic data"}}
+                """)));
+    }
+
+    private static void assertLostRegistrationReplyRecovered(String provider, String kind, String reference,
+                                                              String carrier, String expectedId,
+                                                              TrackingHttp.Response duplicateResponse)
+            throws Exception {
+        var requests = new ArrayList<List<String>>();
+        var clients = client((uri, header, token, payload) -> {
+            requests.add(List.of(uri.toString(), header, token, payload));
+            if (requests.size() == 1) throw new IOException("Provider registered the shipment but the reply was lost");
+            return duplicateResponse;
+        });
+
+        var error = assertThrows(ProviderException.class, () -> clients.register(provider, kind, reference, carrier));
+        assertEquals("TRANSPORT_ERROR", error.code());
+        assertTrue(error.retryable());
+        assertEquals(expectedId, clients.register(provider, kind, reference, carrier).externalId());
+        assertEquals(2, requests.size());
+        assertEquals(requests.getFirst(), requests.getLast());
     }
 
     @Test void malformedCredentialsStayLocalAndCanBeRepaired() {

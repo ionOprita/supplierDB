@@ -146,6 +146,7 @@ async function withTable(initialState, callback) {
 }
 
 test('combines local name, status, and lane filters and clears only the name', async () => {
+  const importTrackingTask = 'Refresh import shipment tracking';
   const localTask = 'Delete cached files for alpha';
   const rows = [
     failedTask('Fetch reviews'),
@@ -155,6 +156,7 @@ test('combines local name, status, and lane filters and clears only the name', a
     failedTask('Fetch Google data'),
     failedTask('Historical task'),
     failedTask('Fetch public reviews'),
+    { name: importTrackingTask, started },
     { name: localTask, started }
   ];
   await withTable({
@@ -166,9 +168,10 @@ test('combines local name, status, and lane filters and clears only the name', a
       lane('emagDashboardLane:beta', ['Fetch ads beta']),
       lane('googleApiLane', ['Fetch Google data']),
       lane('emagReviewsLane', ['Fetch public reviews']),
+      lane('importTrackingLane', [importTrackingTask], importTrackingTask),
       lane('localLane', [localTask], localTask)
     ],
-    stoppableTaskNames: [localTask]
+    stoppableTaskNames: [importTrackingTask, localTask]
   }, async ({ elements, requests, names, setFilter, buttonFor }) => {
     assert.deepEqual(names(), rows.map(row => row.name));
     const loadedRequestCount = requests.length;
@@ -199,12 +202,14 @@ test('combines local name, status, and lane filters and clears only the name', a
     assert.deepEqual(names(), ['Fetch Google data']);
     setFilter('taskLaneFilter', 'emagReviewsLane');
     assert.deepEqual(names(), ['Fetch public reviews']);
-    setFilter('taskLaneFilter', 'localLane');
-    assert.deepEqual(names(), [localTask]);
-    const stopButton = buttonFor(localTask, 'task-stop-button');
-    assert.equal(stopButton.attributes.get('aria-label'), 'Stop');
-    assert.equal(stopButton.classes.has('task-action-icon'), true);
-    assert.equal(stopButton.disabled, false);
+    for (const [laneName, taskName] of [['importTrackingLane', importTrackingTask], ['localLane', localTask]]) {
+      setFilter('taskLaneFilter', laneName);
+      assert.deepEqual(names(), [taskName]);
+      const stopButton = buttonFor(taskName, 'task-stop-button');
+      assert.equal(stopButton.attributes.get('aria-label'), 'Stop');
+      assert.equal(stopButton.classes.has('task-action-icon'), true);
+      assert.equal(stopButton.disabled, false);
+    }
     setFilter('taskLaneFilter', '');
     assert.deepEqual(names(), rows.map(row => row.name), 'All includes tasks without configured lane metadata');
     assert.equal(requests.length, loadedRequestCount, 'Changing or clearing filters sends no requests');

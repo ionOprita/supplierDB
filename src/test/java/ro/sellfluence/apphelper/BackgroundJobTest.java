@@ -507,6 +507,35 @@ class BackgroundJobTest {
     }
 
     @Test
+    void importTrackingTaskAcceptsAStopAndRetriesOnItsHourlySchedule() {
+        var completed = new AtomicInteger();
+        var definition = BackgroundJob.importTrackingTask(_ -> completed.incrementAndGet());
+        var store = new FakeTaskStore();
+        var executor = new HoldingExecutor();
+        var job = new BackgroundJob(store, executor, clockAt(NOW), List.of(definition));
+        var taskName = "Refresh import shipment tracking";
+
+        assertEquals(taskName, definition.name());
+        assertEquals("importTrackingLane", definition.lane());
+        assertEquals(List.of(taskName), job.stoppableTaskNames());
+        assertEquals(ACCEPTED, job.requestRun(taskName).status());
+        assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(taskName));
+        assertEquals(List.of(taskName), job.stoppingTaskNames());
+        executor.runAll();
+
+        assertEquals(0, completed.get());
+        var stopError = store.completedTaskErrors.get(taskName);
+        assertEquals("Stopped on request.", stopError);
+        assertTrue(job.stoppingTaskNames().isEmpty());
+        assertTrue(activeTasks(job).isEmpty());
+        for (var error : List.of("", "timeout", stopError)) {
+            var previous = completedAttempt(taskName, NOW, NOW.plusMinutes(5), error);
+            assertEligibleAt(definition, previous, NOW.plusHours(1).minusNanos(1), false);
+            assertEligibleAt(definition, previous, NOW.plusHours(1), true);
+        }
+    }
+
+    @Test
     void allGoogleApiTasksAcceptIndividualStopRequestsWhileQueued() {
         var definitions = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW));
         assertEquals(7, definitions.size());
