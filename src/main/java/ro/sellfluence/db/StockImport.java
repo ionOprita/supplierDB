@@ -22,6 +22,10 @@ public final class StockImport {
         public Document version(UUID id, long revision) {
             return new Document(id, revision, fields, lines, transfers, taric, invoices);
         }
+
+        public Document withLines(List<Line> lines) {
+            return new Document(id, revision, fields, lines, transfers, taric, invoices);
+        }
     }
 
     public record Line(String productCode, String model, String pnk, BigDecimal quantity, BigDecimal unitUsd,

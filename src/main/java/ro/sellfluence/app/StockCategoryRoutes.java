@@ -3,6 +3,7 @@ package ro.sellfluence.app;
 import io.javalin.http.Context;
 import io.javalin.router.JavalinDefaultRoutingApi;
 import ro.sellfluence.db.PassKey;
+import ro.sellfluence.db.StockCategoryShipments;
 import ro.sellfluence.db.StockCategoryTable;
 import ro.sellfluence.db.StockImportTable;
 import tools.jackson.core.JacksonException;
@@ -31,9 +32,13 @@ final class StockCategoryRoutes {
         app.get(CATEGORY, ctx -> respond(ctx, () -> table.report(ctx.pathParam("group"), id(ctx),
                 ctx.queryParam("from"), ctx.queryParam("to"))));
         app.put(CATEGORY + "/sales-correction", ctx -> edit(ctx, StockCategoryTable.SalesCorrection.class, table::correctSales));
+        app.put(CATEGORY + "/sales-forecast", ctx -> edit(ctx, StockCategoryTable.SalesForecast.class, table::setSalesForecast));
         app.put(CATEGORY + "/closing-stock", ctx -> edit(ctx, StockCategoryTable.ClosingStockEdit.class, table::editClosingStock));
         app.put(CATEGORY + "/planned-imports", ctx -> edit(ctx, StockCategoryTable.ImportPlan.class, table::planImports));
+        app.get(CATEGORY + "/shipments/options", ctx -> respond(ctx, () -> table.shipments().options(
+                ctx.pathParam("group"), id(ctx), ctx.queryParam("pnk"), ctx.queryParam("month"))));
         app.post(CATEGORY + "/shipments", ctx -> employeeWrite(ctx, StockCategoryTable.ShipmentRequest.class, table::createShipment));
+        app.post(CATEGORY + "/shipments/remove", ctx -> employeeWrite(ctx, StockCategoryShipments.Removal.class, table.shipments()::remove));
     }
 
     @FunctionalInterface
@@ -85,6 +90,8 @@ final class StockCategoryRoutes {
             ctx.contentType("application/json").result(JSON.writeValueAsString(action.run()));
         } catch (StockCategoryTable.NotFound missing) {
             ctx.status(404).json(Map.of("error", "Categoria sau produsul nu a fost găsit."));
+        } catch (StockImportTable.NotFound missing) {
+            ctx.status(404).json(Map.of("error", missing.getMessage()));
         } catch (StockCategoryTable.Conflict conflict) {
             ctx.status(409).json(Map.of("error", "Valoarea a fost modificată între timp. Reîncarcă datele."));
         } catch (StockImportTable.Conflict conflict) {

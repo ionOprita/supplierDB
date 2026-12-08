@@ -178,6 +178,71 @@ class StockCategoryReportTest {
     }
 
     @Test
+    void manualForecastDrivesDemandAndStockUntilTheMonthEnds() {
+        var source = source(Map.of(NOV.toString(), new Movement(null, null, null, n(200), null)));
+        var sales = Map.of(NOV.atDay(1), 10L, DEC.atDay(1), 8L);
+        var overrides = Map.of(DEC, new Observation(null, null, 1, null, null, null, null,
+                NONE, NONE, null, 0, null, 20L));
+        var future = points(source, NOV.atDay(7), NOV.atDay(1), sales, overrides);
+        var december = future.get(1);
+        number(72, december.baseMonthlySales());
+        assertEquals("manual_forecast", december.salesBasis());
+        assertEquals(20L, december.forecastOverride());
+        assertNull(december.actualSales());
+        number(20, december.projectedSales());
+        number(120, december.stockEom());
+        number(10, future.getLast().projectedSales());
+        number(110, future.getLast().stockEom());
+
+        var inDecember = points(source, DEC.atDay(3), NOV.atDay(1), sales, overrides);
+        var current = inDecember.get(1);
+        assertEquals(20L, current.forecastOverride());
+        assertEquals(8L, current.actualSales());
+        number(12, current.baseMonthlySales());
+        number(20, current.projectedSales());
+        number(170, current.stockEom());
+        number(10, inDecember.getLast().projectedSales());
+        var past = points(source, JAN.atDay(3), NOV.atDay(1), sales, overrides).get(1);
+        assertNull(past.forecastOverride());
+        assertNull(past.projectedSales());
+        number(8, past.usedMonthlySales());
+    }
+
+    @Test
+    void clearingCurrentForecastRestoresExistingSalesCorrections() {
+        var source = source(Map.of(DEC.toString(), new Movement(null, null, null, n(100), null)));
+        var sales = Map.of(DEC.atDay(1), 15L);
+        var manual = new Observation(null, null, 2, null, null, null, null, NONE, NONE, 47L, 3, null, 30L);
+        var corrected = new Observation(null, null, 3, null, null, null, null, NONE, NONE, 47L, 3);
+        var current = points(source, DEC.atDay(10), NOV.atDay(1), sales, Map.of(DEC, manual)).get(1);
+        assertEquals(15L, current.actualSales());
+        number(47, current.baseMonthlySales());
+        number(30, current.projectedSales());
+        number(70, current.stockEom());
+        var afterReset = points(source, DEC.atDay(10), NOV.atDay(1), sales, Map.of(DEC, corrected)).get(1);
+        assertEquals(15L, afterReset.actualSales());
+        assertNull(afterReset.forecastOverride());
+        number(50, afterReset.projectedSales());
+        number(50, afterReset.stockEom());
+    }
+
+    @Test
+    void zeroForecastSuppliesMissingDemandWithoutChangingFinalizedSales() {
+        var zero = new Observation(null, null, 1, null, null, null, null, NONE, NONE, null, 0, null, 0L);
+        var source = source(Map.of());
+        var observations = Map.of(NOV, closing(100L, null), DEC, zero);
+        var future = points(source, NOV.atDay(3), null, Map.of(), observations);
+        assertNull(future.get(1).baseMonthlySales());
+        assertNull(future.get(1).actualSales());
+        number(0, future.get(1).projectedSales());
+        number(100, future.get(1).stockEom());
+        number(100, future.getLast().stockEom());
+        var cleared = points(source, NOV.atDay(3), null, Map.of(), Map.of(NOV, closing(100L, null)));
+        assertNull(cleared.get(1).projectedSales());
+        assertNull(cleared.get(1).stockEom());
+    }
+
+    @Test
     void proratedForecastExplainsTheEffectiveDayCountAndSalesBeforeAdjustments() {
         var corrections = Map.of(DEC, new Observation(null, null, 1, "employee", null, null, null,
                 NONE, NONE, null, 3));
@@ -374,7 +439,7 @@ class StockCategoryReportTest {
     }
 
     private static Observation closing(Long physicalCount, ClosingAdjustment adjustment) {
-        return new Observation(null, physicalCount, 1, null, null, null, null, NONE, NONE, null, 0, adjustment);
+        return new Observation(null, physicalCount, 1, null, null, null, null, NONE, NONE, null, 0, adjustment, null);
     }
 
     private static Source source(Map<String, Movement> movements) {

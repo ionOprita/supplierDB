@@ -40,6 +40,9 @@ test('an adjustment applies to the automatic monthly demand and leaves finalized
   assert.equal(salesCorrectionPreview(clamped, 'adjust', 7), 2);
   const missing = {baseMonthlySales: null, usedMonthlySales: null, salesAdjustment: 2};
   assert.equal(salesCorrectionPreview(missing, 'adjust', 1), null);
+  const manual = {...point, forecastOverride: 85, usedMonthlySales: 85, salesAdjustment: 3};
+  assert.equal(salesCorrectionPreview(manual, 'adjust', 2), 65);
+  assert.equal(salesCorrectionPreview({...manual, baseMonthlySales: null}, 'adjust', 2), null);
 });
 
 test('month selection crosses year boundaries in either direction', () => {

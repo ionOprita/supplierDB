@@ -1,10 +1,10 @@
 # Stocuri
 
-Open **Stocuri → Categorii** to see expected stock by product and month. Use **+ Import** to add a shipment to the forecast and create its dossier in **Stocuri → Importuri**, where you can track delivery and calculate its landed cost. [Category report inputs](../src/main/java/ro/sellfluence/db/StockCategoryTable.java) · [Shipment register](../src/main/java/ro/sellfluence/db/StockImportTable.java)
+Open **Stocuri → Categorii** for monthly stock by product and **Stocuri → Importuri** for shipment tracking and landed costs. [Category report inputs](../src/main/java/ro/sellfluence/db/StockCategoryTable.java) · [Shipment register](../src/main/java/ro/sellfluence/db/StockImportTable.java)
 
 ## Stock categories and monthly estimates
 
-Choose a group, category and period. The default covers the previous three months, the current month and the next six, within the category's available history and forecast. **View simplificat** shows stock and arrivals in read-only mode. **View detaliat** adds sales, category totals and editing. Both views show the color legend.
+Choose a group, category and period. The default covers the previous three months, the current month and the next six. The table shows monthly stock, arrivals and category totals. Click a product's stock in a month to open its available actions.
 
 ### Where the closing stock comes from
 
@@ -20,7 +20,7 @@ Choose a group, category and period. The default covers the previous three month
 
 ### Sales, forecasts and risk colors
 
-**Vânzări finalizate** appears beside each product in its order month. It sums the units sold under that PNK across the selected group's eMAG accounts. A later cancellation or reversal removes the sale. Zero means no finalized units in a covered month, and a dash indicates unavailable data. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
+Hover over a product's stock to see estimated sales, finalized eMAG sales and any adjustments for that month. Finalized units come from orders for that PNK across the selected group's eMAG accounts. Zero means no finalized units in a covered month. A dash indicates missing data. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
 
 **Piață** comes from row 3, `Tot. cat. sales/month`, in the category sheet. For past and current months, **Cota noastră de piață** is finalized category sales to date divided by monthly market volume. For future months, **≈** shows the sheet’s `Marketshare` percentage (row 6). A missing percentage appears as **—**. [Category sheet reader](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
@@ -29,7 +29,7 @@ Choose a group, category and period. The default covers the previous three month
 | Completed month | Use verified sales if supplied, otherwise finalized quantities for a fully covered month. Partial database history alone leaves demand blank. |
 | Current month, early estimate | Multiply the preceding month's demand by `this month's market units / preceding month's market units`, with known sales to date as a lower bound. A missing input or zero denominator leaves this estimate blank. |
 | Current month, after the waiting period | After the waiting period from `Setari!C6`, use `effective sales to date × days in month / elapsed days` when a verified count or full history exists. Elapsed days are `floor(day of month − 1 − delay in Setari!C8)`. If the denominator is zero or negative, or data is unavailable, use the market-ratio rule. |
-| Future month | Carry the preceding month's demand forward using the new month's market ratio. An unknown prior demand or unusable ratio leaves demand blank. |
+| Future month, automatic estimate | Multiply the preceding month's demand by the new month's market ratio. Missing inputs leave the automatic forecast blank. |
 
 For example, 15 units sold in 5 effective days projects to **93 units** in a 31-day month (`15 × 31 / 5`). [Forecast rules](../src/main/java/ro/sellfluence/db/StockCategoryReport.java)
 
@@ -39,18 +39,18 @@ Green marks an incoming shipment. Zero and negative closing stock appear in red.
 
 | Edit | When and how it takes effect |
 | --- | --- |
-| **+ Import** · New shipment | Select the expected arrival month and enter the units in this shipment. Saving creates a numbered **De completat** dossier and shows a link to it. To correct a quantity, open the dossier and edit its product line. |
-| **Stoc final** · Edit the number | Click a product's closing stock to enter a whole number. Changing **812** to **800**, then adding an import of 10, gives **810**. **Anulează ajustarea stocului** restores the underlying calculation or inventory. A dash means stock is unknown. |
-| **Ajustează** · Monthly sales | In the current or a past month, set an exact sales total or enter a signed adjustment. Setting 47, then adding +3 and +2, gives **52 units** used in the stock calculation. Setting a new total starts again from that value. |
-| **Ajustează** · Automatic estimate | With no fixed total, adjustments apply to the monthly sales calculation. With 20 finalized and 60 forecast, +3 gives **63 forecast**. Clearing all sales corrections for that product and month restores automatic sales. |
-
-With a monthly base of 10, shipments of 350 and 50 give **410 incoming units**. In the detailed view, the month header shows the category's incoming quantity. Open a product's receipts to see its base and shipments. For a month with no receipts, use **+ Import → Modifică baza** to edit or restore the base. [Edit periods and revision checks](../src/main/java/ro/sellfluence/db/StockCategoryTable.java)
+| **Adaugă import** | Available when the product has no import for the current or selected future month. Choose a new dossier or an editable one for that month. Today's dossiers appear first. A dossier without a planned month adopts the selected month. If it already contains the product, its recorded quantity is used. |
+| **Șterge import** | Select the product's import. For a worksheet quantity, deletion sets the monthly amount to zero. For a shared dossier, it removes just that product. Removing its last product moves the dossier to **Importuri șterse**. |
+| **Modifică stocul final** | Enter a whole number for a known stock balance. Changing **812** to **800**, then adding an import of 10, gives **810**. **Anulează ajustarea stocului** restores the underlying calculation or inventory. |
+| **Modifică vânzările estimate** | For the current or a future month, enter a whole number, including zero. It takes precedence for projected stock and the next month's forecast until the month ends. Clearing it restores the usual calculation with any saved sales corrections. |
+| **Ajustează vânzările** | In the current or a past month, set an exact total or enter a signed adjustment. A total of 47 with adjustments of +3 and +2 gives **52 units**. With an automatic forecast of 60, +3 gives **63 units**. |
+| **Modifică importul** | Click **Import** in the product's month. Select the worksheet quantity to edit or reset it, or select a shipment to edit its dossier in **Importuri**. |
 
 ## Import dossiers and landed cost
 
 **Categorii** and **Importuri** share each group's reference series. Accept the suggested number or enter your own reference, such as **49B** after **49A**. The next suggestion is **50**. New dossiers appear first in the register.
 
-**Șterge importul** moves a dossier to **Importuri șterse** after confirmation. Its reference stays reserved and linked units drop out of the category forecast. **Restabilește** returns the dossier, its previous status and its units. Restoration is available for three calendar months from deletion. Expired dossiers are permanently removed.
+**Importuri șterse** keeps deleted dossiers and products removed from shared dossiers for three calendar months. **Restabilește** returns a dossier or restores a product's original quantities and prices to its dossier. If another import occupies the product's month, remove it before restoring the old one.
 
 In the dossier, quantities are pieces, purchase prices are USD per piece, and packing measurements belong to this shipment. Use signed quantities for corrections and signed transfer amounts for refunds. Transfers record purchase, freight, duty or VAT, with a date, reference and RON/USD rate. Customs fields include DVI, NIR and TARIC entries. [Editor fields](../src/main/resources/static/js/importuri.js) · [Document and line fields](../src/main/java/ro/sellfluence/db/StockImport.java)
 
@@ -77,7 +77,7 @@ For the pilot, set `TRACK17_API_TOKEN` or `SHIPSGO_API_TOKEN` in the process env
 
 ## Refreshing the source data
 
-Use a database with the Stocuri migrations applied through version 65 for direct closing-stock edits. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
+Manual sales forecasts require database migration 66, applied at application startup. Live reads require Viewer access for `~/Secrets/googleServiceAccount.json` and enabled Google Drive and Sheets APIs. Each workbook name must resolve to one non-trashed file visible to the service account. Separate service accounts can use the same name for a production original and a test copy. Keep private snapshots outside Git.
 
 ### Importuri register
 

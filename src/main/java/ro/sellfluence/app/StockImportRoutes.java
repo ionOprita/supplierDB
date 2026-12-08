@@ -59,6 +59,11 @@ final class StockImportRoutes {
         app.get(IMPORTS + "/next-reference", ctx -> respond(ctx, 200,
                 () -> Map.of("reference", table.nextReference(ctx.pathParam("group")))));
         app.get(IMPORTS + "/deleted", ctx -> respond(ctx, 200, () -> table.trash().list(ctx.pathParam("group"))));
+        app.get(IMPORTS + "/deleted-products", ctx -> respond(ctx, 200, () -> table.trash().products(ctx.pathParam("group"))));
+        app.post(IMPORTS + "/deleted-products/{id}/restore", ctx -> withEmployee(ctx, employee -> {
+            readJson(ctx, RestoreProduct.class);
+            return table.trash().restoreProduct(ctx.pathParam("group"), recordId(ctx));
+        }));
         app.get(RECORD, ctx -> respond(ctx, 200, () -> table.get(ctx.pathParam("group"), recordId(ctx))));
         app.post(GROUP + "/calculate", ctx -> respond(ctx, 200,
                 () -> table.preview(ctx.pathParam("group"), readDocument(ctx)).calculation()));
@@ -93,6 +98,7 @@ final class StockImportRoutes {
     }
 
     private record Revision(long revision) {}
+    private record RestoreProduct() {}
 
     @FunctionalInterface
     private interface Transition {
@@ -100,16 +106,25 @@ final class StockImportRoutes {
     }
 
     private static void transition(Context ctx, Transition action) {
+        withEmployee(ctx, employee -> {
+            Revision body = readJson(ctx, Revision.class);
+            return action.apply(ctx.pathParam("group"), recordId(ctx), body.revision(), employee);
+        });
+    }
+
+    @FunctionalInterface
+    private interface EmployeeAction {
+        Object apply(String employee) throws SQLException;
+    }
+
+    private static void withEmployee(Context ctx, EmployeeAction action) {
         Object principal = ctx.sessionAttribute("user");
         if (!(principal instanceof PassKey.User employee)
                 || (employee.role() != PassKey.Role.user && employee.role() != PassKey.Role.admin)) {
             ctx.header("Cache-Control", "no-store").status(403).json(Map.of("error", "Este necesar un cont de angajat."));
             return;
         }
-        respond(ctx, 200, () -> {
-            Revision body = readJson(ctx, Revision.class);
-            return action.apply(ctx.pathParam("group"), recordId(ctx), body.revision(), employee.username());
-        });
+        respond(ctx, 200, () -> action.apply(employee.username()));
     }
 
     private static UUID recordId(Context ctx) {

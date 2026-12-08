@@ -69,13 +69,14 @@ public final class StockCategoryReport {
     public record Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
                               String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement,
                               QuantityOverride importPlan, QuantityOverride stockOffset,
-                              Long fixedMonthlySales, long salesAdjustment, ClosingAdjustment closingAdjustment) {
+                              Long fixedMonthlySales, long salesAdjustment, ClosingAdjustment closingAdjustment,
+                              Long forecastOverride) {
         public Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
                            String observedAt, LocalDate salesMeasuredOn, Long dbSalesAtMeasurement,
                            QuantityOverride importPlan, QuantityOverride stockOffset,
                            Long fixedMonthlySales, long salesAdjustment) {
             this(observedSales, observedClosingStock, revision, observedBy, observedAt, salesMeasuredOn,
-                    dbSalesAtMeasurement, importPlan, stockOffset, fixedMonthlySales, salesAdjustment, null);
+                    dbSalesAtMeasurement, importPlan, stockOffset, fixedMonthlySales, salesAdjustment, null, null);
         }
 
         public Observation(Long observedSales, Long observedClosingStock, long revision, String observedBy,
@@ -88,7 +89,9 @@ public final class StockCategoryReport {
     private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null,
             QuantityOverride.NONE, QuantityOverride.NONE);
     public record Month(String month, BigDecimal marketUnits, String stockTotalExact, BigDecimal sheetMarketShare) {}
-    public record Shipment(UUID id, String title, BigDecimal quantity) {}
+    public record Shipment(UUID id, String title, BigDecimal quantity, long revision) {
+        public Shipment(UUID id, String title, BigDecimal quantity) { this(id, title, quantity, 0); }
+    }
     public record ForecastFormula(BigDecimal sales, BigDecimal multiplier, BigDecimal divisor, BigDecimal minimum) {
         private Demand demand(String basis, MathContext precision) {
             var estimate = sales.multiply(multiplier, precision).divide(divisor, 6, RoundingMode.HALF_UP);
@@ -104,7 +107,8 @@ public final class StockCategoryReport {
                         BigDecimal baseImports, List<Shipment> shipments,
                         BigDecimal sheetOffset, Long offsetOverride, String offsetBy, String offsetAt,
                         Long fixedMonthlySales, long salesAdjustment, BigDecimal usedMonthlySales, BigDecimal baseMonthlySales,
-                        ClosingAdjustment closingAdjustment, BigDecimal openingForCalculation, ForecastFormula forecastFormula) {
+                        ClosingAdjustment closingAdjustment, BigDecimal openingForCalculation, ForecastFormula forecastFormula,
+                        Long forecastOverride) {
         @JsonProperty("stockEomExact")
         public String stockEomExact() {
             return stockEom == null ? null : stockEom.stripTrailingZeros().toPlainString();
@@ -227,7 +231,10 @@ public final class StockCategoryReport {
             var baseDemand = obs.fixedMonthlySales() == null
                     ? demand(source, m, today, effective, fullHistory, obs.observedSales() != null, previousDemand)
                     : new Demand(BigDecimal.valueOf(obs.fixedMonthlySales()), "fixed", null);
-            var usedMonthlySales = baseDemand.withSalesAdjustment(obs.salesAdjustment());
+            // A completed month uses its finalized or corrected sales.
+            Long forecastOverride = m.isBefore(current) ? null : obs.forecastOverride();
+            var usedMonthlySales = forecastOverride == null ? baseDemand.withSalesAdjustment(obs.salesAdjustment())
+                    : BigDecimal.valueOf(forecastOverride);
             previousDemand = usedMonthlySales;
 
             // A physical stock observation for the first of a month is also the preceding month's closing balance.
@@ -266,14 +273,14 @@ public final class StockCategoryReport {
             previous = obs;
             if (!m.isBefore(from)) {
                 points.add(new Point(key, actual, m.isBefore(current) ? null : usedMonthlySales, movement.manualSales(),
-                        baseDemand.basis(), imports, withdrawals, offset,
+                        forecastOverride == null ? baseDemand.basis() : "manual_forecast", imports, withdrawals, offset,
                         physicalOpening, calculated, closing, basis, obs.observedSales(), obs.observedClosingStock(),
                         obs.revision(), obs.observedBy(), obs.observedAt(),
                         obs.salesMeasuredOn() == null ? null : obs.salesMeasuredOn().toString(), effective,
                         sheetImports, plan.units(), plan.author(), plan.timestamp(), baseImports, monthlyShipments,
                         sheetOffset, adjustment.units(), adjustment.author(), adjustment.timestamp(),
                         obs.fixedMonthlySales(), obs.salesAdjustment(), usedMonthlySales, baseDemand.units(),
-                        obs.closingAdjustment(), opening, baseDemand.formula()));
+                        obs.closingAdjustment(), opening, baseDemand.formula(), forecastOverride));
             }
         }
         return new Product(product.name(), product.company(), product.pnk(), product.withdrawn(), points);

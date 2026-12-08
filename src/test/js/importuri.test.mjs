@@ -11,6 +11,15 @@ test('company and record remain distinct URL parameters', () => {
   }
 });
 
+test('a product link encodes the PNK separately and only targets an existing dossier', () => {
+  const pnk = 'D+52&B';
+  const url = new URL(pageLink('S', 'shipment-2', pnk), 'https://example.test');
+  assert.equal(url.searchParams.get('pnk'), pnk);
+  assert.equal(url.searchParams.get('import'), 'shipment-2');
+  assert.equal(pageLink('S', null, pnk), '/private/importuri?group=S');
+  assert.equal(pageLink('S', 'new', pnk), '/private/importuri?group=S&import=new');
+});
+
 test('register search finds alphanumeric references, Romanian labels and zero-quantity imports', () => {
   const sample = [{reference: '49A', units: 0}, {reference: '12 + 13', title: 'Mașini de găurit'}];
   assert.deepEqual(searchRegister(sample, '49a'), [sample[0]]);

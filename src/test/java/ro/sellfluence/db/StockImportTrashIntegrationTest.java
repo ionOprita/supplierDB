@@ -8,8 +8,10 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion55;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion56;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion61;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion67;
 
 import java.sql.DriverManager;
 import java.time.Instant;
@@ -41,8 +43,10 @@ class StockImportTrashIntegrationTest {
                 EmagMirrorDBVersion56.version56(conn);
                 EmagMirrorDBVersion57.version57(conn);
                 EmagMirrorDBVersion59.version59(conn);
+                EmagMirrorDBVersion61.installImportPlans(conn);
                 EmagMirrorDBVersion62.version62(conn);
                 EmagMirrorDBVersion63.version63(conn);
+                EmagMirrorDBVersion67.version67(conn);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(props);

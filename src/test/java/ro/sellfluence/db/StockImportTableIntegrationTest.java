@@ -10,6 +10,7 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion67;
 
 import java.sql.DriverManager;
 import java.util.List;
@@ -65,6 +66,7 @@ class StockImportTableIntegrationTest {
                         """);
             }
             EmagMirrorDBVersion63.version63(db);
+            EmagMirrorDBVersion67.version67(db);
             assertEquals("78", StockImportReferences.next(db,"historicK"));
             assertEquals("57", StockImportReferences.next(db,"historicS"));
             try (var s = db.createStatement(); var r = s.executeQuery("""

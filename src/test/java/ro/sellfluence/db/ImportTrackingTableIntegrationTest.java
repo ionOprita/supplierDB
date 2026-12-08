@@ -12,6 +12,7 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion67;
 import ro.sellfluence.tracking.ImportTrackingProviders;
 import ro.sellfluence.tracking.ImportTrackingReference;
 import ro.sellfluence.tracking.ImportTrackingRunner;
@@ -60,6 +61,7 @@ class ImportTrackingTableIntegrationTest {
         EmagMirrorDBVersion57.version57(sql);
         EmagMirrorDBVersion62.version62(sql);
         EmagMirrorDBVersion63.version63(sql);
+        EmagMirrorDBVersion67.version67(sql);
         sql.commit();
         var config = new HikariConfig();
         config.setJdbcUrl(url);

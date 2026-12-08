@@ -71,7 +71,9 @@ public class SetupDB {
                 EmagMirrorDBVersion62::version62,
                 EmagMirrorDBVersion63::version63,
                 EmagMirrorDBVersion64::version64,
-                EmagMirrorDBVersion65::version65);
+                EmagMirrorDBVersion65::version65,
+                EmagMirrorDBVersion66::version66,
+                EmagMirrorDBVersion67::version67);
         db.writeTX(connection -> {
             // A second application starting concurrently must see the first installation after locking.
             connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_READ_COMMITTED);

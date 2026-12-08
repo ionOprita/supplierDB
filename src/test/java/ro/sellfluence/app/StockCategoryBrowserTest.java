@@ -3,6 +3,7 @@ package ro.sellfluence.app;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.Dialog;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -50,7 +51,7 @@ class StockCategoryBrowserTest {
         var shipments = new LinkedHashMap<UUID, JsonObject>();
         var loseFirstResponse = new AtomicBoolean(true);
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
-            var page = browser.newPage();
+            var page = browser.newPage(new Browser.NewPageOptions().setHasTouch(true));
             page.setDefaultTimeout(5000);
             page.onDialog(Dialog::accept);
             page.route("**/*", route -> {
@@ -80,6 +81,8 @@ class StockCategoryBrowserTest {
                     assertEquals(revision, payload.get("revision").getAsLong());
                     planned.set(payload);
                     route.fulfill(response.setContentType("application/json").setBody("{\"revision\":" + (revision + 1) + "}"));
+                } else if (path.equals(REPORT + "/shipments/options")) {
+                    route.fulfill(response.setContentType("application/json").setBody("[]"));
                 } else if (path.equals(REPORT + "/shipments")) {
                     assertEquals("POST", route.request().method());
                     var payload = JsonParser.parseString(route.request().postData()).getAsJsonObject();
@@ -91,7 +94,7 @@ class StockCategoryBrowserTest {
                     if (loseFirstResponse.getAndSet(false)) {
                         route.abort("connectionreset");
                     } else {
-                        var reference = payload.has("reference") ? payload.get("reference").getAsString() : "56";
+                        var reference = payload.has("reference") && !payload.get("reference").isJsonNull() ? payload.get("reference").getAsString() : "56";
                         route.fulfill(response.setContentType("application/json").setBody(
                                 new Gson().toJson(Map.of("id", key, "reference", reference))));
                     }
@@ -102,45 +105,62 @@ class StockCategoryBrowserTest {
                     route.fulfill(response.setStatus(404).setBody(""));
                 }
             });
+            page.addInitScript("localStorage.setItem('stocuri.categories.summaryExpanded', 'false')");
             page.navigate("https://stock.test" + PAGE);
             assertThat(page.locator("#scFrom")).hasValue("2026-09");
             assertThat(page.locator("#scTo")).hasValue("2027-06");
             assertThat(page.locator(".sc-controls").getByText("Perioadă", new Locator.GetByTextOptions().setExact(true))).isHidden();
-            assertThat(page.locator("#scView, .sc-sheet, .sc-help")).hasCount(0);
+            assertThat(page.locator("#scView, #scSummaryToggle, .sc-sheet, .sc-help")).hasCount(0);
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).isVisible();
             var incoming = cell(page, "PNK1", "2027-05", "stockEom");
             assertThat(incoming).hasAttribute("data-import", "true");
-            assertThat(incoming).containsText("Intrări 50 buc.");
+            assertThat(incoming).containsText("Import 50 buc.");
             assertThat(page.locator("thead th[data-month]")).hasCount(10);
             var arrivalMonth = page.locator("thead th[data-month='2027-05']");
             assertThat(arrivalMonth.locator("small")).hasText("+50 buc.");
-            assertThat(arrivalMonth.locator("small")).hasAttribute("title", Pattern.compile("Intrări din importuri"));
+            assertThat(arrivalMonth.locator("small")).hasAttribute("title", Pattern.compile("Importuri în lună"));
             assertThat(page.locator("thead")).not().containsText("Import");
             assertThat(page.locator("thead th[data-month='2027-04']")).hasText("aprilie 2027");
-            assertThat(page.locator("#scProducts")).not().containsText("Intrări 0 buc.");
+            assertThat(page.locator("#scProducts")).not().containsText("Import 0 buc.");
             assertStockColours(page, arrivalMonth);
-            assertNull(cell(page, "PNK2", "2027-05", "stockEom").getAttribute("data-import"));
+            var noImport = cell(page, "PNK2", "2027-05", "stockEom");
+            assertNull(noImport.getAttribute("data-import"));
+            assertThat(noImport.locator(".sc-import-details")).hasCount(0);
             assertThat(cell(page, "PNK1", "2027-02", "stockEom")).hasAttribute("data-stock-state", "depleted");
             assertThat(cell(page, "PNK1", "2027-03", "stockEom")).hasAttribute("data-stock-state", "deficit");
             assertThat(cell(page, "PNK1", "2027-04", "stockEom")).hasAttribute("data-stock-state", "unknown");
-            assertThat(cell(page, "PNK1", "2027-04", "stockEom").locator("button.sc-edit-closing")).hasCount(0);
+            cell(page, "PNK1", "2027-04", "stockEom").locator("button.sc-stock-value").click();
+            assertThat(page.locator("#scActionClosing")).isHidden();
+            assertThat(page.locator("#scActionForecast")).isVisible();
+            assertThat(page.locator("#scActionCorrection")).isHidden();
+            assertThat(stockImportActions(page)).hasText(new String[]{"Adaugă import"});
+            page.keyboard().press("Escape");
+            assertThat(page.locator("#scActionsDialog")).isHidden();
+            assertThat(cell(page, "PNK1", "2027-04", "stockEom").locator("button.sc-stock-value")).isFocused();
             assertThat(cell(page, "PNK2", "2027-02", "stockEom")).hasAttribute("data-stock-state", "available");
-            assertThat(edit(page, "PNK1", "2027-01")).hasCount(0);
 
             assertSalesOnlyEditor(page, "2026-12");
             var sales = cell(page, "PNK1", "2026-12", "stockEom");
-            assertThat(sales).containsText("Vânzări finalizate · 20 buc.");
-            assertThat(cell(page, "PNK2", "2026-09", "stockEom")).containsText("Vânzări finalizate · —");
-            assertThat(cell(page, "PNK1", "2027-01", "stockEom")).not().containsText("Vânzări finalizate");
+            assertStockHover(sales, "Vânzări finalizate eMAG · 20 buc.", "Vânzări estimate · 60 buc.");
+            assertStockHover(cell(page, "PNK2", "2026-09", "stockEom"), "Vânzări finalizate eMAG · —");
+            assertThat(cell(page, "PNK1", "2027-01", "stockEom").locator(".sc-stock-value"))
+                    .not().hasAttribute("title", Pattern.compile("Vânzări finalizate"));
             assertCategoryIndicators(page);
-            assertThat(sales.locator(".sc-formula")).hasText("Vânzări estimate · 60 buc.");
-            assertThat(sales.locator(".sc-formula")).hasAttribute("title", Pattern.compile("27 × 200 / 90"));
-            assertThat(cell(page, "PNK2", "2027-01", "stockEom").locator(".sc-formula"))
-                    .hasText("Vânzări estimate · 40 buc.");
-            assertThat(cell(page, "PNK2", "2027-02", "stockEom").locator(".sc-formula"))
-                    .hasText("Vânzări estimate · 41 buc.");
-            incoming.locator(".sc-import-details summary").click();
-            incoming.locator(".sc-edit-base").click();
+            assertThat(sales.locator(".sc-stock-value")).hasAttribute("title", Pattern.compile("27 × 200 / 90"));
+            assertStockHover(cell(page, "PNK2", "2027-01", "stockEom"), "Vânzări estimate · 40 buc.");
+            assertStockHover(cell(page, "PNK2", "2027-02", "stockEom"), "Vânzări estimate · 41 buc.");
+            var missingForecast = cell(page, "PNK2", "2027-06", "stockEom");
+            assertStockHover(missingForecast, "Vânzări estimate · —");
+            chooseAction(page, missingForecast, "#scActionForecast");
+            assertThat(page.locator("#scForecastQty")).hasValue("");
+            page.locator("#scForecastQty").fill("0");
+            assertThat(page.locator("#scForecastSave")).isEnabled();
+            page.locator("#scForecastCancel").click();
+            showReceipts(incoming);
+            var editImport = incoming.locator(".sc-receipt-base");
+            assertThat(editImport).hasText("Modifică importul · 50 buc.");
+            editImport.click();
+            assertThat(page.locator("#scImportTitle")).hasText("Modifică importul");
             assertThat(page.locator("#scImportQty")).hasValue("50");
             page.locator("#scImportQty").fill("0");
             page.locator("#scImportSave").click();
@@ -149,11 +169,11 @@ class StockCategoryBrowserTest {
             assertEquals("2027-05", planned.get().get("month").getAsString());
             assertEquals(0, planned.get().get("plannedImports").getAsInt());
             assertNull(incoming.getAttribute("data-import"));
-            assertThat(incoming.locator(".sc-import-details")).hasCount(0);
+            assertThat(incoming.locator("summary")).hasText("Import");
             assertThat(arrivalMonth).hasText("mai 2027");
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "deficit");
             assertThat(cell(page, "PNK2", "2027-05", "stockEom")).hasAttribute("data-stock-state", "available");
-            openBaseFromEmptyMonth(page, incoming);
+            openZeroImport(page, incoming);
             conflict.set(true);
             page.locator("#scImportQty").fill("28");
             page.locator("#scImportSave").click();
@@ -161,15 +181,15 @@ class StockCategoryBrowserTest {
             assertThat(page.locator("#scImportQty")).hasValue("28");
             assertThat(page.locator("#scImportSave")).isDisabled();
             page.locator("#scImportReload").click();
-            openBaseFromEmptyMonth(page, incoming);
+            openZeroImport(page, incoming);
             page.locator("#scImportReset").click();
             assertThat(incoming).hasAttribute("data-import", "true");
             assertTrue(planned.get().get("plannedImports").isJsonNull());
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).hasAttribute("data-stock-state", "low");
             assertShipments(page, incoming, shipments);
-            assertThat(arrivalMonth.locator("small")).hasText("+440 buc.");
-            assertThat(cell(page, "PNK1", "2026-11", "stockEom")).containsText("Vânzări finalizate · 27 buc.");
-            assertThat(cell(page, "PNK2", "2026-11", "stockEom")).containsText("Vânzări finalizate · 0 buc.");
+            assertThat(arrivalMonth.locator("small")).hasText("+340 buc.");
+            assertStockHover(cell(page, "PNK1", "2026-11", "stockEom"), "Vânzări finalizate eMAG · 27 buc.");
+            assertStockHover(cell(page, "PNK2", "2026-11", "stockEom"), "Vânzări finalizate eMAG · 0 buc.");
             var closing = cell(page, "PNK2", "2026-11", "stockEom");
             assertThat(closing.locator(".sc-stock-value")).hasText("47");
             assertSalesOnlyEditor(page, "2026-11");
@@ -182,7 +202,8 @@ class StockCategoryBrowserTest {
             page.reload();
             assertThat(page.locator("#scFrom")).hasValue("2027-10");
             assertThat(page.locator("#scTo")).hasValue("2027-10");
-            assertThat(edit(page, "PNK1", "2027-10")).hasCount(0);
+            assertThat(page.locator("#scSummaryToggle")).hasCount(0);
+            assertThat(page.locator(".sc-totals")).isVisible();
             chooseMonth(page, "#scFrom", "2026-07");
             chooseMonth(page, "#scTo", "2027-06");
             assertThat(cell(page, "PNK1", "2027-06", "stockEom")).isVisible();
@@ -193,6 +214,17 @@ class StockCategoryBrowserTest {
             page.setViewportSize(390, 844);
             assertEquals(true, page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
             assertEquals(true, page.locator(".sc-table-wrap").evaluate("el => el.scrollWidth > el.clientWidth"));
+            var mobileStock = sales.locator("button.sc-stock-value");
+            mobileStock.tap();
+            var actions = page.locator("#scActionsDialog");
+            assertThat(actions).isVisible();
+            assertThat(actions.locator("#scActionDetails")).containsText("Vânzări estimate · 60 buc.");
+            assertEquals(true, actions.evaluate("""
+                    dialog => { const r = dialog.getBoundingClientRect();
+                        return r.left >= 0 && r.right <= innerWidth && dialog.scrollWidth <= dialog.clientWidth; }
+                    """));
+            page.locator("#scActionsCancel").tap();
+            assertThat(mobileStock).isFocused();
         }
     }
 
@@ -203,11 +235,36 @@ class StockCategoryBrowserTest {
         assertThat(input).hasValue(value);
     }
 
-    private static void openBaseFromEmptyMonth(Page page, Locator cell) {
-        cell.locator(".sc-edit-import").click();
-        assertThat(page.locator("#scShipmentBase")).hasText("Modifică baza");
-        page.locator("#scShipmentBase").click();
-        assertThat(page.locator("#scShipmentDialog")).isHidden();
+    private static void assertStockHover(Locator cell, String... details) {
+        var stock = cell.locator(".sc-stock-value");
+        stock.hover();
+        for (String detail : details) {
+            assertThat(cell.locator(".sc-stock-value[title*='" + detail + "']")).isVisible();
+            assertThat(cell).not().containsText(detail);
+        }
+    }
+
+    private static void chooseAction(Page page, Locator cell, String action) {
+        cell.locator("button.sc-stock-value").click();
+        page.locator(action).click();
+    }
+
+    private static void selectNewDossier(Page page) {
+        var selector = page.locator("#scShipmentDossier");
+        assertThat(selector.locator("option[value='new']")).hasCount(1);
+        if (!"new".equals(selector.inputValue())) selector.selectOption("new");
+    }
+
+    private static Locator stockImportActions(Page page) {
+        return page.locator("#scActionsDialog button:visible").filter(
+                new Locator.FilterOptions().setHasText(Pattern.compile("import", Pattern.CASE_INSENSITIVE)));
+    }
+
+    private static void openZeroImport(Page page, Locator cell) {
+        showReceipts(cell);
+        var edit = cell.locator(".sc-receipt-base");
+        assertThat(edit).hasText("Modifică importul");
+        edit.click();
         assertThat(page.locator("#scImportQty")).hasValue("0");
     }
 
@@ -242,54 +299,35 @@ class StockCategoryBrowserTest {
         assertThat(cell(page, "PNK1", "2027-03", "stockEom").locator(".sc-stock-value")).hasText("-5");
     }
 
-    private static void assertCollapsibleReadOnlySummary(Page page) {
-        var toggle = page.locator("#scSummaryToggle");
-        var totals = page.locator(".sc-totals");
+    private static void assertSingleView(Page page) {
         var product = cell(page, "PNK1", "2026-12", "stockEom");
-        for (String button : List.of(".sc-edit-closing", ".sc-edit", ".sc-edit-import")) {
-            assertThat(product.locator(button)).hasAttribute("title", Pattern.compile(".+"));
-        }
-        var stockTitle = Pattern.compile("stoc(ul)? final", Pattern.CASE_INSENSITIVE);
-        assertThat(product.locator(".sc-stock-value")).hasAttribute("title", stockTitle);
         var productName = page.locator("tr:has(td[data-pnk='PNK1']) th[scope='row']");
+        assertThat(page.locator("#scSummaryToggle")).hasCount(0);
+        assertThat(page.locator(".sc-totals")).isVisible();
         assertThat(productName).containsText("Trimmer");
         assertThat(productName).containsText("PNK1");
         assertThat(productName).not().containsText("Sellfusion");
-        assertThat(toggle).hasText("View simplificat");
-        assertThat(toggle).hasAttribute("aria-expanded", "true");
-        toggle.press("Enter");
-        assertThat(toggle).hasText("View detaliat");
-        assertThat(toggle).hasAttribute("aria-expanded", "false");
-        assertThat(totals).isHidden();
-        assertThat(product.locator(".sc-stock-value")).hasAttribute("title", stockTitle);
-        var legendItems = page.locator(".sc-legend li:visible");
-        assertThat(legendItems).hasText(new String[]{"Intrare din import", "Stoc redus", "Stoc zero sau negativ"});
-        assertThat(productName).containsText("PNK1");
-        assertThat(productName).not().containsText("Sellfusion");
+        assertThat(page.locator(".sc-legend li:visible"))
+                .hasText(new String[]{"Intrare din import", "Stoc redus", "Stoc zero sau negativ"});
         assertThat(page.locator("#scProducts")).not().containsText(Pattern.compile("Vânzări (finalizate|estimate|corectate)"));
-        assertThat(page.locator("#scProducts")).not().containsText("Intrări 0 buc.");
-        assertThat(page.locator("thead th[data-month='2027-05']")).hasText("mai 2027");
-        assertThat(page.locator("#scProducts button, #scProducts input")).hasCount(0);
+        assertThat(page.locator("#scProducts td > button:not(.sc-stock-value), #scProducts input")).hasCount(0);
+        assertThat(product.locator("button")).hasCount(1);
+        assertThat(page.locator("thead th[data-month='2027-05'] small")).hasText("+340 buc.");
+        var arrival = cell(page, "PNK1", "2027-05", "stockEom");
+        showReceipts(arrival);
+        assertThat(arrival.locator(".sc-receipt-base")).hasText("Modifică importul");
+        assertThat(arrival.locator(".sc-import-details a")).containsText("340 buc.");
+
         chooseMonth(page, "#scFrom", "2026-10");
         page.reload();
         assertThat(product).isVisible();
-        assertThat(toggle).hasText("View detaliat");
-        assertThat(toggle).hasAttribute("aria-expanded", "false");
-        assertThat(legendItems).hasCount(3);
-        assertThat(totals).isHidden();
-        assertThat(page.locator("#scProducts button, #scProducts input")).hasCount(0);
-        var arrival = cell(page, "PNK1", "2027-05", "stockEom");
-        arrival.locator(".sc-import-details summary").click();
-        assertThat(arrival).containsText("Bază din foaie · 50 buc.");
-        toggle.click();
-        assertThat(toggle).hasText("View simplificat");
-        assertThat(toggle).hasAttribute("aria-expanded", "true");
-        assertThat(page.locator(".sc-legend")).isVisible();
-        assertThat(totals).isVisible();
-        assertThat(product.locator(".sc-edit-closing")).isVisible();
-        assertThat(product).containsText("Vânzări finalizate · 20 buc.");
-        assertThat(product).containsText("Vânzări estimate · 60 buc.");
-        assertThat(product).containsText("Vânzări corectate · 63 buc.");
+        assertThat(page.locator(".sc-totals")).isVisible();
+        assertStockHover(product, "Vânzări finalizate eMAG · 20 buc.", "Vânzări estimate · 63 buc.");
+    }
+
+    private static void showReceipts(Locator cell) {
+        var details = cell.locator(".sc-import-details");
+        if (details.getAttribute("open") == null) details.locator("summary").click();
     }
 
     // Called with the live local HTTP routes and isolated PostgreSQL schema from the integration suite.
@@ -315,6 +353,9 @@ class StockCategoryBrowserTest {
         var html = new StringOutput();
         Server.createJteEngine().render("stocuri-categorii.jte", Map.of(
                 "userName","Ana","userRole","user","pageTitle","Categorii de stocuri"), html);
+        var importsHtml = new StringOutput();
+        Server.createJteEngine().render("importuri.jte", Map.of(
+                "userName","Ana","userRole","user","pageTitle","Importuri"), importsHtml);
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();
             page.setDefaultTimeout(5000);
@@ -324,6 +365,8 @@ class StockCategoryBrowserTest {
                 var path = URI.create(route.request().url()).getPath();
                 if (path.equals(PAGE)) {
                     route.fulfill(new Route.FulfillOptions().setContentType("text/html").setBody(html.toString()));
+                } else if (path.equals("/private/importuri")) {
+                    route.fulfill(new Route.FulfillOptions().setContentType("text/html").setBody(importsHtml.toString()));
                 } else if (path.startsWith("/app/stocuri/")) {
                     route.resume();
                 } else if (path.startsWith("/js/") || path.startsWith("/img/") || path.endsWith(".css")) {
@@ -337,11 +380,13 @@ class StockCategoryBrowserTest {
             assertThat(page.locator("#scTo")).hasValue(following.toString());
             assertFalse(page.url().contains("view=sheet"));
             var stock = cell(page, "B1", future.toString(), "stockEom");
-            var number = stock.locator("button.sc-edit-closing");
+            var number = stock.locator("button.sc-stock-value");
             var quantity = page.locator("#scClosingQty");
             var save = page.locator("#scClosingSave");
             assertThat(number).hasText("812");
             number.press("Enter");
+            assertThat(page.locator("#scActionsDialog")).isVisible();
+            page.locator("#scActionClosing").click();
             assertThat(quantity).hasValue("812");
             quantity.fill("800");
             save.click();
@@ -351,17 +396,21 @@ class StockCategoryBrowserTest {
             assertThat(total.locator("button")).hasCount(0);
 
             assertThat(stock.locator(".sc-import-details")).hasCount(0);
-            stock.locator(".sc-edit-import").click();
+            chooseAction(page, stock, "#scActionShipment");
+            selectNewDossier(page);
             page.locator("#scShipmentQty").fill("10");
             page.locator("#scShipmentSave").click();
             assertThat(number).hasText("810");
-            assertThat(stock.locator(".sc-receipt")).hasText("Intrări 10 buc.");
+            assertThat(stock.locator(".sc-receipt")).hasText("Import 10 buc.");
+            showReceipts(stock);
+            assertThat(stock.locator(".sc-receipt-base")).hasCount(0);
+            assertThat(stock.locator(".sc-import-details a")).containsText("10 buc.");
             assertThat(cell(page, "B1", following.toString(), "stockEom").locator(".sc-stock-value")).hasText("810");
-            number.click();
+            chooseAction(page, stock, "#scActionClosing");
             quantity.fill("805");
             save.click();
             assertThat(number).hasText("805");
-            number.click();
+            chooseAction(page, stock, "#scActionClosing");
             quantity.fill("700");
             // An import changes the balance while the editor is open, without touching its revision.
             sql.execute("UPDATE stock_category SET source=jsonb_set(source, "
@@ -374,9 +423,10 @@ class StockCategoryBrowserTest {
             page.locator("#scClosingReset").click();
             assertThat(number).hasText("827");
 
-            var historic = cell(page, "B2", past.toString(), "stockEom").locator("button.sc-edit-closing");
+            var historicCell = cell(page, "B2", past.toString(), "stockEom");
+            var historic = historicCell.locator("button.sc-stock-value");
             assertThat(historic).hasText("47");
-            historic.click();
+            chooseAction(page, historicCell, "#scActionClosing");
             quantity.fill("45");
             save.click();
             assertThat(historic).hasText("45");
@@ -385,43 +435,160 @@ class StockCategoryBrowserTest {
             page.reload();
             assertThat(historic).hasText("55");
             assertThat(cell(page, "B2", current.toString(), "stockEom").locator(".sc-stock-value")).hasText("55");
-            historic.click();
+            chooseAction(page, historicCell, "#scActionClosing");
             page.locator("#scClosingReset").click();
             assertThat(historic).hasText("47");
-            var zero = cell(page, "B3", future.toString(), "stockEom").locator("button.sc-edit-closing");
+            showReceipts(historicCell);
+            assertThat(historicCell.locator(".sc-receipt-add")).hasCount(0);
+            historicCell.locator(".sc-receipt-base").click();
+            assertThat(page.locator("#scImportQty")).hasValue("10");
+            page.locator("#scImportCancel").click();
+            var zeroCell = cell(page, "B3", future.toString(), "stockEom");
+            var zero = zeroCell.locator("button.sc-stock-value");
             assertThat(zero).hasText("0");
-            zero.click();
+            chooseAction(page, zeroCell, "#scActionClosing");
             quantity.fill("1");
             save.click();
             assertThat(zero).hasText("1");
+            verifyForecastInBrowser(page, current);
+            verifyForecastInBrowser(page, future);
+            sql.execute("UPDATE stock_category SET source=jsonb_set(source, "
+                    + "'{products,2,months," + current + "}', '{\"imports\":504}'::jsonb) WHERE vendor_group='S' AND sheet_id=90");
+            var manualDossier = UUID.randomUUID();
+            sql.execute("""
+                    INSERT INTO stock_import(id, vendor_group, revision, fields, units)
+                        VALUES ('%s','S',1,'{"reference":"Manual100"}',100);
+                    INSERT INTO stock_import_line(import_id,position,model,pnk,quantity,unit_usd)
+                        VALUES ('%s',0,'Trimmer','B1',100,2.32)
+                    """.formatted(manualDossier, manualDossier));
+            page.reload();
+            verifyCurrentReceiptsInBrowser(page, current, manualDossier);
         }
     }
 
+    private static void verifyCurrentReceiptsInBrowser(Page page, YearMonth current, UUID manualDossier) {
+        var cell = cell(page, "B3", current.toString(), "stockEom");
+        var receipt = cell.locator(".sc-receipt");
+        assertThat(receipt).hasText("Import 504 buc.");
+        showReceipts(cell);
+        var edit = cell.locator(".sc-receipt-base");
+        assertThat(edit).hasText("Modifică importul · 504 buc.");
+        edit.click();
+        assertThat(page.locator("#scImportTitle")).hasText("Modifică importul");
+        var baseQuantity = page.locator("#scImportQty");
+        assertThat(baseQuantity).hasValue("504");
+        baseQuantity.fill("500");
+        page.locator("#scImportSave").click();
+        assertThat(receipt).hasText("Import 500 buc.");
+
+        cell.locator("button.sc-stock-value").click();
+        assertThat(stockImportActions(page)).hasText(new String[]{"Șterge import"});
+        stockImportActions(page).click();
+        page.locator("#scDeleteCancel").click();
+        assertThat(receipt).hasText("Import 500 buc.");
+        showReceipts(cell);
+        assertThat(cell.locator(".sc-receipt-add")).hasCount(0);
+        cell.locator(".sc-receipt-delete").click();
+        page.locator("#scDeleteSave").click();
+        assertThat(receipt).hasText("Import");
+
+        chooseAction(page, cell, "#scActionShipment");
+        var target = page.locator("#scShipmentDossier");
+        selectNewDossier(page);
+        page.locator("#scShipmentQty").fill("4");
+        page.locator("#scShipmentSave").click();
+        assertThat(receipt).hasText("Import 4 buc.");
+        showReceipts(cell);
+        var link = cell.locator(".sc-import-details a").getAttribute("href");
+        assertTrue(link.endsWith("&pnk=B3"));
+        var dossierId = link.substring(link.indexOf("import=") + 7, link.indexOf("&pnk="));
+        var other = cell(page, "B2", current.toString(), "stockEom");
+        chooseAction(page, other, "#scActionShipment");
+        target.selectOption(dossierId);
+        page.locator("#scShipmentQty").fill("11");
+        page.locator("#scShipmentSave").click();
+        assertThat(other.locator("summary")).hasText("Import 11 buc.");
+        assertThat(receipt).hasText("Import 4 buc.");
+        showReceipts(other);
+        assertThat(other.locator(".sc-import-details a")).hasAttribute("href", link.replace("pnk=B3", "pnk=B2"));
+        other.locator(".sc-receipt-delete").click();
+        page.locator("#scDeleteSave").click();
+        assertThat(other.locator("summary")).hasCount(0);
+        assertThat(receipt).hasText("Import 4 buc.");
+
+        var categoryUrl = page.url();
+        page.navigate(URI.create(categoryUrl).resolve("/private/importuri?group=S&view=deleted").toString());
+        var restore = page.locator("#deletedImportsList button[aria-label^='Restabilește produsul B2']");
+        restore.click();
+        assertThat(restore).hasCount(0);
+        page.navigate(categoryUrl);
+        assertThat(other.locator("summary")).hasText("Import 11 buc.");
+        assertThat(receipt).hasText("Import 4 buc.");
+        other.locator("button.sc-stock-value").click();
+        assertThat(stockImportActions(page)).hasText(new String[]{"Șterge import"});
+        page.locator("#scActionsCancel").click();
+
+        var manualProduct = cell(page, "B1", current.toString(), "stockEom");
+        chooseAction(page, manualProduct, "#scActionShipment");
+        assertThat(target.locator("optgroup[label='Create azi'] option[value='" + manualDossier + "']")).hasCount(1);
+        target.selectOption(manualDossier.toString());
+        var quantity = page.locator("#scShipmentQty");
+        assertThat(quantity).hasValue("100");
+        assertThat(quantity).not().isEditable();
+        page.locator("#scShipmentSave").click();
+        assertThat(manualProduct.locator("summary")).hasText("Import 100 buc.");
+    }
+
+    private static void verifyForecastInBrowser(Page page, YearMonth month) {
+        var cell = cell(page, "B2", month.toString(), "stockEom");
+        var closing = cell.locator(".sc-stock-value");
+        var following = cell(page, "B2", month.plusMonths(1).toString(), "stockEom").locator(".sc-stock-value");
+        var quantity = page.locator("#scForecastQty");
+        var reset = page.locator("#scForecastReset");
+        assertStockHover(cell, "Vânzări estimate · 0 buc.");
+        chooseAction(page, cell, "#scActionForecast");
+        assertThat(reset).isHidden();
+        quantity.fill("10");
+        page.locator("#scForecastSave").click();
+        assertStockHover(cell, "Vânzări estimate · 10 buc.");
+        assertThat(closing).hasText("37");
+        assertThat(following).hasText("27");
+        page.reload();
+        assertStockHover(cell, "Vânzări estimate · 10 buc.");
+        assertThat(closing).hasText("37");
+        chooseAction(page, cell, "#scActionForecast");
+        assertThat(quantity).hasValue("10");
+        reset.click();
+        assertStockHover(cell, "Vânzări estimate · 0 buc.");
+        assertThat(closing).hasText("47");
+        assertThat(following).hasText("47");
+    }
+
     private static void assertSalesCorrections(Page page, Locator sales, SalesState state) {
-        var editor = edit(page, "PNK1", "2026-12");
         var operation = page.locator("#scCorrectionOperation");
         var quantity = page.locator("#scCorrectionQty");
         var save = page.locator("#scCorrectionSave");
         var preview = page.locator("#scCorrectionPreview");
-        var corrected = sales.getByText(Pattern.compile("Vânzări corectate"));
 
-        editor.click();
+        chooseAction(page, sales, "#scActionCorrection");
         assertThat(page.locator("#scCorrectionContext")).containsText("decembrie");
+        assertThat(page.locator("#scCorrectionDialog")).not().containsText("Estimare înainte de ajustare");
+        assertThat(page.locator("#scCorrectionDialog")).not().containsText("Vânzări finalizate eMAG");
         operation.selectOption("adjust");
         quantity.fill("3");
         assertThat(preview).containsText("63");
         save.click();
-        assertThat(corrected).containsText("63 buc.");
-        assertThat(sales).containsText("20");
-        assertCollapsibleReadOnlySummary(page);
+        assertStockHover(sales, "Vânzări estimate · 63 buc.");
+        assertStockHover(sales, "Vânzări finalizate eMAG · 20 buc.", "Estimare înainte de ajustare · 60 buc.");
+        assertSingleView(page);
 
-        editor.click();
+        chooseAction(page, sales, "#scActionCorrection");
         operation.selectOption("set");
         quantity.fill("47");
         save.click();
-        assertThat(corrected).containsText("47 buc.");
+        assertStockHover(sales, "Vânzări estimate · 47 buc.");
 
-        editor.click();
+        chooseAction(page, sales, "#scActionCorrection");
         operation.selectOption("adjust");
         quantity.fill("3");
         assertThat(preview).containsText("50");
@@ -429,20 +596,20 @@ class StockCategoryBrowserTest {
         save.click();
         assertThat(save).isDisabled();
         page.locator("#scCorrectionReload").click();
-        assertThat(corrected).containsText("50 buc.");
+        assertStockHover(sales, "Vânzări estimate · 50 buc.");
         assertEquals(3, state.adjustment);
 
-        editor.click();
+        chooseAction(page, sales, "#scActionCorrection");
         operation.selectOption("adjust");
         assertThat(quantity).hasValue("");
         quantity.fill("2");
         save.click();
-        assertThat(corrected).containsText("52 buc.");
-        editor.click();
+        assertStockHover(sales, "Vânzări estimate · 52 buc.");
+        chooseAction(page, sales, "#scActionCorrection");
         page.locator("#scCorrectionReset").click();
-        assertThat(corrected).hasCount(0);
-        assertThat(sales.locator(".sc-formula")).containsText("60 buc.");
-        assertThat(sales).containsText("20");
+        assertStockHover(sales, "Vânzări estimate · 60 buc.");
+        assertThat(sales.locator(".sc-stock-value")).not().hasAttribute("title", Pattern.compile("Vânzări corectate"));
+        assertStockHover(sales, "Vânzări finalizate eMAG · 20 buc.");
         assertEquals(5, state.revision);
     }
 
@@ -482,52 +649,45 @@ class StockCategoryBrowserTest {
     }
 
     private static void assertShipments(Page page, Locator receipt, Map<UUID, JsonObject> shipments) {
-        var add = receipt.locator(".sc-edit-import");
         var qty = page.locator("#scShipmentQty");
         var save = page.locator("#scShipmentSave");
-        add.click();
+        showReceipts(receipt);
+        receipt.locator(".sc-receipt-delete").click();
+        page.locator("#scDeleteSave").click();
+        assertThat(receipt.locator("summary")).hasText("Import");
+        chooseAction(page, receipt, "#scActionShipment");
         qty.fill("0");
         assertThat(save).isDisabled();
         qty.fill("350");
         page.locator("#scShipmentCancel").click();
         assertTrue(shipments.isEmpty());
 
-        add.click();
+        chooseAction(page, receipt, "#scActionShipment");
         assertThat(qty).hasValue("");
         assertThat(page.locator("#scShipmentReference")).hasValue("56");
         qty.fill("350");
         save.click();
         assertThat(page.locator("#scShipmentMessage")).containsText("Salvarea nu a fost confirmată");
         assertEquals(1, shipments.size());
-        page.reload();
-        add.click();
         assertThat(qty).hasValue("350");
         save.click();
-        assertThat(receipt.locator("summary")).hasText("Intrări 400 buc.");
+        assertThat(receipt.locator("summary")).hasText("Import 350 buc.");
         assertEquals(1, shipments.size());
-        assertFalse(shipments.values().iterator().next().has("reference"));
-        assertThat(page.locator("#scShipmentConfirmation")).containsText("Import 56 creat");
+        var savedReference = shipments.values().iterator().next().get("reference");
+        assertTrue(savedReference == null || savedReference.isJsonNull());
         assertThat(page.locator("#scShipmentConfirmation a")).hasAttribute("href", "/private/importuri?group=S&import=" + shipments.keySet().iterator().next());
-        assertThat(receipt.locator("a")).hasText("Transport · 350 buc.");
-        assertThat(receipt.locator("a")).hasAttribute("href", "/private/importuri?group=S&import=" + shipments.keySet().iterator().next());
-        add.click();
-        assertThat(qty).hasValue("");
-        qty.fill("50");
-        page.locator("#scShipmentReference").fill("56B");
-        save.click();
-        assertThat(receipt.locator("summary")).hasText("Intrări 450 buc.");
-        assertEquals(2, shipments.size());
-        assertThat(page.locator("#scShipmentConfirmation")).containsText("Import 56B creat");
-        assertThat(receipt.locator("a")).hasCount(2);
-        assertThat(receipt).containsText("Bază din foaie · 50 buc.");
-        receipt.locator(".sc-edit-base").click();
-        assertThat(page.locator("#scImportQty")).hasValue("50");
-        page.locator("#scImportCancel").click();
+        showReceipts(receipt);
+        assertThat(receipt.locator("a")).hasText("Modifică importul Transport · 350 buc.");
+        assertThat(receipt.locator("a")).hasAttribute("href", "/private/importuri?group=S&import=" + shipments.keySet().iterator().next() + "&pnk=PNK1");
+        assertThat(receipt.locator(".sc-receipt-add")).hasCount(0);
+        receipt.locator("button.sc-stock-value").click();
+        assertThat(stockImportActions(page)).hasText(new String[]{"Șterge import"});
+        page.locator("#scActionsCancel").click();
 
         // Returning from the register can restore the grid from the browser's back/forward cache.
         shipments.values().iterator().next().addProperty("quantity", 340);
         page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))");
-        assertThat(receipt.locator("summary")).hasText("Intrări 440 buc.");
+        assertThat(receipt.locator("summary")).hasText("Import 340 buc.");
     }
 
     private static void assertStockColours(Page page, Locator arrivalMonth) {
@@ -562,7 +722,7 @@ class StockCategoryBrowserTest {
             if (theme.equals("light")) assertEquals("rgb(255, 255, 255)", headerBackground);
             else assertFalse(headerBackground.equals("rgb(255, 255, 255)"));
             assertColour(receiptOnly.locator(".sc-receipt"), "green");
-            assertColour(mixed.locator(".sc-edit-import"), "green");
+            assertColour(mixed.locator(".sc-receipt"), "green");
             assertColour(mixed.locator(".sc-stock-value"), "red");
             var stockout = cell(page, "PNK1", "2027-02", "stockEom");
             assertColour(stockout.locator(".sc-stock-note"), "red");
@@ -590,9 +750,16 @@ class StockCategoryBrowserTest {
     }
 
     private static void assertSalesOnlyEditor(Page page, String month) {
-        var editor = edit(page, "PNK2", month);
-        assertThat(editor).hasText("Ajustează");
-        editor.click();
+        cell(page, "PNK2", month, "stockEom").locator("button.sc-stock-value").click();
+        if (month.equals("2026-11")) {
+            assertThat(page.locator("#scActionForecast")).isHidden();
+            assertThat(stockImportActions(page)).hasCount(0);
+        } else {
+            assertThat(page.locator("#scActionForecast")).isVisible();
+            assertThat(stockImportActions(page)).hasText(new String[]{"Adaugă import"});
+        }
+        assertThat(page.locator("#scActionClosing")).isVisible();
+        page.locator("#scActionCorrection").click();
         var options = page.locator("#scCorrectionOperation option");
         assertThat(options).hasCount(2);
         assertEquals(List.of("set", "adjust"), options.evaluateAll("options => options.map(option => option.value)"));
@@ -624,10 +791,6 @@ class StockCategoryBrowserTest {
 
     private static Locator cell(Page page, String pnk, String month, String metric) {
         return page.locator("td[data-pnk='%s'][data-month='%s'][data-metric='%s']".formatted(pnk, month, metric));
-    }
-
-    private static Locator edit(Page page, String pnk, String month) {
-        return page.locator(".sc-edit[data-pnk='%s'][data-month='%s']".formatted(pnk, month));
     }
 
     private static String report(URI request, SalesState salesState, JsonObject planned, Map<UUID, JsonObject> shipments) {
@@ -719,7 +882,7 @@ class StockCategoryBrowserTest {
             if (key.equals("2027-05")) {
                 point.put("baseImports", mayImports);
                 point.put("imports", mayImports + shipmentUnits);
-                point.put("shipments", shipments.entrySet().stream().map(e -> Map.of("id", e.getKey(), "title", "Transport",
+                point.put("shipments", shipments.entrySet().stream().map(e -> Map.of("id", e.getKey(), "title", "Transport", "revision", 1,
                         "quantity", e.getValue().get("quantity").getAsInt())).toList());
             }
             mayImports += shipmentUnits;

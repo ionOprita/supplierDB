@@ -18,8 +18,11 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion64;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion65;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion66;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion67;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -28,6 +31,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -67,7 +71,7 @@ class StockCategoryRoutesIntegrationTest {
                 EmagMirrorDBVersion63.version63(db);
                 sql.execute("""
                         CREATE TABLE vendor(id INT, vendor_group TEXT, company_name TEXT);
-                        INSERT INTO vendor VALUES (1,'S','Firma S'),(2,'K','Firma K');
+                        INSERT INTO vendor VALUES (1,'S','Firma S'),(2,'K','Firma K'),(3,'Z','Firma Z');
                         CREATE TABLE emag_order(surrogate_id INT, vendor_id INT, id INT, status INT,
                                                 date TIMESTAMP, created TIMESTAMP, modified TIMESTAMP);
                         CREATE TABLE product_in_order(emag_order_surrogate_id INT, part_number_key TEXT, quantity INT);
@@ -80,17 +84,22 @@ class StockCategoryRoutesIntegrationTest {
                 var following = month.plusMonths(1);
                 var source = """
                         {"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0.5,
-                         "sheetMarketShare":{"%s":0.0721},"marketUnits":{"%s":10,"%s":15,"%s":15},"products":[
+                         "sheetMarketShare":{"%s":0.0721},"marketUnits":{"%s":10,"%s":15,"%s":15,"%s":30},"products":[
                            {"name":"M1","company":"S","pnk":"P","withdrawn":false,"months":{
                               "%s":{"openingStock":60},"%s":{"manualSales":999,"imports":5,"offset":-3},
                               "%s":{"imports":15}}},{"name":"M2","pnk":"P2","withdrawn":false,"months":{}},
                               {"name":"M3","pnk":"P3","withdrawn":false,"months":{"%s":{"openingStock":812}}}]}
-                        """.formatted(previous, month.plusMonths(8), following, previous, month, following,
+                        """.formatted(previous, month.plusMonths(8), following, previous, month, following, month.plusMonths(2),
                                 previous, month, following, previous);
                 try (var insert = db.prepareStatement("INSERT INTO stock_category VALUES ('S',9,'Trimmers',1,?::jsonb)")) {
                     insert.setString(1, source);
                     insert.executeUpdate();
                 }
+                sql.execute("""
+                        INSERT INTO stock_category VALUES ('S',19,'Accessories',2,
+                            '{"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0,"marketUnits":{},"products":[
+                             {"name":"Case","pnk":"P4","months":{}}]}')
+                        """.formatted(month, month.plusMonths(8)));
                 sql.execute("""
                         INSERT INTO stock_category_observation (vendor_group, sheet_id, pnk, month, revision,
                             observed_by, observed_sales, sales_measured_on, db_sales_at_measurement, observed_closing_stock,
@@ -101,6 +110,9 @@ class StockCategoryRoutesIntegrationTest {
                         """.formatted(previous.atDay(1), month.atDay(1), today, previous.atDay(1), previous.atEndOfMonth()));
                 EmagMirrorDBVersion64.version64(db);
                 EmagMirrorDBVersion65.version65(db);
+                EmagMirrorDBVersion66.version66(db);
+                seedLegacyDossiers(sql, month);
+                EmagMirrorDBVersion67.version67(db);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(credentials);
@@ -140,8 +152,13 @@ class StockCategoryRoutesIntegrationTest {
                         assertEquals("Ana", updated.get("observedBy").asString());
                         verifyImportPlan(client, report, month);
                         verifyShipments(client, report, base, month);
+                        verifyLegacyDossiers(client, base, month);
                         verifySalesCorrections(client, report, month, sql);
+                        call(client, report + "/sales-forecast", forecast(previous, 0, "37"), 400, true);
+                        verifyForecast(client, report, month, 37);
+                        verifyForecast(client, report, following, 74);
                         verifyClosingStock(client, report, month, sql);
+                        verifyHistoricalImportPlan(client, report, previous, sql);
                         if (Boolean.getBoolean("stockCategories.browser"))
                             StockCategoryBrowserTest.verifyClosingStockInBrowser("http://127.0.0.1:" + app.port(), month, sql);
                     } finally {
@@ -228,6 +245,53 @@ class StockCategoryRoutesIntegrationTest {
         assertEquals(1, call(client, range, null, 200, false).at("/products/1/months/1/salesAdjustment").asInt());
     }
 
+    private static void verifyForecast(HttpClient client, String report, YearMonth month, int nextEstimate) throws Exception {
+        var range = report + "?from=" + month + "&to=" + month.plusMonths(1);
+        var endpoint = report + "/sales-forecast";
+        var before = call(client, range, null, 200, false);
+        var point = "/products/0/months/0/";
+        var next = "/products/0/months/1/";
+        int revision = before.at(point + "observationRevision").asInt();
+        var set = forecast(month, revision, "37");
+        call(client, endpoint, set, 403, false);
+        call(client, endpoint, forecast(month, revision, "-1"), 400, true);
+        call(client, endpoint, forecast(month, revision, "2.5"), 400, true);
+        call(client, endpoint, set.replace(",\"quantity\":37", ""), 400, true);
+        assertEquals(revision + 1, call(client, endpoint, set, 200, true).get("revision").asInt());
+        call(client, endpoint, set, 409, true);
+        var saved = call(client, range, null, 200, false);
+        assertEquals(37, saved.at(point + "forecastOverride").asInt());
+        assertEquals(37, saved.at(point + "projectedSales").asInt());
+        assertEquals("manual_forecast", saved.at(point + "salesBasis").asString());
+        assertEquals(before.at(point + "actualSales"), saved.at(point + "actualSales"));
+        assertEquals(before.at(point + "salesAdjustment"), saved.at(point + "salesAdjustment"));
+        assertEquals(before.at(point + "plannedImports"), saved.at(point + "plannedImports"));
+        assertEquals(before.at("/months/0/sheetMarketShare"), saved.at("/months/0/sheetMarketShare"));
+        assertEquals(before.at("/products/1"), saved.at("/products/1"));
+        var expectedClosing = before.at(point + "stockEom").decimalValue()
+                .add(before.at(point + "usedMonthlySales").decimalValue()).subtract(BigDecimal.valueOf(37));
+        assertEquals(0, expectedClosing.compareTo(saved.at(point + "stockEom").decimalValue()));
+        assertEquals(0, expectedClosing.compareTo(saved.at(next + "openingForCalculation").decimalValue()));
+        assertEquals(nextEstimate, saved.at(next + "projectedSales").asInt());
+
+        call(client, endpoint, forecast(month, ++revision, "0"), 200, true);
+        var zero = call(client, range, null, 200, false);
+        assertEquals(0, zero.at(point + "forecastOverride").asLong(-1));
+        assertEquals(0, zero.at(point + "usedMonthlySales").asInt(-1));
+        call(client, endpoint, forecast(month, ++revision, "null"), 200, true);
+        var restored = call(client, range, null, 200, false);
+        assertTrue(restored.at(point + "forecastOverride").isNull());
+        assertEquals(before.at(point + "projectedSales"), restored.at(point + "projectedSales"));
+        assertEquals(before.at(point + "stockEom"), restored.at(point + "stockEom"));
+        assertEquals(before.at("/products/0/months/1"), restored.at("/products/0/months/1"));
+    }
+
+    private static String forecast(YearMonth month, int revision, String quantity) {
+        return """
+                {"pnk":"P","month":"%s","revision":%d,"quantity":%s}
+                """.formatted(month, revision, quantity);
+    }
+
     private static void verifyClosingStock(HttpClient client, String report, YearMonth month, Statement sql) throws Exception {
         var endpoint = report + "/closing-stock";
         var future = month.plusMonths(1);
@@ -310,7 +374,6 @@ class StockCategoryRoutesIntegrationTest {
         int revision = before.at(points + "0/observationRevision").asInt();
         var nextClosing = before.at(points + "1/stockEom").decimalValue();
         call(client, endpoint, plan(month, revision, "12"), 403, false);
-        call(client, endpoint, plan(month.minusMonths(1), 0, "12"), 400, true);
         call(client, endpoint, plan(month, revision, "-1"), 400, true);
         call(client, endpoint, plan(month, revision, "2.5"), 400, true);
         call(client, endpoint, plan(month, revision, "1").replace(",\"plannedImports\":1", ""), 400, true);
@@ -353,16 +416,91 @@ class StockCategoryRoutesIntegrationTest {
                 """.formatted(month, revision, units);
     }
 
+    private static void verifyHistoricalImportPlan(HttpClient client, String report, YearMonth past, Statement sql)
+            throws Exception {
+        var endpoint = report + "/planned-imports";
+        var range = report + "?from=" + past + "&to=" + past;
+        var point = "/products/0/months/0/";
+        int revision = call(client, range, null, 200, false).at(point + "observationRevision").asInt();
+        var path = "'{products,0,months," + past + ",imports}'";
+        sql.execute("UPDATE stock_category SET source=jsonb_set(source," + path + ",'504') WHERE vendor_group='S' AND sheet_id=9");
+        call(client, endpoint, plan(past, revision, "500"), 403, false);
+        call(client, endpoint, plan(past, revision++, "500"), 200, true);
+        assertEquals(500, call(client, range, null, 200, false).at(point + "imports").asInt());
+        call(client, endpoint, plan(past, revision - 1, "505"), 409, true);
+        call(client, endpoint, plan(past, revision++, "null"), 200, true);
+        assertEquals(504, call(client, range, null, 200, false).at(point + "imports").asInt());
+
+        call(client, endpoint, plan(past, revision++, "0"), 200, true);
+        sql.execute("UPDATE stock_category SET source=source #- " + path + " WHERE vendor_group='S' AND sheet_id=9");
+        call(client, endpoint, plan(past, revision++, "2"), 200, true);
+        call(client, endpoint, plan(past, revision++, "null"), 200, true);
+        call(client, endpoint, plan(past, revision, "3"), 400, true);
+    }
+
+    private static void seedLegacyDossiers(Statement sql, YearMonth month) throws Exception {
+        sql.execute("""
+                INSERT INTO stock_category VALUES ('Z',21,'Legacy',1,
+                    '{"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0,"marketUnits":{},
+                      "products":[{"name":"Main","pnk":"ZA","months":{}},{"name":"Second","pnk":"ZB","months":{}},
+                                  {"name":"New","pnk":"ZC","months":{}}]}');
+                INSERT INTO stock_import(id, revision, vendor_group, fields) VALUES
+                    (gen_random_uuid(),1,'Z','{"reference":"1"}'), (gen_random_uuid(),1,'Z','{"reference":"2"}'),
+                    (gen_random_uuid(),1,'Z','{"reference":"3"}');
+                INSERT INTO stock_import_line(import_id,position,model,pnk,quantity)
+                    SELECT id,0,'Main','ZA',4 FROM stock_import WHERE vendor_group='Z' AND fields->>'reference' IN ('1','2');
+                INSERT INTO stock_import_line(import_id,position,model,pnk,quantity)
+                    SELECT id,1,'Main','ZA',1 FROM stock_import WHERE vendor_group='Z' AND fields->>'reference'='1';
+                INSERT INTO stock_import_line(import_id,position,model,pnk,quantity)
+                    SELECT id,2,'Second','ZB',6 FROM stock_import WHERE vendor_group='Z' AND fields->>'reference'='1';
+                INSERT INTO stock_category_shipment(request_id,import_id,vendor_group,sheet_id,month,pnk,requested_quantity,created_by)
+                    SELECT gen_random_uuid(),id,'Z',21,'%s','ZA',4,'Ana'
+                    FROM stock_import WHERE vendor_group='Z' AND fields->>'reference' IN ('1','2')
+                """.formatted(month, month, month.atDay(1)));
+    }
+
+    private static void verifyLegacyDossiers(HttpClient client, String base, YearMonth month) throws Exception {
+        var report = base + "/Z/categories/21";
+        var first = "/products/0/months/0";
+        var second = "/products/1/months/0";
+        var snapshot = call(client, report, null, 200, false);
+        assertEquals(9, snapshot.at(first + "/imports").asInt());
+        assertEquals(2, snapshot.at(first + "/shipments").size());
+        assertEquals(6, snapshot.at(second + "/imports").asInt());
+        var choices = call(client, report + "/shipments/options?pnk=ZC&month=" + month, null, 200, true);
+        assertEquals(3, choices.size());
+        for (var option : choices) {
+            assertEquals(!option.get("reference").asString().equals("3"), option.get("createdToday").asBoolean());
+        }
+        var endpoint = report + "/shipments";
+        var create = shipment(month, UUID.randomUUID(), 1).replace("\"P\"", "\"ZA\"");
+        post(client, endpoint, create, 409, true);
+        for (var shipment : snapshot.at(first + "/shipments")) {
+            if (!shipment.get("title").asString().equals("1")) continue;
+            post(client, endpoint + "/remove", removal("ZA", month, shipment.get("id").asString(),
+                    shipment.get("revision").asLong()), 200, true);
+        }
+        var after = call(client, report, null, 200, false);
+        assertEquals(4, after.at(first + "/imports").asInt());
+        assertEquals(6, after.at(second + "/imports").asInt());
+        post(client, endpoint, create, 409, true);
+    }
+
     private static void verifyShipments(HttpClient client, String report, String base, YearMonth month) throws Exception {
         var endpoint = report + "/shipments";
         var register = base + "/S/imports";
-        var range = report + "?from=" + month + "&to=" + month.plusMonths(1);
+        var firstAvailable = month.plusMonths(2);
+        var range = report + "?from=" + firstAvailable + "&to=" + firstAvailable;
         var point = "/products/0/months/0";
-        var first = shipment(month, UUID.randomUUID(), 350);
+        var secondPoint = "/products/1/months/0";
+        var first = shipment(firstAvailable, UUID.randomUUID(), 350);
         post(client, endpoint, first, 403, false);
         post(client, endpoint, first.replace("\"P\"", "\"missing\""), 404, true);
         post(client, endpoint, shipment(month.minusMonths(1), UUID.randomUUID(), 1), 400, true);
-        post(client, endpoint, shipment(month, UUID.randomUUID(), 0), 400, true);
+        post(client, endpoint, shipment(firstAvailable, UUID.randomUUID(), 0), 400, true);
+        // Both worksheet units in the current month and a manually entered plan in the next occupy the slot.
+        post(client, endpoint, shipment(month, UUID.randomUUID(), 10), 409, true);
+        post(client, endpoint, shipment(month.plusMonths(1), UUID.randomUUID(), 10), 409, true);
         assertTrue(call(client, register, null, 200, false).isEmpty());
 
         var request = HttpRequest.newBuilder(URI.create(endpoint)).header("Content-Type", "application/json")
@@ -374,58 +512,126 @@ class StockCategoryRoutesIntegrationTest {
         var id = JSON.readTree(a.join().body()).get("id").asString();
         assertEquals(id, JSON.readTree(b.join().body()).get("id").asString());
         post(client, endpoint, first.replace("\"quantity\":350", "\"quantity\":351"), 409, true);
-        var second = post(client, endpoint, shipment(month, UUID.randomUUID(), 50), 200, true).get("id").asString();
-        assertNotEquals(id, second);
+        post(client, endpoint, shipment(firstAvailable, UUID.randomUUID(), 50), 409, true);
 
-        var dossier = call(client, register + "/" + id, null, 200, false);
+        var path = register + "/" + id;
+        var dossier = call(client, path, null, 200, false);
         assertEquals("incomplete", dossier.at("/calculation/workflow/state").asString());
-        assertEquals(month.toString(), dossier.get("plannedMonth").asString());
-        assertEquals("M1", dossier.at("/document/lines/0/model").asString());
+        assertEquals(firstAvailable.toString(), dossier.get("plannedMonth").asString());
         assertEquals("P", dossier.at("/document/lines/0/pnk").asString());
         assertEquals("350", dossier.at("/document/lines/0/quantity").asString());
         assertFalse(dossier.at("/document/fields").has("arrivalDate"));
-        var records = call(client, register, null, 200, false);
-        assertEquals(2, records.size());
-        for (var record : records) assertEquals(month.toString(), record.get("plannedMonth").asString());
         assertTrue(call(client, base + "/K/imports", null, 200, false).isEmpty());
-        var before = call(client, range, null, 200, false);
-        assertEquals(5, before.at(point + "/baseImports").asInt());
-        assertEquals(405, before.at(point + "/imports").asInt());
-        assertEquals(2, before.at(point + "/shipments").size());
-        var corrected = dossier.get("document").toString().replace("\"quantity\":\"350\"", "\"quantity\":\"340\"");
-        assertEquals(month.toString(), call(client, register + "/" + id, corrected, 200, true).get("plannedMonth").asString());
-        assertEquals(id, post(client, endpoint, first, 200, true).get("id").asString());
-        var after = call(client, range, null, 200, false);
-        assertEquals(395, after.at(point + "/imports").asInt());
-        assertEquals(340, after.at(point + "/shipments/0/quantity").asInt());
-        assertEquals(id, after.at(point + "/shipments/0/id").asString());
-        assertEquals(before.at("/products/0/months/1/imports"), after.at("/products/0/months/1/imports"));
-        assertEquals(before.at(point + "/observationRevision"), after.at(point + "/observationRevision"));
+        var options = endpoint + "/options?pnk=P2&month=";
+        var option = call(client, options + firstAvailable, null, 200, true).get(0);
+        assertEquals(id, option.get("id").asString());
+        assertTrue(option.get("createdToday").asBoolean());
+        assertTrue(option.get("existingQuantity") == null || option.get("existingQuantity").isNull());
+        assertTrue(call(client, options + month, null, 200, true).isEmpty());
 
-        var hundred = shipment(month, UUID.randomUUID(), 100);
-        var created = post(client, endpoint, hundred, 200, true);
-        var importId = created.get("id").asString();
-        var reference = created.get("reference").asString();
-        var path = register + "/" + importId;
-        var registerTop = call(client, register, null, 200, false).get(0);
-        assertEquals(importId, registerTop.get("id").asString());
-        assertEquals(reference, registerTop.get("reference").asString());
-        assertEquals(495, call(client, range, null, 200, false).at(point + "/imports").asInt());
-        var revision = "{\"revision\":" + registerTop.get("revision").asLong() + "}";
-        post(client, path + "/delete", revision, 403, false);
-        var removed = post(client, path + "/delete", revision, 200, true);
-        assertEquals("Ana", removed.get("deletedBy").asString());
-        assertEquals(reference, removed.get("reference").asString());
-        call(client, path, null, 404, true);
-        assertEquals(2, call(client, register, null, 200, false).size());
-        assertEquals(importId, call(client, register + "/deleted", null, 200, true).at("/0/id").asString());
-        assertEquals(395, call(client, range, null, 200, false).at(point + "/imports").asInt());
-        var restored = post(client, path + "/restore", "{\"revision\":" + removed.get("revision").asLong() + "}", 200, true);
-        assertEquals(importId, restored.at("/document/id").asString());
-        assertEquals(reference, restored.at("/document/fields/reference").asString());
-        assertEquals(month.toString(), restored.get("plannedMonth").asString());
-        assertEquals(495, call(client, range, null, 200, false).at(point + "/imports").asInt());
-        assertTrue(call(client, register + "/deleted", null, 200, true).isEmpty());
+        var attach = attach("P2", firstAvailable, id, option.get("revision").asLong(), "30");
+        post(client, endpoint, attach, 200, true);
+        post(client, endpoint, attach, 200, true);
+        var before = call(client, range, null, 200, false);
+        assertEquals(350, before.at(point + "/imports").asInt());
+        assertEquals(30, before.at(secondPoint + "/imports").asInt());
+        assertEquals(id, before.at(secondPoint + "/shipments/0/id").asString());
+        assertEquals(1, call(client, register, null, 200, false).size());
+        var doc = (ObjectNode) call(client, path, null, 200, true).get("document");
+        assertEquals(2, doc.get("lines").size());
+        // Editing in the register must be reflected in the report, and restoring must preserve line details.
+        var line = (ObjectNode) doc.at("/lines/1");
+        line.put("quantity", "28");
+        line.put("unitUsd", "3.75");
+        call(client, path, doc.toString(), 200, true);
+        assertEquals(28, call(client, range, null, 200, false).at(secondPoint + "/imports").asInt());
+        assertEquals(id, post(client, endpoint, first, 200, true).get("id").asString());
+
+        var revision = call(client, path, null, 200, false).at("/document/revision").asLong();
+        var remove = endpoint + "/remove";
+        var removeProduct = removal("P2", firstAvailable, id, revision);
+        post(client, remove, removeProduct, 403, false);
+        post(client, remove, removal("P2", firstAvailable, id, revision - 1), 409, true);
+        post(client, remove, removeProduct, 200, true);
+        var after = call(client, range, null, 200, false);
+        assertEquals(350, after.at(point + "/imports").asInt());
+        assertEquals(0, after.at(secondPoint + "/imports").asInt());
+        var history = register + "/deleted-products";
+        var entry = call(client, history, null, 200, true).get(0);
+        assertEquals("P2", entry.get("pnk").asString());
+        assertEquals(id, entry.get("importId").asString());
+        assertEquals(28, entry.get("quantity").asInt());
+        assertEquals(firstAvailable.toString(), entry.get("month").asString());
+        assertEquals(Instant.parse(entry.get("deletedAt").asString()).atZone(ZoneId.of("Europe/Bucharest"))
+                .plusMonths(3).toInstant(), Instant.parse(entry.get("expiresAt").asString()));
+        assertTrue(call(client, base + "/K/imports/deleted-products", null, 200, true).isEmpty());
+        var restore = history + "/" + entry.get("id").asString() + "/restore";
+        var replacement = shipment(firstAvailable, UUID.randomUUID(), 5).replace("\"P\"", "\"P2\"");
+        var replacementDossier = post(client, endpoint, replacement, 200, true);
+        var replacementId = replacementDossier.get("id").asString();
+        assertTrue(post(client, restore, "{}", 409, true).get("error").asString()
+                .contains(replacementDossier.get("reference").asString()));
+        var replacementRevision = call(client, register + "/" + replacementId, null, 200, false)
+                .at("/document/revision").asLong();
+        post(client, remove, removal("P2", firstAvailable, replacementId, replacementRevision), 200, true);
+        var deleted = call(client, register + "/deleted", null, 200, true).get(0);
+        assertEquals(replacementId, deleted.get("id").asString());
+        post(client, restore, "{}", 403, false);
+        post(client, restore, "{}", 200, true);
+        assertTrue(call(client, history, null, 200, true).isEmpty());
+        var restored = call(client, path, null, 200, true).get("document");
+        assertEquals(doc.get("lines"), restored.get("lines"));
+        assertEquals(28, call(client, range, null, 200, false).at(secondPoint + "/imports").asInt());
+        post(client, register + "/" + replacementId + "/restore", "{\"revision\":" + deleted.get("revision") + "}", 409, true);
+
+        // A register-origin dossier with a priced line is adopted without duplicating its quantity.
+        var existing = post(client, register, """
+                {"revision":0,"fields":{"title":"Manual"},"lines":[{"model":"M2","pnk":"P2","quantity":"100","unitUsd":"2.32"}]}
+                """, 201, true).get("document");
+        var manualId = existing.get("id").asString();
+        var later = firstAvailable.plusMonths(1);
+        var choices = call(client, options + later, null, 200, true);
+        assertEquals(1, choices.size());
+        assertEquals(manualId, choices.at("/0/id").asString());
+        assertEquals(100, choices.at("/0/existingQuantity").asInt());
+        post(client, endpoint, attach("P2", later, manualId, existing.get("revision").asLong(), "null"), 200, true);
+        var adopted = call(client, register + "/" + manualId, null, 200, false);
+        assertEquals(existing.get("lines"), adopted.at("/document/lines"));
+        assertEquals(later.toString(), adopted.get("plannedMonth").asString());
+        assertEquals(100, call(client, report + "?from=" + later + "&to=" + later, null, 200, false)
+                .at(secondPoint + "/imports").asInt());
+
+        var accessories = base + "/S/categories/19";
+        var choice = call(client, accessories + "/shipments/options?pnk=P4&month=" + later, null, 200, true).get(0);
+        assertEquals(manualId, choice.get("id").asString());
+        post(client, accessories + "/shipments", attach("P4", later, manualId, choice.get("revision").asLong(), "12"),
+                200, true);
+        assertEquals(12, call(client, accessories + "?from=" + later + "&to=" + later, null, 200, false)
+                .at("/products/0/months/0/imports").asInt());
+        assertEquals(100, call(client, report + "?from=" + later + "&to=" + later, null, 200, false)
+                .at(secondPoint + "/imports").asInt());
+
+        // Distinct requests racing for a previously empty slot cannot both create dossiers.
+        var raceMonth = later.plusMonths(1);
+        var one = client.sendAsync(HttpRequest.newBuilder(URI.create(endpoint)).header("Content-Type","application/json")
+                .header("X-Test-Role","employee").POST(HttpRequest.BodyPublishers.ofString(shipment(raceMonth, UUID.randomUUID(), 7))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        var two = client.sendAsync(HttpRequest.newBuilder(URI.create(endpoint)).header("Content-Type","application/json")
+                .header("X-Test-Role","employee").POST(HttpRequest.BodyPublishers.ofString(shipment(raceMonth, UUID.randomUUID(), 9))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(java.util.List.of(200,409), java.util.stream.Stream.of(one, two).map(f -> f.join().statusCode()).sorted().toList());
+    }
+
+    private static String attach(String pnk, YearMonth month, String id, long revision, String quantity) {
+        return """
+                {"pnk":"%s","month":"%s","importId":"%s","revision":%d,"quantity":%s,"requestId":"%s"}
+                """.formatted(pnk, month, id, revision, quantity, UUID.randomUUID());
+    }
+
+    private static String removal(String pnk, YearMonth month, String id, long revision) {
+        return """
+                {"pnk":"%s","month":"%s","importId":"%s","revision":%d}
+                """.formatted(pnk, month, id, revision);
     }
 
     private static String shipment(YearMonth month, UUID key, long quantity) {

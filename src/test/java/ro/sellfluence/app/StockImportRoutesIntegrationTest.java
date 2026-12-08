@@ -13,6 +13,7 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion57;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion59;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion62;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion63;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion67;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
@@ -60,6 +61,7 @@ class StockImportRoutesIntegrationTest {
                 EmagMirrorDBVersion59.version59(db);
                 EmagMirrorDBVersion62.version62(db);
                 EmagMirrorDBVersion63.version63(db);
+                EmagMirrorDBVersion67.version67(db);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(credentials);

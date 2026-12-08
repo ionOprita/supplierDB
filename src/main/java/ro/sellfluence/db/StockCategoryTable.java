@@ -9,6 +9,7 @@ import ro.sellfluence.db.StockCategoryReport.QuantityOverride;
 import ro.sellfluence.db.StockCategoryReport.Report;
 import ro.sellfluence.db.StockCategoryReport.Shipment;
 import ro.sellfluence.db.StockCategoryReport.Source;
+import ro.sellfluence.db.StockCategoryReport.SourceProduct;
 import ro.sellfluence.googleapi.StockCategoryMarketShares;
 
 import java.math.BigDecimal;
@@ -23,7 +24,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 public final class StockCategoryTable {
@@ -35,12 +35,17 @@ public final class StockCategoryTable {
     public static final class Conflict extends RuntimeException {}
 
     public record SalesCorrection(String pnk, String month, Long revision, String operation, Long quantity) {}
+    public record SalesForecast(String pnk, String month, Long revision, @JsonProperty(required = true) Long quantity) {}
     public record ClosingStockEdit(String pnk, String month, Long revision,
                                    @JsonProperty(required = true) String expectedStock,
                                    @JsonProperty(required = true) Long quantity) {}
     public record ImportPlan(String pnk, String month, Long revision,
                              @JsonProperty(required = true) Long plannedImports) {}
-    public record ShipmentRequest(String pnk, String month, Long quantity, UUID requestId, String reference) {
+    public record ShipmentRequest(String pnk, String month, Long quantity, UUID requestId, String reference,
+                                  UUID importId, Long revision) {
+        public ShipmentRequest(String pnk, String month, Long quantity, UUID requestId, String reference) {
+            this(pnk, month, quantity, requestId, reference, null, null);
+        }
         public ShipmentRequest { reference = reference == null || reference.isBlank() ? null : reference.strip(); }
     }
     public record ShipmentResult(UUID id, String reference) {}
@@ -56,91 +61,34 @@ public final class StockCategoryTable {
         return write(c -> correctSales(c, group, id, body, actor, LocalDate.now(REPORT_ZONE)));
     }
 
+    public long setSalesForecast(String group, int id, SalesForecast body, String actor) throws SQLException {
+        if (body == null || (body.quantity() != null && body.quantity() < 0))
+            throw new IllegalArgumentException("Estimarea trebuie să fie un număr întreg pozitiv sau zero.");
+        return write(c -> {
+            var month = editableMonth(c, group, id, body.month(), body.pnk(), body.revision(), actor).month();
+            if (month.isBefore(YearMonth.now(REPORT_ZONE)))
+                throw new IllegalArgumentException("Poți modifica estimarea pentru luna curentă și lunile viitoare.");
+            return saveMonthlyPlan(c, group, id, body.pnk(), month, body.revision(), body.quantity(), actor,
+                    "forecast_override", "forecast");
+        });
+    }
+
     public long editClosingStock(String group, int id, ClosingStockEdit body, String actor) throws SQLException {
         return write(c -> editClosingStock(c, group, id, body, actor, LocalDate.now(REPORT_ZONE)));
     }
 
     public long planImports(String group, int id, ImportPlan body, String actor) throws SQLException {
-        return write(c -> planImports(c, group, id, body, actor, LocalDate.now(REPORT_ZONE)));
-    }
-
-    public ShipmentResult createShipment(String group, int id, ShipmentRequest input, String actor) throws SQLException {
-        if (input == null || input.requestId() == null || actor == null || actor.isBlank()
-                || input.pnk() == null || input.pnk().isBlank())
-            throw new IllegalArgumentException("Lipsesc produsul, identificatorul cererii sau angajatul.");
-        if (input.quantity() == null || input.quantity() <= 0)
-            throw new IllegalArgumentException("Cantitatea transportului trebuie să fie un număr întreg pozitiv.");
-        var month = StockCategoryReport.month(input.month());
-        return db.writeTX(c -> {
-            // After a concurrent retry commits, its dossier must be visible to this transaction.
+        return write(c -> {
             c.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
-            var prior = findShipmentForRequest(c, group, id, month, input, actor);
-            if (prior != null) return prior;
-            StockImportTable.rejectPurgedRequest(c,input.requestId());
-            var source = load(c, group, id).source();
-            var product = source.products().stream().filter(p -> input.pnk().equals(p.pnk())).findFirst()
-                    .orElseThrow(NotFound::new);
-            if (month.isBefore(YearMonth.now(REPORT_ZONE)) || month.isBefore(StockCategoryReport.month(source.firstMonth()))
-                    || month.isAfter(StockCategoryReport.month(source.lastMonth())))
-                throw new IllegalArgumentException("Alege luna curentă sau o lună viitoare din categorie.");
-
-            var fields = new HashMap<String, String>();
-            fields.put("title", product.name());
-            if (input.reference() != null) fields.put("reference",input.reference());
-            if ("S".equals(group)) fields.put("vatRate", "0.21");
-            var companies = StockImportTable.groups(c).stream().filter(g -> group.equals(g.key())).findFirst()
-                    .orElseThrow(NotFound::new).companies();
-            if (product.company() != null && companies.contains(product.company())) fields.put("sellingCompany", product.company());
-            else if (companies.size() == 1) fields.put("sellingCompany", companies.getFirst());
-            var line = new StockImport.Line(null, product.name(), product.pnk(), BigDecimal.valueOf(input.quantity()), null,
-                    null, null, null, null);
-            var doc = new StockImport.Document(null, 0, fields, List.of(line), List.of(), List.of(), List.of());
-            var saved = StockImportTable.save(c, group, doc).document();
-            try (var s = c.prepareStatement("""
-                    INSERT INTO stock_category_shipment
-                        (request_id, import_id, vendor_group, sheet_id, month, pnk, requested_quantity, created_by, requested_reference)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """)) {
-                s.setObject(1, input.requestId());
-                s.setObject(2, saved.id());
-                s.setString(3, group);
-                s.setInt(4, id);
-                s.setObject(5, month.atDay(1));
-                s.setString(6, input.pnk());
-                s.setLong(7, input.quantity());
-                s.setString(8, actor);
-                s.setString(9, input.reference());
-                s.executeUpdate();
-            }
-            return new ShipmentResult(saved.id(),saved.fields().get("reference"));
+            StockImportReferences.lock(c, group);
+            return planImports(c, group, id, body, actor, LocalDate.now(REPORT_ZONE));
         });
     }
 
-    private static ShipmentResult findShipmentForRequest(Connection c, String group, int id, YearMonth month,
-                                                        ShipmentRequest input, String actor) throws SQLException {
-        var key = input.requestId();
-        try (var lock = c.prepareStatement("SELECT pg_advisory_xact_lock(?)")) {
-            lock.setLong(1, key.getMostSignificantBits() ^ key.getLeastSignificantBits());
-            lock.execute();
-        }
-        try (var s = c.prepareStatement("""
-                SELECT link.*, i.fields->>'reference' AS current_reference,i.deleted_at
-                FROM stock_category_shipment link JOIN stock_import i ON i.id=link.import_id
-                WHERE link.request_id = ?
-                """)) {
-            s.setObject(1, key);
-            try (var r = s.executeQuery()) {
-                if (!r.next()) return null;
-                if (!group.equals(r.getString("vendor_group")) || id != r.getInt("sheet_id")
-                        || !month.atDay(1).equals(r.getObject("month", LocalDate.class))
-                        || !input.pnk().equals(r.getString("pnk")) || input.quantity() != r.getLong("requested_quantity")
-                        || !actor.equals(r.getString("created_by"))
-                        || !Objects.equals(input.reference(),r.getString("requested_reference")))
-                    throw new Conflict();
-                if (r.getTimestamp("deleted_at") != null) throw StockImportTable.deletedRequest();
-                return new ShipmentResult(r.getObject("import_id", UUID.class),r.getString("current_reference"));
-            }
-        }
+    public StockCategoryShipments shipments() { return new StockCategoryShipments(db); }
+
+    public ShipmentResult createShipment(String group, int id, ShipmentRequest input, String actor) throws SQLException {
+        return shipments().create(group, id, input, actor);
     }
 
     private long write(DB.TxFunction<Long> action) throws SQLException {
@@ -211,7 +159,7 @@ public final class StockCategoryTable {
                 SELECT pnk, month, observed_sales, observed_closing_stock, revision, observed_by, observed_at,
                        sales_measured_on, db_sales_at_measurement, planned_imports, planned_by, planned_at,
                        offset_override, offset_by, offset_at, fixed_monthly_sales, sales_adjustment,
-                       closing_target, closing_base_opening, closing_base_movements, closing_base_demand
+                       closing_target, closing_base_opening, closing_base_movements, closing_base_demand, forecast_override
                 FROM stock_category_observation WHERE vendor_group = ? AND sheet_id = ? AND month <= ?
                 """)) {
             s.setString(1, group);
@@ -227,7 +175,7 @@ public final class StockCategoryTable {
                             readQuantity(r, "planned_imports", "planned_by", "planned_at"),
                             readQuantity(r, "offset_override", "offset_by", "offset_at"),
                             r.getObject("fixed_monthly_sales", Long.class), r.getLong("sales_adjustment"),
-                            readClosingAdjustment(r));
+                            readClosingAdjustment(r), r.getObject("forecast_override", Long.class));
                     observations.computeIfAbsent(r.getString(1), _ -> new HashMap<>())
                             .put(YearMonth.from(r.getObject(2, LocalDate.class)), measurement);
                 }
@@ -242,15 +190,15 @@ public final class StockCategoryTable {
                                                                           YearMonth first, YearMonth last) throws SQLException {
         var result = new HashMap<String, Map<YearMonth, List<Shipment>>>();
         try (var s = c.prepareStatement("""
-                SELECT link.month, line.pnk, i.id,
+                SELECT scope.month, line.pnk, i.id, i.revision,
                        coalesce(nullif(btrim(i.fields->>'reference'),''), nullif(btrim(i.fields->>'title'),''), 'Import') AS title,
                        coalesce(sum(line.quantity), 0) AS quantity
-                FROM stock_category_shipment link
-                JOIN stock_import i ON i.id = link.import_id AND i.vendor_group = link.vendor_group
-                JOIN stock_import_line line ON line.import_id = i.id
-                WHERE link.vendor_group = ? AND link.sheet_id = ? AND i.deleted_at IS NULL
-                    AND link.month BETWEEN ? AND ? AND line.pnk IS NOT NULL
-                GROUP BY link.request_id, line.pnk, i.id ORDER BY link.created_at, i.id
+                FROM stock_category_receipt_scope scope
+                JOIN stock_import i ON i.id=scope.import_id AND i.vendor_group=scope.vendor_group
+                JOIN stock_import_line line ON line.import_id=i.id AND line.pnk=scope.pnk
+                WHERE scope.vendor_group=? AND scope.sheet_id=? AND i.deleted_at IS NULL
+                    AND scope.month BETWEEN ? AND ?
+                GROUP BY scope.month,line.pnk,i.id ORDER BY i.register_position,i.id
                 """)) {
             s.setString(1, group);
             s.setInt(2, id);
@@ -261,7 +209,7 @@ public final class StockCategoryTable {
                     var month = YearMonth.from(r.getObject("month", LocalDate.class));
                     result.computeIfAbsent(r.getString("pnk"), _ -> new HashMap<>())
                             .computeIfAbsent(month, _ -> new ArrayList<>())
-                            .add(new Shipment(r.getObject("id", UUID.class), r.getString("title"), r.getBigDecimal("quantity")));
+                            .add(new Shipment(r.getObject("id", UUID.class), r.getString("title"), r.getBigDecimal("quantity"), r.getLong("revision")));
                 }
             }
         }
@@ -273,16 +221,29 @@ public final class StockCategoryTable {
         return value.isAfter(last) ? last : value;
     }
 
-    private static YearMonth editableMonth(Connection c, String group, int id, String month, String pnk,
-                                           Long revision, String actor) throws SQLException {
+    record EditableMonth(YearMonth month, SourceProduct product) {
+        boolean hasSheetImportBase() {
+            var movement = product.months().get(month.toString());
+            return movement != null && movement.imports() != null && movement.imports().signum() != 0;
+        }
+    }
+
+    private static EditableMonth editableMonth(Connection c, String group, int id, String month, String pnk,
+                                              Long revision, String actor) throws SQLException {
         requireEditIdentity(pnk, revision, actor);
+        return productMonth(c, group, id, month, pnk);
+    }
+
+    static EditableMonth productMonth(Connection c, String group, int id, String month, String pnk) throws SQLException {
+        if (pnk == null || pnk.isBlank()) throw new IllegalArgumentException("Lipsește produsul.");
         var m = StockCategoryReport.month(month);
         var loaded = load(c, group, id);
-        if (loaded.source().products().stream().noneMatch(p -> pnk.equals(p.pnk()))) throw new NotFound();
+        var product = loaded.source().products().stream().filter(p -> pnk.equals(p.pnk())).findFirst()
+                .orElseThrow(NotFound::new);
         if (m.isBefore(StockCategoryReport.month(loaded.source().firstMonth()))
                 || m.isAfter(StockCategoryReport.month(loaded.source().lastMonth())))
             throw new IllegalArgumentException("Luna este în afara intervalului de categorie.");
-        return m;
+        return new EditableMonth(m, product);
     }
 
     private static void requireEditIdentity(String pnk, Long revision, String actor) {
@@ -354,31 +315,64 @@ public final class StockCategoryTable {
     private static long planImports(Connection c, String group, int id, ImportPlan input, String actor,
                                     LocalDate today) throws SQLException {
         if (input == null) throw new IllegalArgumentException("Lipsește planul de import.");
-        var m = editableMonth(c, group, id, input.month(), input.pnk(), input.revision(), actor);
-        if (m.isBefore(YearMonth.from(today)))
-            throw new IllegalArgumentException("Poți modifica intrările planificate pentru luna curentă și lunile viitoare.");
+        var selected = editableMonth(c, group, id, input.month(), input.pnk(), input.revision(), actor);
+        var m = selected.month();
+        if (m.isBefore(YearMonth.from(today)) && !selected.hasSheetImportBase()
+                && !hasSavedImportBase(c, group, id, m, input))
+            throw new IllegalArgumentException("Într-o lună încheiată poți modifica doar o bază de import existentă.");
         if (input.plannedImports() != null && input.plannedImports() < 0)
             throw new IllegalArgumentException("Cantitatea planificată trebuie să fie un număr întreg pozitiv sau zero.");
-        boolean isNew = input.revision() == 0;
-        String sql = isNew ? """
+        var movement = selected.product().months().get(m.toString());
+        BigDecimal effective = input.plannedImports() == null
+                ? (movement == null ? null : movement.imports()) : BigDecimal.valueOf(input.plannedImports());
+        if (effective != null && effective.signum() > 0
+                && StockCategoryShipments.sheetQuantity(c, group, id, m, input.pnk()).signum() <= 0)
+            StockCategoryShipments.requireFreeSlot(c, group, id, m, input.pnk());
+        return saveMonthlyPlan(c, group, id, input.pnk(), m, input.revision(), input.plannedImports(), actor,
+                "planned_imports", "planned");
+    }
+
+    private static boolean hasSavedImportBase(Connection c, String group, int id, YearMonth month, ImportPlan input)
+            throws SQLException {
+        try (var s = c.prepareStatement("""
+                SELECT revision, planned_imports IS NOT NULL FROM stock_category_observation
+                WHERE vendor_group = ? AND sheet_id = ? AND pnk = ? AND month = ?
+                """)) {
+            s.setString(1, group);
+            s.setInt(2, id);
+            s.setString(3, input.pnk());
+            s.setObject(4, month.atDay(1));
+            try (var r = s.executeQuery()) {
+                boolean found = r.next();
+                long revision = found ? r.getLong(1) : 0L;
+                if (revision != input.revision()) throw new Conflict();
+                return found && r.getBoolean(2);
+            }
+        }
+    }
+
+    private static long saveMonthlyPlan(Connection c, String group, int id, String pnk, YearMonth month, long revision,
+                                        Long quantity, String actor, String column, String auditPrefix) throws SQLException {
+        boolean isNew = revision == 0;
+        String sql = (isNew ? """
                 INSERT INTO stock_category_observation
-                    (planned_imports, planned_by, planned_at, vendor_group, sheet_id, pnk, month, revision)
+                    (%1$s, %2$s_by, %2$s_at, vendor_group, sheet_id, pnk, month, revision)
                 VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, 1)
                 ON CONFLICT DO NOTHING RETURNING revision
                 """ : """
                 UPDATE stock_category_observation
-                SET planned_imports = ?, planned_by = ?, planned_at = CURRENT_TIMESTAMP, revision = revision + 1
+                SET %1$s = ?, %2$s_by = ?, %2$s_at = CURRENT_TIMESTAMP, revision = revision + 1
                 WHERE vendor_group = ? AND sheet_id = ? AND pnk = ? AND month = ? AND revision = ?
                 RETURNING revision
-                """;
+                """).formatted(column, auditPrefix);
         try (var s = c.prepareStatement(sql)) {
-            s.setObject(1, input.plannedImports(), java.sql.Types.BIGINT);
+            s.setObject(1, quantity, java.sql.Types.BIGINT);
             s.setString(2, actor);
             s.setString(3, group);
             s.setInt(4, id);
-            s.setString(5, input.pnk());
-            s.setObject(6, m.atDay(1));
-            if (!isNew) s.setLong(7, input.revision());
+            s.setString(5, pnk);
+            s.setObject(6, month.atDay(1));
+            if (!isNew) s.setLong(7, revision);
             return updatedRevision(s);
         }
     }
@@ -387,7 +381,7 @@ public final class StockCategoryTable {
                                      LocalDate today) throws SQLException {
         if (input == null || input.operation() == null)
             throw new IllegalArgumentException("Alege o operație pentru corectarea vânzărilor.");
-        var m = editableMonth(c, group, id, input.month(), input.pnk(), input.revision(), actor);
+        var m = editableMonth(c, group, id, input.month(), input.pnk(), input.revision(), actor).month();
         if (m.isAfter(YearMonth.from(today)))
             throw new IllegalArgumentException("Poți corecta vânzările pentru luna curentă și lunile încheiate.");
 

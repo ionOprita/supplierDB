@@ -16,9 +16,12 @@ const CHECKS = [
 const numberFormat = new Intl.NumberFormat('ro-RO', {maximumFractionDigits: 4});
 const moneyFormat = new Intl.NumberFormat('ro-RO', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
-export function pageLink(group, id) {
+export function pageLink(group, id, pnk) {
   const params = new URLSearchParams({group});
-  if (id) params.set('import', id);
+  if (id) {
+    params.set('import', id);
+    if (pnk && id !== 'new') params.set('pnk', pnk);
+  }
   return '/private/importuri?' + params;
 }
 
@@ -233,6 +236,7 @@ function main() {
   const filter = byId('importWorkflowFilter');
   const params = new URLSearchParams(location.search);
   const requestedGroup = params.get('group');
+  const requestedPnk = params.get('pnk');
   let group, draft, workflow, trackingSnapshot, trackingFields, plannedMonth, catalog = [], catalogLoaded = false, register = [];
   let dirty = false, saving = false, conflict = false, calcVersion = 0, timer;
   let referenceSuggestion = '', pendingCreate, savedUnits;
@@ -414,7 +418,9 @@ function main() {
     const holder = byId('deletedImportsList');
     signal('Se încarcă importurile șterse…');
     try {
-      const entries = await request(endpoint() + '/imports/deleted');
+      const imports = endpoint() + '/imports';
+      const [dossiers, products] = await Promise.all([request(imports + '/deleted'), request(imports + '/deleted-products')]);
+      const entries = dossiers.concat(products).sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt));
       if (entries.length) {
         const headers = ['Import', 'Bucăți', 'Șters de', 'Data ștergerii', 'Ștergere definitivă', ''];
         const {wrap, body} = table(headers, 'imports-register-table');
@@ -422,8 +428,10 @@ function main() {
           const row = body.insertRow();
           const first = row.insertCell();
           first.textContent = 'Import ' + entry.reference;
-          if (entry.title) first.append(node('span', entry.title, 'imports-subtext'));
-          for (const value of [metric(entry.units), entry.deletedBy, confirmationTime.format(new Date(entry.deletedAt)),
+          if (entry.importId) {
+            first.append(node('span', [entry.model, entry.pnk, entry.month].filter(Boolean).join(' · '), 'imports-subtext'));
+          } else if (entry.title) first.append(node('span', entry.title, 'imports-subtext'));
+          for (const value of [metric(entry.quantity ?? entry.units), entry.deletedBy ?? '—', confirmationTime.format(new Date(entry.deletedAt)),
               confirmationTime.format(new Date(entry.expiresAt))]) {
             const cell = row.insertCell();
             cell.dataset.label = headers[cell.cellIndex];
@@ -432,16 +440,17 @@ function main() {
           const restore = button('Restabilește', async () => {
             holder.inert = true;
             try {
-              const saved = await request(endpoint() + '/imports/' + encodeURIComponent(entry.id) + '/restore',
-                'POST', {revision: entry.revision});
-              await openTrash(saved.document);
+              const path = entry.importId ? imports + '/deleted-products/' : imports + '/';
+              await request(path + encodeURIComponent(entry.id) + '/restore', 'POST', entry.importId ? {} : {revision: entry.revision});
+              await openTrash(entry);
             } catch (error) {
               signal(error.message, () => openTrash());
             } finally {
               holder.inert = false;
             }
           });
-          restore.setAttribute('aria-label', 'Restabilește importul ' + entry.reference);
+          restore.setAttribute('aria-label', entry.importId ? 'Restabilește produsul ' + entry.pnk + ' din importul ' + entry.reference
+            : 'Restabilește importul ' + entry.reference);
           row.insertCell().append(restore);
         }
         holder.replaceChildren(wrap);
@@ -452,8 +461,10 @@ function main() {
       signal('');
       if (restored) {
         const link = node('a', 'Deschide dosarul');
-        link.href = pageLink(group.key, restored.id);
-        notice.replaceChildren('Import ' + restored.fields.reference + ' restabilit · ', link);
+        link.href = pageLink(group.key, restored.importId ?? restored.id, restored.pnk);
+        const label = restored.importId ? 'Produsul ' + restored.pnk + ' a fost restabilit în importul ' + restored.reference
+          : 'Import ' + restored.reference + ' restabilit';
+        notice.replaceChildren(label + ' · ', link);
       }
     } catch (error) {
       signal(error.message, () => openTrash(restored));
@@ -920,6 +931,15 @@ function main() {
       updateHeading();
       if (!draft.id) scheduleCalculation();
       updateWorkflow();
+      if (draft.id && requestedPnk) {
+        const index = draft.lines.findIndex(line => line.pnk === requestedPnk);
+        if (index >= 0) {
+          const quantity = sections.querySelector(`[data-workflow-field="lines[${index}].quantity"] input`);
+          quantity.closest('details').open = true;
+          quantity.scrollIntoView({block: 'center'});
+          if (!quantity.disabled) quantity.focus({preventScroll: true});
+        }
+      }
     } catch (error) {
       if (error.status === 404 && id !== 'new') {
         signal(error.message + ' ');
@@ -992,7 +1012,7 @@ function main() {
       }
       readStored(stored);
       dirty = false;
-      history.replaceState(null, '', pageLink(group.key, draft.id));
+      history.replaceState(null, '', pageLink(group.key, draft.id, requestedPnk));
       updateHeading();
       renderSections();
       showCalculation(stored.calculation);
@@ -1008,7 +1028,7 @@ function main() {
       if (conflict && draft.id) {
         saveStatus.append(document.createTextNode(' '));
         const reload = node('a', 'Deschide versiunea salvată într-o filă nouă');
-        reload.href = pageLink(group.key, draft.id);
+        reload.href = pageLink(group.key, draft.id, requestedPnk);
         reload.target = '_blank';
         reload.rel = 'noopener';
         saveStatus.append(reload);
@@ -1042,7 +1062,7 @@ function main() {
       groupSelect.value = group.key;
       const id = params.get('import');
       const deleted = !id && params.get('view') === 'deleted';
-      if (!requestedGroup) history.replaceState(null, '', deleted ? trashLink(group.key) : pageLink(group.key, id));
+      if (!requestedGroup) history.replaceState(null, '', deleted ? trashLink(group.key) : pageLink(group.key, id, requestedPnk));
       if (id) await openDocument(id);
       else if (deleted) await openTrash();
       else await openRegister();

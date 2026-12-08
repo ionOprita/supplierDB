@@ -103,10 +103,39 @@ class StockImportBrowserTest {
             assertFalse(nir.isEnabled());
             assertTrue(page.locator("#saveImport").isHidden());
             assertThat(page.locator("#deleteImport")).isEnabled();
+            page.navigate(BASE + "/private/importuri?group=S&import=" + ID + "&pnk=PNK1");
+            var quantity = page.locator("details[data-key='products'] [name='quantity']");
+            assertThat(quantity).isVisible();
+            assertThat(quantity).isDisabled();
             page.locator("#transitionImport").click();
             assertThat(state).hasText("De finalizat");
             assertTrue(nir.isEnabled());
             assertEquals(7, saved.get().revision());
+        }
+    }
+
+    @Test
+    void categoryLinkOpensTheMatchingProductQuantity() {
+        var html = new StringOutput();
+        Server.createJteEngine().render("importuri.jte", Map.of("userName", "Ana", "userRole", "user", "pageTitle", "Importuri"), html);
+        var other = new Line("B", "Alt model", "PNK2", BigDecimal.ONE, null, null, null, null, null);
+        var first = new Line("A", "Model A", "PNK1", BigDecimal.TEN, null, null, null, null, null);
+        var second = new Line("A", "Model A", "PNK1", BigDecimal.valueOf(6), null, null, null, null, null);
+        var saved = new AtomicReference<>(new Document(UUID.fromString(ID), 1, Map.of("reference", "52"),
+                List.of(other, first, second), List.of(), List.of(), List.of()));
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            route(page, html.toString(), saved);
+            var url = BASE + "/private/importuri?group=S&import=" + ID + "&pnk=";
+            page.navigate(url + "PNK1");
+            var quantities = page.locator("details[data-key='products'] [name='quantity']");
+            assertThat(quantities.nth(1)).isFocused();
+            assertThat(quantities.nth(1)).hasValue("10");
+            assertThat(quantities.nth(2)).hasValue("6");
+            assertThat(page.locator("#saveImport")).isDisabled();
+            page.navigate(url + "ABSENT");
+            assertThat(page.locator("#importEditor")).isVisible();
+            assertThat(quantities.nth(0)).isHidden();
         }
     }
 
@@ -333,7 +362,7 @@ class StockImportBrowserTest {
                 case "/app/stocuri/groups" -> """
                         [{"key":"S","companies":["Sellfusion SRL"]},{"key":"K","companies":["Koppel SRL"]}]
                         """;
-                case "/app/stocuri/K/imports" -> "[]";
+                case "/app/stocuri/K/imports", "/app/stocuri/S/imports/deleted-products" -> "[]";
                 case "/app/stocuri/S/imports/next-reference" -> "{\"reference\":\"50\"}";
                 case "/app/stocuri/S/products" -> """
                         [{"productCode":"ABC","model":"Generator","pnk":"PNK1","dutyRate":"0.03",

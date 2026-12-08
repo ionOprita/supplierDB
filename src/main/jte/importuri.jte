@@ -29,7 +29,7 @@
         </section>
         <section id="importsTrash" hidden aria-labelledby="importsTrashHeading">
             <h2 id="importsTrashHeading">Importuri șterse</h2>
-            <p>Poți restabili un import timp de trei luni de la ștergere.</p>
+            <p>Poți restabili dosarele și produsele timp de trei luni de la ștergere.</p>
             <div id="deletedImportsList"></div>
         </section>
         <form id="importEditor" hidden>

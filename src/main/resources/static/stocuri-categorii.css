@@ -18,8 +18,6 @@
 #stockCategories [data-error] { color: var(--danger); }
 #scReport { margin-top: 1.25rem; }
 #stockCategories h2 { font-size: 1.2rem; line-height: 1.4; }
-.sc-report-heading { display: flex; gap: .25rem .9rem; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
-#scSummaryToggle { padding: .24rem .55rem; font-size: .85rem; }
 .sc-legend { display: flex; flex-wrap: wrap; gap: .4rem .8rem; list-style: none; padding: 0; margin: .55rem 0; }
 .sc-legend li { padding: .18rem .48rem; border-inline-start: .25rem solid; border-radius: .2rem; font-size: .79rem; }
 .sc-legend-import { background: var(--success-bg); color: var(--success); }
@@ -53,17 +51,16 @@
 #stockCategories .sc-totals tr:last-child th, #stockCategories .sc-totals td[data-stock-state="available"] { color: var(--text); }
 #stockCategories .sc-totals th { font-weight: 500; }
 #stockCategories .sc-stock-value { display: block; font-size: 1rem; }
-#stockCategories .sc-edit-closing {
+#stockCategories button.sc-stock-value {
   margin-left: auto; padding: 0 .1rem; min-width: 24px; min-height: 24px; border: 0;
   background: transparent; color: inherit; font: inherit; font-size: 1rem; font-weight: bold; text-align: right;
   cursor: pointer; text-decoration: underline dotted; text-underline-offset: .2em;
 }
-#stockCategories .sc-edit-closing:hover { text-decoration-style: solid; }
-#stockCategories .sc-edit-closing:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#stockCategories button.sc-stock-value:hover { text-decoration-style: solid; }
+#stockCategories button.sc-stock-value:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #stockCategories .sc-stock-note { font-weight: 600; }
 #stockCategories [data-stock-state="unknown"] .sc-stock-value { color: var(--muted); }
 #stockCategories td[data-import="true"] { background: var(--success-bg); }
-#stockCategories [data-import="true"] :is(.sc-receipt, .sc-edit-import) { color: var(--success); }
 /* A receipt can coincide with a shortage. Keep the closing balance state on the cell and the receipt on its label. */
 #stockCategories td:is([data-stock-state="depleted"], [data-stock-state="deficit"]) {
   color: var(--danger); background: var(--error-bg);
@@ -71,21 +68,18 @@
 #stockCategories td[data-stock-state="low"] { color: var(--estimated-text); background: var(--estimated-bg); }
 #stockCategories td[data-stock-state] .sc-stock-note { color: inherit; }
 #stockCategories .sc-totals .sc-stock-value { font-size: inherit; }
-#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import) {
-  display: block; margin: .25rem 0 0 auto; padding: .12rem .35rem; min-height: 24px; font-size: .75rem;
-  line-height: 1.2; white-space: nowrap; border: 1px solid var(--border); color: var(--app-active-text);
-  border-radius: 4px; background: var(--surface);
+#stockCategories [data-import="true"] .sc-receipt {
+  color: var(--success); background: var(--success-bg); padding: .1rem .25rem; border-radius: .2rem;
 }
-#stockCategories [data-import="true"] .sc-edit-import { font-weight: 650; background: var(--success-bg); border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
-#stockCategories [data-import="true"] .sc-receipt { background: var(--success-bg); padding: .1rem .25rem; border-radius: .2rem; }
-#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import):hover { text-decoration: underline; }
-#stockCategories :is(.sc-edit, .sc-edit-base, .sc-edit-import):focus-visible { outline: 2px solid currentColor; }
 .sc-import-details { margin-top: .25rem; font-size: .77rem; }
-.sc-formula { margin-top: .2rem; }
 .sc-import-details summary { list-style: none; cursor: pointer; text-decoration: underline dotted; text-underline-offset: .2em; }
 .sc-import-details summary::-webkit-details-marker { display: none; }
 .sc-import-details[open] { text-align: left; }
-.sc-import-details[open] > :is(a, small) { display: block; margin-top: .35rem; overflow-wrap: anywhere; }
+.sc-import-details[open] > :is(a, small, button) { display: block; margin-top: .35rem; overflow-wrap: anywhere; }
+#stockCategories .sc-import-details button {
+  min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--app-active-text);
+  font: inherit; text-align: left; text-decoration: underline; cursor: pointer;
+}
 #stockCategories .sc-retired { font-style: italic; }
 #stockCategories .sc-empty { padding: 1rem; border: 1px dashed var(--border); color: var(--muted); border-radius: .6rem; }
 .sc-accessible { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
@@ -94,16 +88,18 @@
   box-shadow: var(--app-shadow); width: min(31rem, calc(100vw - 3rem)); max-height: 86vh; overflow-y: auto;
   box-sizing: border-box; padding: 1.3rem;
 }
+#scActionsDialog .sc-month-actions { display: grid; gap: .45rem; margin-block: .8rem; }
+#scActionsDialog .sc-month-actions button { text-align: left; }
+#stockCategories #scActionDetails { color: var(--muted); font-size: .88rem; white-space: pre-line; margin-top: .45rem; }
 #stockCategories dialog::backdrop { background: rgb(15 23 42 / 50%); }
 #stockCategories dialog form { display: grid; gap: .45rem; }
 #stockCategories dialog :is(input, select) { width: 100%; }
-#stockCategories dialog :is(small, #scImportContext, #scShipmentContext, #scCorrectionContext, #scClosingContext) { color: var(--muted); }
-#scCorrectionSource { white-space: pre-line; font-size: .88rem; }
+#stockCategories dialog :is(small, #scImportContext, #scShipmentContext, #scDeleteContext, #scCorrectionContext, #scClosingContext, #scForecastContext) { color: var(--muted); }
 #scCorrectionPreview { font-weight: 650; }
 #stockCategories dialog label { margin-top: .5rem; }
 #stockCategories dialog :is(small, [role="status"]):empty { display: none; }
 .sc-dialog-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-top: .6rem; }
-#scCorrectionReset { color: var(--danger); }
+#scCorrectionReset, #scDeleteSave { color: var(--danger); }
 @media (max-width: 780px) {
   .sc-controls { padding: .75rem; }
   .sc-controls > label { flex: 1 1 11rem; min-width: 0; }

@@ -369,6 +369,8 @@ public final class StockImportTable {
         validateMembership(c,allowed,doc,existing == null ? null : existing.document());
         if ((existing == null ? 0 : existing.document().revision()) != doc.revision())
             throw new Conflict("Alt utilizator a modificat acest import. Reîncărcați datele.");
+        if (existing != null && existing.plannedMonth() != null)
+            StockCategoryShipments.checkAddedLines(c, group, existing.document(), doc);
         doc = StockImportReferences.assign(c,group,doc);
         var ref = ImportTrackingReference.enrolled(doc.fields()) ? ImportTrackingReference.from(doc.fields()) : null;
         var saved = write(c,group,doc,existing == null ? null : existing.plannedMonth());
@@ -487,7 +489,8 @@ public final class StockImportTable {
     }
 
     private record Existing(UUID id,long revision, String key, String fingerprint, Long sourceRevision,
-                            String reference, int column, boolean finalized, boolean trackingPilot, String arrivalDate, boolean deleted) {}
+                            String reference, int column, boolean finalized, boolean trackingPilot, String arrivalDate, boolean deleted,
+                            boolean planned) {}
     private record Action(Source source, Existing target, boolean changed) {}
 
     /** Plan the complete set before writing anything. Caller commits one transaction for the whole workbook. */
@@ -512,15 +515,16 @@ public final class StockImportTable {
         try (var s = c.prepareStatement("""
                 SELECT id,revision,source_book,source_tab,source_key,source_fingerprint,source_revision,
                        btrim(fields->>'reference'),source_column,finalized_at IS NOT NULL,
-                       fields->>'trackingPilot'='true',fields->>'arrivalDate',deleted_at IS NOT NULL
-                FROM stock_import WHERE vendor_group=?
+                       fields->>'trackingPilot'='true',fields->>'arrivalDate',deleted_at IS NOT NULL,
+                       EXISTS (SELECT 1 FROM stock_category_shipment s WHERE s.import_id=i.id)
+                FROM stock_import i WHERE vendor_group=?
                 """)) {
             s.setString(1,group);
             try (var r = s.executeQuery()) {
                 while (r.next()) {
                     var existing = new Existing(r.getObject(1,UUID.class),r.getLong(2),r.getString(5),r.getString(6),
                             r.getObject(7,Long.class),r.getString(8),r.getInt(9),r.getBoolean(10),
-                            r.getBoolean(11),r.getString(12),r.getBoolean(13));
+                            r.getBoolean(11),r.getString(12),r.getBoolean(13),r.getBoolean(14));
                     if (workbookId.equals(r.getString(3)) && tabId == r.getInt(4)) byKey.put(existing.key(),existing);
                     if (!blank(existing.reference())) byReference.put(existing.reference(),existing);
                 }
@@ -589,6 +593,8 @@ public final class StockImportTable {
                         // in the same transaction so later updates cannot land on the replacement.
                         if (ImportTrackingReference.enrolled(doc.fields()))
                             throw new IllegalArgumentException("Urmărirea prin API se activează din fișa importului.");
+                        if (target != null && target.planned())
+                            StockCategoryShipments.checkAddedLines(c, group, get(c, group, id).document(), doc);
                         id = write(c,group,doc,null).document().id();
                         if (target != null && target.trackingPilot()) {
                             String arrival = doc.fields().get("arrivalDate");
