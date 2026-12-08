@@ -486,6 +486,8 @@ export function toTaskRows(jsonData, pauseExpiries = {}) {
   });
 }
 
+const stoppedTaskError = 'Stopped on request.';
+
 function taskStatus(row, activeTaskNames, pendingTaskNames, checkingTaskNames) {
   if (row.started != null && row.terminated == null) return 'RUNNING';
   if (activeTaskNames.has(row.name) || pendingTaskNames.has(row.name)) return 'STARTING';
@@ -535,17 +537,25 @@ export function renderTasksBody(tbodyEl, rows, options = {}) {
     const isRunning = status === 'RUNNING';
     const isStarting = status === 'STARTING';
     const isCheckingResult = status === 'CHECKING RESULT';
+    const canStop = options.stoppableTaskNames?.has(row.name);
+    const isStopping = canStop && options.stoppingTaskNames?.has(row.name);
     const taskLane = taskLaneByName.get(row.name) ?? null;
     const blockingTaskName = taskLane == null ? null : blockingTaskByLane.get(taskLane) ?? null;
     const tdAction = document.createElement('td');
     if (canRunTasks) {
-      if (!isRunning && !isStarting && !isCheckingResult) {
+      if (canStop || (!isRunning && !isStarting && !isCheckingResult)) {
         const runButton = document.createElement('button');
         runButton.type = 'button';
-        runButton.textContent = 'Run';
         runButton.classList.add('task-action-button', 'task-run-button');
+        if (canStop) {
+          runButton.classList.add('task-action-icon');
+          runButton.setAttribute('aria-label', 'Run');
+          runButton.title = 'Run now';
+        } else {
+          runButton.textContent = 'Run';
+        }
         runButton.dataset.taskName = row.name;
-        runButton.disabled = blockingTaskName != null;
+        runButton.disabled = blockingTaskName != null || isRunning || isStarting || isCheckingResult;
         if (blockingTaskName != null) {
           runButton.title = checkingTaskNames.has(blockingTaskName)
             ? `Waiting for the result of task "${blockingTaskName}" in lane "${taskLane}".`
@@ -557,11 +567,29 @@ export function renderTasksBody(tbodyEl, rows, options = {}) {
 
       const pauseButton = document.createElement('button');
       pauseButton.type = 'button';
-      pauseButton.textContent = row.paused ? 'Renew for 1 hour' : 'Pause for 1 hour';
+      const pauseLabel = row.paused ? 'Renew for 1 hour' : 'Pause for 1 hour';
       pauseButton.title = 'Pause automatic scheduling until one hour from now';
       pauseButton.classList.add('task-action-button', 'task-pause-button');
+      if (canStop) {
+        pauseButton.classList.add('task-action-icon');
+        pauseButton.setAttribute('aria-label', pauseLabel);
+        pauseButton.title = pauseLabel;
+      } else {
+        pauseButton.textContent = pauseLabel;
+      }
       pauseButton.addEventListener('click', () => options.onSetPaused?.(row.name, true, pauseButton));
       tdAction.appendChild(pauseButton);
+      if (canStop) {
+        const stopButton = document.createElement('button');
+        stopButton.type = 'button';
+        stopButton.classList.add('task-action-button', 'task-stop-button', 'task-action-icon');
+        stopButton.setAttribute('aria-label', 'Stop');
+        stopButton.title = isStopping ? 'Stop requested' : 'Stop the current run';
+        stopButton.disabled = !activeTaskNames.has(row.name) || isStopping ||
+          options.pendingStopTaskNames?.has(row.name) === true;
+        stopButton.addEventListener('click', () => options.onStop?.(row.name, stopButton));
+        tdAction.appendChild(stopButton);
+      }
       if (row.paused) {
         const resumeButton = document.createElement('button');
         resumeButton.type = 'button';
@@ -579,10 +607,14 @@ export function renderTasksBody(tbodyEl, rows, options = {}) {
     tdName.textContent = row.name;
     tr.appendChild(tdName);
     const tdStatus = document.createElement('td');
-    if (isRunning) {
+    if (isStopping) {
+      tdStatus.textContent = 'STOPPING (waiting for a safe checkpoint)';
+    } else if (isRunning) {
       tdStatus.textContent = `RUNNING since ${formatTaskDateTime(row.started)}`;
     } else if (isStarting) {
       tdStatus.textContent = 'STARTING (waiting for the background worker)';
+    } else if (status === 'ERROR' && canStop && row.error === stoppedTaskError) {
+      tdStatus.textContent = 'STOPPED';
     } else {
       tdStatus.textContent = status;
     }
@@ -706,6 +738,7 @@ export function sortTaskTableBody(tbody, columnIndex, direction) {
  * @param {function} [cfg.runUrlBuilder] - (taskName) => URL for the run endpoint
  * @param {function} [cfg.pauseUrlBuilder] - (taskName) => URL for the pause endpoint
  * @param {function} [cfg.resumeUrlBuilder] - (taskName) => URL for the resume endpoint
+ * @param {function} [cfg.stopUrlBuilder] - (taskName) => URL for the stop endpoint
  * @param {function} [cfg.onViewError] - (taskName, error, trigger) => open the full task error
  * @param {number} [cfg.refreshIntervalMs] - automatic refresh interval in milliseconds
  */
@@ -721,11 +754,14 @@ export function initTaskTable(cfg) {
   const PAUSE_ALL_BUTTON = cfg.pauseAllButtonId ? document.getElementById(cfg.pauseAllButtonId) : null;
   const RESUME_ALL_BUTTON = cfg.resumeAllButtonId ? document.getElementById(cfg.resumeAllButtonId) : null;
   const pendingTaskNames = new Set();
+  const pendingStopTaskNames = new Set();
   const trackedRuns = new Map();
   let currentLaneStatuses = [];
   let currentTaskLaneByName = new Map();
   let currentActiveTaskByLane = new Map();
   let currentDatabaseRunningTaskNames = new Set();
+  let stoppableTaskNames = new Set();
+  let stoppingTaskNames = new Set();
   let latestTaskRows = [];
   let hasLoadedTasks = false;
   let latestLoadRequest = 0;
@@ -851,11 +887,15 @@ export function initTaskTable(cfg) {
       taskLaneByName: currentTaskLaneByName,
       activeTaskByLane: currentActiveTaskByLane,
       pendingTaskNames,
+      pendingStopTaskNames,
+      stoppableTaskNames,
+      stoppingTaskNames,
       checkingTaskNames,
       // A task hidden by the filters still blocks other tasks in its lane.
       databaseRunningTaskNames: currentDatabaseRunningTaskNames,
       onRun: runTask,
       onSetPaused: setTaskPaused,
+      onStop: stopTask,
       onViewError: cfg.onViewError
     });
     if (sortColumnIndex != null) sortTaskTableBody(BODY, sortColumnIndex, sortDirection);
@@ -898,7 +938,9 @@ export function initTaskTable(cfg) {
       );
       if (taskRecordChanged && row.terminated != null) {
         const error = String(row.error ?? '').trim();
-        if (error) {
+        if (stoppableTaskNames.has(taskName) && error === stoppedTaskError) {
+          setActionStatus(`Task "${taskName}" was stopped.`, false, false, 'run');
+        } else if (error) {
           setActionStatus(
             `Task "${taskName}" failed. See its Error column and the application logs for details.`,
             true,
@@ -947,7 +989,7 @@ export function initTaskTable(cfg) {
     trackedRuns.delete(taskName);
     pendingTaskNames.add(taskName);
     disableRunButtonsInTaskLane(taskName);
-    button.textContent = 'Starting...';
+    if (!stoppableTaskNames.has(taskName)) button.textContent = 'Starting...';
     setActionStatus(`Starting ${taskName}...`, false, false, 'run');
 
     try {
@@ -996,7 +1038,9 @@ export function initTaskTable(cfg) {
     if (typeof urlBuilder !== 'function') return;
 
     button.disabled = true;
-    button.textContent = paused ? 'Pausing...' : 'Resuming...';
+    if (!paused || !stoppableTaskNames.has(taskName)) {
+      button.textContent = paused ? 'Pausing...' : 'Resuming...';
+    }
     setActionStatus(`${paused ? 'Pausing' : 'Resuming'} automatic scheduling for ${taskName}...`);
 
     try {
@@ -1010,6 +1054,31 @@ export function initTaskTable(cfg) {
     } catch (error) {
       setActionStatus(error instanceof Error ? error.message : String(error), true);
     } finally {
+      await loadTasks();
+    }
+  }
+
+  async function stopTask(taskName, button) {
+    if (typeof cfg.stopUrlBuilder !== 'function' || button.disabled) return;
+
+    pendingStopTaskNames.add(taskName);
+    button.disabled = true;
+    setActionStatus(`Requesting a stop for ${taskName}...`);
+
+    try {
+      const response = await fetch(cfg.stopUrlBuilder(taskName), { method: 'POST' });
+      if (response.redirected || response.status === 401 || response.status === 403) {
+        throw new Error('Your session has expired or you are not allowed to stop tasks. Please sign in again.');
+      }
+      const accepted = response.status === 202;
+      const result = await readActionResponse(response, accepted
+        ? `Stop requested for ${taskName}.`
+        : `Could not stop task (HTTP ${response.status}).`);
+      setActionStatus(result.message, !accepted);
+    } catch (error) {
+      setActionStatus(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      pendingStopTaskNames.delete(taskName);
       await loadTasks();
     }
   }
@@ -1065,6 +1134,10 @@ export function initTaskTable(cfg) {
       const laneState = buildLaneState(currentLaneStatuses);
       currentTaskLaneByName = laneState.taskLaneByName;
       currentActiveTaskByLane = laneState.activeTaskByLane;
+      stoppableTaskNames = new Set(Array.isArray(activeTaskStatus?.stoppableTaskNames)
+        ? activeTaskStatus.stoppableTaskNames : []);
+      stoppingTaskNames = new Set(Array.isArray(activeTaskStatus?.stoppingTaskNames)
+        ? activeTaskStatus.stoppingTaskNames : []);
       if (actionStatusSource === 'load') {
         setActionStatus('');
       }

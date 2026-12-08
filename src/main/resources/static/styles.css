@@ -1041,6 +1041,43 @@ code {
   margin-left: 0.4rem;
 }
 
+#tasksTable .task-action-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  min-height: 0;
+  padding: 0;
+  vertical-align: middle;
+}
+
+#tasksTable .task-action-icon + .task-action-icon {
+  margin-left: 0.2rem;
+}
+
+#tasksTable .task-action-icon::before {
+  content: '';
+  display: block;
+  box-sizing: border-box;
+}
+
+#tasksTable .task-action-icon.task-run-button::before {
+  border-block: 0.35rem solid transparent;
+  border-left: 0.55rem solid currentColor;
+}
+
+#tasksTable .task-action-icon.task-pause-button::before {
+  width: 0.6rem;
+  height: 0.7rem;
+  border-inline: 0.2rem solid currentColor;
+}
+
+#tasksTable .task-action-icon.task-stop-button::before {
+  width: 0.7rem;
+  height: 0.7rem;
+  background: var(--danger);
+}
+
 .task-error-dialog {
   width: min(70rem, calc(100vw - 2rem));
 }

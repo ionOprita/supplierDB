@@ -7,6 +7,7 @@ import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.JsonWriter;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import ro.sellfluence.support.Logs;
 import ro.sellfluence.support.UserPassword;
 import tools.jackson.core.JacksonException;
@@ -41,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -80,6 +82,7 @@ public class EmagApi {
     private static final long PRODUCT_OFFER_PAGE_DELAY_MILLISECONDS = 350;
     private static final Duration CONNECTION_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(180);
+    private static final long STOP_CHECK_INTERVAL_MS = 250;
 
     public static final String emagRO = "https://marketplace-api.emag.ro";
 
@@ -223,16 +226,24 @@ public class EmagApi {
     }
 
     private HttpResponse<String> sendRequest(HttpRequest request) throws IOException, InterruptedException {
+        return sendRequest(request, null);
+    }
+
+    private HttpResponse<String> sendRequest(HttpRequest request, @Nullable Runnable stopCheckpoint)
+            throws IOException, InterruptedException {
         var response = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
         try {
             // On Java 25 the request timeout ends at the headers; also bound the complete body download.
-            return response.get(responseTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            if (stopCheckpoint == null) {
+                return response.get(responseTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            }
+            return awaitResponse(response, stopCheckpoint);
         } catch (TimeoutException e) {
             response.cancel(true);
             var timeout = new HttpTimeoutException("eMAG request timed out after %s: %s".formatted(responseTimeout, request.uri()));
             timeout.initCause(e);
             throw timeout;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException | RuntimeException e) {
             response.cancel(true);
             throw e;
         } catch (ExecutionException e) {
@@ -247,6 +258,24 @@ public class EmagApi {
                 throw error;
             }
             throw new IOException("eMAG request failed", cause);
+        }
+    }
+
+    private HttpResponse<String> awaitResponse(CompletableFuture<HttpResponse<String>> response, Runnable stopCheckpoint)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        var remaining = responseTimeout.toNanos();
+        var deadline = System.nanoTime() + remaining;
+        var checkInterval = TimeUnit.MILLISECONDS.toNanos(STOP_CHECK_INTERVAL_MS);
+        while (true) {
+            stopCheckpoint.run();
+            try {
+                return response.get(Math.min(remaining, checkInterval), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                if (remaining <= checkInterval) {
+                    throw e;
+                }
+            }
+            remaining = deadline - System.nanoTime();
         }
     }
 
@@ -435,10 +464,23 @@ public class EmagApi {
     }
 
     public <T> List<T> readRequest(String category, Map<String, Object> filter, Map<String, Object> data, Class<T> responseClass) throws IOException, InterruptedException {
-        return emagRequest(emagROApi3 + "/" +category + "/read", true, filter, data, responseClass);
+        return readRequest(category, filter, data, responseClass, null);
+    }
+
+    /** The optional checkpoint can throw to stop during a page request or retry delay. */
+    public <T> List<T> readRequest(String category, Map<String, Object> filter, Map<String, Object> data,
+                                   Class<T> responseClass, @Nullable Runnable stopCheckpoint)
+            throws IOException, InterruptedException {
+        return emagRequest(emagROApi3 + "/" + category + "/read", true, filter, data, responseClass, stopCheckpoint);
     }
 
     public <T> @NonNull ArrayList<T> emagRequest(String url, boolean post, Map<String, Object> filter, Map<String, Object> data, Class<T> responseClass) throws InterruptedException {
+        return emagRequest(url, post, filter, data, responseClass, null);
+    }
+
+    <T> @NonNull ArrayList<T> emagRequest(String url, boolean post, Map<String, Object> filter,
+                                          Map<String, Object> data, Class<T> responseClass,
+                                          @Nullable Runnable stopCheckpoint) throws InterruptedException {
         var page = 0;
         var finished = false;
         var jsonInput = new HashMap<String, Object>(
@@ -454,6 +496,9 @@ public class EmagApi {
         var retryCount = MAX_REQUEST_RETRIES;
         var retryDelay = INITIAL_RETRY_DELAY_MILLISECONDS;
         while (!finished) {
+            if (stopCheckpoint != null) {
+                stopCheckpoint.run();
+            }
             page++;
             jsonInput.put("currentPage", page);
             // Filter items are on the first level together with the pagination items.
@@ -468,7 +513,7 @@ public class EmagApi {
             var httpRequest = post ? httpRequestBuilder.POST(HttpRequest.BodyPublishers.ofString(jsonAsString)).build() : httpRequestBuilder.GET().build();
             communicationLogger.log(INFO, () -> "Sent " + jsonAsString);
             try {
-                var httpResponse = sendRequest(httpRequest);
+                var httpResponse = sendRequest(httpRequest, stopCheckpoint);
                 checkAuthenticationError(httpResponse);
                 int statusCode = httpResponse.statusCode();
                 communicationLogger.log(FINE, "Status code = " + statusCode);
@@ -515,7 +560,7 @@ public class EmagApi {
                 } else if ((statusCode == HTTP_INTERNAL_ERROR || statusCode == HTTP_BAD_GATEWAY || statusCode == HTTP_GATEWAY_TIMEOUT) && retryCount > 0) {
                     errorLogger.log(WARNING, "Received %d, retrying, retryCount=%d, retryDelay=%d s".formatted(statusCode, retryCount, retryDelay / 1000));
                     retryCount--;
-                    sleeper.sleep(retryDelay);
+                    waitBeforeRetry(retryDelay, stopCheckpoint);
                     retryDelay *= 2; // Double delay
                     page--; // Refetch the same page.
                 } else {
@@ -529,12 +574,25 @@ public class EmagApi {
                     throw new RuntimeException("Received IOException", e);
                 }
                 retryCount--;
-                sleeper.sleep(retryDelay);
+                waitBeforeRetry(retryDelay, stopCheckpoint);
                 retryDelay *= 2; // Double delay
                 page--; // Refetch the same page.
             }
         }
         return accumulatedResponses;
+    }
+
+    private void waitBeforeRetry(long delay, @Nullable Runnable stopCheckpoint) throws InterruptedException {
+        if (stopCheckpoint == null) {
+            sleeper.sleep(delay);
+            return;
+        }
+        while (delay > 0) {
+            stopCheckpoint.run();
+            var sleepTime = Math.min(delay, STOP_CHECK_INTERVAL_MS);
+            sleeper.sleep(sleepTime);
+            delay -= sleepTime;
+        }
     }
 
     private void checkAuthenticationError(HttpResponse<String> httpResponse) {

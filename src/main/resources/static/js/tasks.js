@@ -78,6 +78,7 @@ if (tasksTable) {
     runUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/run`,
     pauseUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/pause`,
     resumeUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/resume`,
+    stopUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/stop`,
     onViewError: (taskName, error, trigger) => errorDialog?.open(taskName, error, trigger),
     refreshIntervalMs: 10_000
   });

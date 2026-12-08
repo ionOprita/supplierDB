@@ -20,14 +20,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,7 +101,7 @@ class EmagApiTimeoutTest {
             });
             caller.start();
             try {
-                assertTrue(endpoint.requestReceived.await(5, TimeUnit.SECONDS));
+                assertTrue(endpoint.responseStalled.await(5, TimeUnit.SECONDS));
                 caller.interrupt();
                 caller.join(2_000);
 
@@ -112,13 +116,43 @@ class EmagApiTimeoutTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(StallPoint.class)
+    void stopCheckpointAbortsAStalledResponseBeforeTheRequestTimeout(StallPoint stallPoint) throws Exception {
+        try (var endpoint = new StalledEndpoint(stallPoint, false)) {
+            var delays = new ArrayList<Long>();
+            var api = new EmagApi(CREDENTIALS, delays::add, endpoint.uri(), Duration.ofSeconds(10));
+            var stopRequested = new AtomicBoolean();
+            var stopped = new IllegalStateException("Stop requested");
+            var read = new FutureTask<>(() -> api.emagRequest(endpoint.uri().toString(), true, Map.of(), null,
+                    Map.class, () -> {
+                        if (stopRequested.get()) {
+                            throw stopped;
+                        }
+                    }));
+            Thread.startVirtualThread(read);
+            try {
+                assertTrue(endpoint.responseStalled.await(5, TimeUnit.SECONDS));
+                stopRequested.set(true);
+
+                var failure = assertThrows(ExecutionException.class, () -> read.get(2, TimeUnit.SECONDS));
+
+                assertSame(stopped, failure.getCause());
+                assertEquals(List.of(1), endpoint.pages);
+                assertTrue(delays.isEmpty());
+            } finally {
+                read.cancel(true);
+            }
+        }
+    }
+
     private enum StallPoint { BEFORE_HEADERS, IN_BODY }
 
     private static final class StalledEndpoint implements AutoCloseable {
         private final HttpServer server;
         private final ExecutorService executor = Executors.newCachedThreadPool();
         private final CountDownLatch release = new CountDownLatch(1);
-        private final CountDownLatch requestReceived = new CountDownLatch(1);
+        private final CountDownLatch responseStalled = new CountDownLatch(1);
         private final List<Integer> pages = new CopyOnWriteArrayList<>();
 
         private StalledEndpoint(StallPoint stallPoint, boolean recoverAfterFirstRequest) throws IOException {
@@ -133,7 +167,6 @@ class EmagApiTimeoutTest {
             try (exchange) {
                 var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 pages.add(JsonParser.parseString(body).getAsJsonObject().get("currentPage").getAsInt());
-                requestReceived.countDown();
                 if (recoverAfterFirstRequest && pages.size() > 1) {
                     var response = "{\"isError\":false,\"messages\":[],\"errors\":[],\"results\":[]}"
                             .getBytes(StandardCharsets.UTF_8);
@@ -146,6 +179,7 @@ class EmagApiTimeoutTest {
                     exchange.getResponseBody().write('{');
                     exchange.getResponseBody().flush();
                 }
+                responseStalled.countDown();
                 try {
                     release.await();
                 } catch (InterruptedException e) {

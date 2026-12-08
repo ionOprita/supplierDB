@@ -96,7 +96,13 @@ async function withTable(initialState, callback) {
       return state.failTasks ? { ok: false, status: 503 } : jsonResponse(state.rows);
     }
     if (url === '/app/tasks/paused?includeExpiry=true') return jsonResponse(state.paused);
-    if (url === '/app/tasks/active') return jsonResponse({ lanes: state.lanes });
+    if (url === '/app/tasks/active') {
+      return jsonResponse({
+        lanes: state.lanes,
+        stoppableTaskNames: state.stoppableTaskNames,
+        stoppingTaskNames: state.stoppingTaskNames
+      });
+    }
     throw new Error(`Unexpected URL: ${url}`);
   };
 
@@ -125,6 +131,7 @@ async function withTable(initialState, callback) {
       runUrlBuilder: taskName => `/admin/tasks/${encodeURIComponent(taskName)}/run`,
       pauseUrlBuilder: taskName => `/admin/tasks/${encodeURIComponent(taskName)}/pause`,
       resumeUrlBuilder: taskName => `/admin/tasks/${encodeURIComponent(taskName)}/resume`,
+      stopUrlBuilder: taskName => `/admin/tasks/${encodeURIComponent(taskName)}/stop`,
       refreshIntervalMs: 10_000
     });
     await setImmediate();
@@ -306,6 +313,61 @@ test('pending and tracked runs retain lane blocking and completion feedback whil
     assert.deepEqual(names(), ['Visible sibling']);
     assert.match(elements.taskActionStatus.textContent, /Manual task.*failed/);
     assert.equal(buttonFor('Visible sibling', 'task-run-button').disabled, false);
+  });
+});
+
+test('only the stoppable task gets icon controls and can stop an active run', async () => {
+  const taskName = 'Fetch new orders from eMAG and update GMV in DB';
+  const taskNames = [taskName, 'Other eMAG task'];
+  await withTable({
+    rows: taskNames.map(name => ({ name })),
+    lanes: [lane('emagApiLane', taskNames)],
+    stoppableTaskNames: [taskName],
+    onPost(url) {
+      if (url.endsWith('/run')) {
+        this.lanes = [lane('emagApiLane', taskNames, taskName)];
+        this.rows[0] = { name: taskName, started };
+      } else if (url.endsWith('/stop')) {
+        this.stoppingTaskNames = [taskName];
+      } else {
+        assert.fail(`Unexpected action: ${url}`);
+      }
+      return { status: 202, text: async () => '' };
+    }
+  }, async ({ elements, state, requests, buttonFor, autoRefresh }) => {
+    const runButton = buttonFor(taskName, 'task-run-button');
+    const pauseButton = buttonFor(taskName, 'task-pause-button');
+    const stopButton = () => buttonFor(taskName, 'task-stop-button');
+    for (const [button, label] of [[runButton, 'Run'], [pauseButton, 'Pause for 1 hour'], [stopButton(), 'Stop']]) {
+      assert.equal(button.attributes.get('aria-label'), label);
+      assert.equal(button.textContent, '');
+      assert.equal(button.classes.has('task-action-icon'), true);
+    }
+    assert.equal(stopButton().disabled, true);
+    assert.equal(buttonFor('Other eMAG task', 'task-stop-button'), undefined);
+    assert.equal(buttonFor('Other eMAG task', 'task-run-button').textContent, 'Run');
+    assert.equal(buttonFor('Other eMAG task', 'task-pause-button').textContent, 'Pause for 1 hour');
+
+    await runButton.fire('click');
+    assert.equal(buttonFor(taskName, 'task-run-button').disabled, true);
+    assert.equal(stopButton().disabled, false);
+    await stopButton().fire('click');
+    assert.deepEqual(requests.filter(request => request.method === 'POST').map(request => request.url), [
+      `/admin/tasks/${encodeURIComponent(taskName)}/run`, `/admin/tasks/${encodeURIComponent(taskName)}/stop`
+    ]);
+    assert.equal(stopButton().disabled, true);
+    assert.match(elements.tasksBody.rows[0].cells[2].textContent, /^STOPPING/);
+    assert.match(elements.taskActionStatus.textContent, /Stop requested/);
+
+    state.rows[0] = { name: taskName, started, terminated, error: 'Stopped on request.' };
+    state.lanes = [lane('emagApiLane', taskNames)];
+    state.stoppingTaskNames = [];
+    await autoRefresh();
+    assert.equal(stopButton().disabled, true);
+    assert.equal(buttonFor(taskName, 'task-run-button').disabled, false);
+    assert.equal(elements.tasksBody.rows[0].cells[2].textContent, 'STOPPED');
+    assert.match(elements.taskActionStatus.textContent, /was stopped/);
+    assert.equal(elements.taskActionStatus.classes.has('is-error'), false);
   });
 });
 

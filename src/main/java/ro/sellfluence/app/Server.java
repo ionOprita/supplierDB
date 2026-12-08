@@ -238,7 +238,11 @@ public class Server {
     public record CategorySaveError(String error) {
     }
 
-    public record TaskSchedulerStatus(List<BackgroundJob.LaneStatus> lanes) {
+    public record TaskSchedulerStatus(
+            List<BackgroundJob.LaneStatus> lanes,
+            List<String> stoppableTaskNames,
+            List<String> stoppingTaskNames
+    ) {
     }
 
     public record TaskRunResponse(
@@ -443,6 +447,7 @@ public class Server {
         });
         app.post("/admin/tasks/{taskName}/pause", ctx -> setTaskPaused(ctx, backgroundJob, true));
         app.post("/admin/tasks/{taskName}/resume", ctx -> setTaskPaused(ctx, backgroundJob, false));
+        app.post("/admin/tasks/{taskName}/stop", ctx -> stopTask(ctx, backgroundJob));
         ServerLogFiles supervisorLogFiles = new ServerLogFiles(serverLogDirectory());
         ServerLogFiles applicationLogFiles = new ServerLogFiles(Logs.logPath);
         app.get("/admin/logs", ctx -> renderLogsPage(ctx, supervisorLogFiles, applicationLogFiles));
@@ -522,6 +527,30 @@ public class Server {
         switch (backgroundJob.setTaskPaused(taskName, paused)) {
             case UPDATED -> ctx.status(204);
             case UNKNOWN_TASK -> ctx.status(404).result("Unknown task: " + taskName);
+        }
+    }
+
+    private static void stopTask(Context ctx, BackgroundJob backgroundJob) {
+        var taskName = ctx.pathParam("taskName");
+        var currentUser = resolveCurrentUser(ctx);
+        if (currentUser == null || currentUser.role() != admin) {
+            ctx.status(FORBIDDEN).json(new TaskRunResponse(
+                    "FORBIDDEN", "Your session has expired or you are not allowed to stop tasks. Please sign in again.",
+                    taskName, null
+            ));
+            return;
+        }
+
+        switch (backgroundJob.requestStop(taskName)) {
+            case ACCEPTED -> ctx.status(202).json(new TaskRunResponse(
+                    "ACCEPTED", "Stop requested for task \"" + taskName + "\".", taskName, null
+            ));
+            case NOT_RUNNING -> ctx.status(409).json(new TaskRunResponse(
+                    "NOT_RUNNING", "Task \"" + taskName + "\" has no run that can be stopped.", taskName, null
+            ));
+            case UNKNOWN_TASK -> ctx.status(404).json(new TaskRunResponse(
+                    "UNKNOWN_TASK", "Stop is unavailable for task \"" + taskName + "\".", taskName, null
+            ));
         }
     }
 
@@ -1397,7 +1426,9 @@ public class Server {
         app.get("/app/tasks/coverage", ctx -> serveTaskHistory(ctx, api, true));
         app.get("/app/tasks/active", ctx -> {
             ctx.header("Cache-Control", "no-store");
-            ctx.json(new TaskSchedulerStatus(backgroundJob.laneStatuses()));
+            ctx.json(new TaskSchedulerStatus(
+                    backgroundJob.laneStatuses(), backgroundJob.stoppableTaskNames(), backgroundJob.stoppingTaskNames()
+            ));
         });
         app.get("/app/tasks/paused", ctx -> {
             ctx.header("Cache-Control", "no-store");

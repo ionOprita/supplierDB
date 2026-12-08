@@ -1,5 +1,6 @@
 package ro.sellfluence.apphelper;
 
+import org.jspecify.annotations.Nullable;
 import ro.sellfluence.db.EmagFetchLog;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.emagapi.EmagAccounts;
@@ -64,7 +65,12 @@ public class FetchEmagAPI {
      * @param mirrorDB to which to store the orders.
      */
     public static boolean fetchNewOrders(EmagMirrorDB mirrorDB) {
+        return fetchNewOrders(mirrorDB, null);
+    }
+
+    static boolean fetchNewOrders(EmagMirrorDB mirrorDB, @Nullable Runnable stopCheckpoint) {
         for (UserPassword emagAccount : EmagAccounts.getAccounts(mirrorDB)) {
+            checkStop(stopCheckpoint);
             try {
                 var startOfFetch = LocalDateTime.now();
                 LocalDateTime lastFetchTime;
@@ -78,7 +84,10 @@ public class FetchEmagAPI {
                     lastFetchTime = startOfFetch.minusMonths(2);
                 }
                 System.out.printf("%s since %s.%n", alias, lastFetchTime);
-                transferOrdersToDatabase(emagAccount, mirrorDB, lastFetchTime, null, null, null, List.of(1, 2, 3, 4), null);
+                transferOrdersToDatabase(emagAccount, mirrorDB, lastFetchTime, null, null, null,
+                        List.of(1, 2, 3, 4), null, stopCheckpoint);
+                // Advance the watermark only after all order transactions for this account have committed.
+                checkStop(stopCheckpoint);
                 mirrorDB.saveLastFetchTime(alias, startOfFetch);
             } catch (IOException | InterruptedException | SQLException e) {
                 throw new RuntimeException(e);
@@ -236,20 +245,35 @@ public class FetchEmagAPI {
     }
 
     private static int transferOrdersToDatabase(UserPassword account, EmagMirrorDB mirrorDB, LocalDateTime createdAfter, LocalDateTime createdBefore, LocalDateTime modifiedAfter, LocalDateTime modifiedBefore, List<Integer> statusList, String orderId) throws IOException, InterruptedException {
-        var orders = readFromEmag(account, createdAfter, createdBefore, modifiedAfter, modifiedBefore, statusList, orderId);
+        return transferOrdersToDatabase(account, mirrorDB, createdAfter, createdBefore, modifiedAfter,
+                modifiedBefore, statusList, orderId, null);
+    }
+
+    private static int transferOrdersToDatabase(UserPassword account, EmagMirrorDB mirrorDB,
+                                                LocalDateTime createdAfter, LocalDateTime createdBefore,
+                                                LocalDateTime modifiedAfter, LocalDateTime modifiedBefore,
+                                                List<Integer> statusList, String orderId,
+                                                @Nullable Runnable stopCheckpoint) throws IOException, InterruptedException {
+        var orders = readFromEmag(account, createdAfter, createdBefore, modifiedAfter, modifiedBefore,
+                statusList, orderId, stopCheckpoint);
         if (orders != null) {
-            orders.forEach(orderResult ->
-                    {
-                        try {
-                            mirrorDB.addOrder(orderResult, account.getUsername());
-                        } catch (SQLException e) {
-                            throw new RuntimeException("Error inserting order " + orderResult, e);
-                        }
-                    }
-            );
+            for (var orderResult : orders) {
+                checkStop(stopCheckpoint);
+                try {
+                    mirrorDB.addOrder(orderResult, account.getUsername());
+                } catch (SQLException e) {
+                    throw new RuntimeException("Error inserting order " + orderResult, e);
+                }
+            }
             return orders.size();
         }
         return 0;
+    }
+
+    private static void checkStop(@Nullable Runnable stopCheckpoint) {
+        if (stopCheckpoint != null) {
+            stopCheckpoint.run();
+        }
     }
 
     private static int transferRMAsToDatabase(UserPassword account, EmagMirrorDB mirrorDB, LocalDateTime startTime, LocalDateTime endTime) throws IOException, InterruptedException {
@@ -269,7 +293,10 @@ public class FetchEmagAPI {
         return 0;
     }
 
-    private static List<OrderResult> readFromEmag(UserPassword emagCredentials, LocalDateTime createdAfter, LocalDateTime createdBefore, LocalDateTime modifiedAfter, LocalDateTime modifiedBefore, List<Integer> statusList, String id) throws IOException, InterruptedException {
+    private static List<OrderResult> readFromEmag(UserPassword emagCredentials, LocalDateTime createdAfter,
+                                                  LocalDateTime createdBefore, LocalDateTime modifiedAfter,
+                                                  LocalDateTime modifiedBefore, List<Integer> statusList, String id,
+                                                  @Nullable Runnable stopCheckpoint) throws IOException, InterruptedException {
         var emag = new EmagApi(emagCredentials);
         var filter = new HashMap<String, Object>();
         filter.put("itemsPerPage", 300);
@@ -279,7 +306,7 @@ public class FetchEmagAPI {
         if (modifiedBefore != null) filter.put("modifiedBefore", modifiedBefore);
         if (statusList != null) filter.put("status", statusList);
         if (id != null) filter.put("id", id);
-        return emag.readRequest("order", filter, null, OrderResult.class);
+        return emag.readRequest("order", filter, null, OrderResult.class, stopCheckpoint);
     }
 
     private static List<RMAResult> readRMAFromEmag(UserPassword emagCredentials, LocalDateTime startTime, LocalDateTime endTime) throws IOException, InterruptedException {
