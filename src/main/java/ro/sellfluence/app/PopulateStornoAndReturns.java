@@ -1,6 +1,5 @@
 package ro.sellfluence.app;
 
-import org.jspecify.annotations.NonNull;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.ProductTable;
 import ro.sellfluence.googleapi.SheetsAPI;
@@ -12,7 +11,6 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.time.YearMonth;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -195,34 +193,41 @@ public class PopulateStornoAndReturns {
     }
 
     public static void updateSpreadsheets(EmagMirrorDB mirrorDB) throws SQLException {
+        updateSpreadsheets(mirrorDB, () -> {});
+    }
+
+    public static void updateSpreadsheets(EmagMirrorDB mirrorDB, Runnable checkpoint) throws SQLException {
+        checkpoint.run();
         var sheet = SheetsAPI.getSpreadSheetByName(defaultGoogleApp, spreadSheetName);
         if (sheet == null) {
             throw new RuntimeException("Could not find the spreadsheet %s.".formatted(spreadSheetName));
         }
         logger.log(INFO, "Updating spreadsheet %s with name %s".formatted(sheet.getSpreadSheetId(), sheet.getSpreadSheetName()));
+        checkpoint.run();
         var vendors = mirrorDB.readVendorCompanies();
+        checkpoint.run();
         var products = mirrorDB.readProducts().stream().sorted(ProductTable.ProductInfo.nameComparator).toList();
-        YearMonth month = YearMonth.now();
-        updateProductColumns(sheet, stornoSheetName, products, vendors, hasProductRetrasColumns);
-        updateProductColumns(sheet, returnsSheetName, products, vendors, withoutProductRetras);
-        updateProductColumns(sheet, percentStornoSheetName, products, vendors, withoutProductRetras);
-        updateProductColumns(sheet, percentReturnSheetName, products, vendors, withoutProductRetras);
-        while (month.getYear() >= 2024) {
+        var lastMonth = YearMonth.now();
+        var stornoCounts = new ArrayList<Map<String, Integer>>();
+        var returnCounts = new ArrayList<Map<String, Integer>>();
+        var stornoRates = new ArrayList<Map<String, Double>>();
+        var returnRates = new ArrayList<Map<String, Double>>();
+        for (var month = YearMonth.of(2024, 1); !month.isAfter(lastMonth); month = month.plusMonths(1)) {
+            checkpoint.run();
             Map<String, Integer> orderByPNK = mirrorDB.countOrdersByMonth(month);
+            checkpoint.run();
             Map<String, Integer> stornoByPNK = mirrorDB.countStornoByMonth(month);
+            checkpoint.run();
             Map<String, Integer> returnByPNK = mirrorDB.countReturnByMonth(month);
-            Map<String, Double> percentStornoByPNK = computePercent(stornoByPNK, orderByPNK);
-            Map<String, Double> percentReturnByPNK = computePercent(returnByPNK, orderByPNK);
-            logger.log(INFO, "--- Update Percentage Storno for month %s ------------------------".formatted(month));
-            updateSheet(sheet, percentStornoSheetName, month, products, percentStornoByPNK, withoutProductRetras);
-            logger.log(INFO, "--- Update Percentage Returns for month %s ------------------------".formatted(month));
-            updateSheet(sheet, percentReturnSheetName, month, products, percentReturnByPNK, withoutProductRetras);
-            logger.log(INFO, "--- Update Storno for month %s --------------------------".formatted(month));
-            updateSheet(sheet, stornoSheetName, month, products, stornoByPNK, hasProductRetrasColumns);
-            logger.log(INFO, "--- Update Returns for month %s ------------------------".formatted(month));
-            updateSheet(sheet, returnsSheetName, month, products, returnByPNK, withoutProductRetras);
-            month = month.minusMonths(1);
+            stornoCounts.add(stornoByPNK);
+            returnCounts.add(returnByPNK);
+            stornoRates.add(computePercent(stornoByPNK, orderByPNK));
+            returnRates.add(computePercent(returnByPNK, orderByPNK));
         }
+        updateMonthlySheet(sheet, stornoSheetName, products, vendors, hasProductRetrasColumns, stornoCounts, checkpoint);
+        updateMonthlySheet(sheet, returnsSheetName, products, vendors, withoutProductRetras, returnCounts, checkpoint);
+        updateMonthlySheet(sheet, percentStornoSheetName, products, vendors, withoutProductRetras, stornoRates, checkpoint);
+        updateMonthlySheet(sheet, percentReturnSheetName, products, vendors, withoutProductRetras, returnRates, checkpoint);
     }
 
     private static Map<String, Double> computePercent(Map<String, Integer> partByPNK, Map<String, Integer> totalByPNK) {
@@ -236,12 +241,27 @@ public class PopulateStornoAndReturns {
         return result;
     }
 
-    private static void updateProductColumns(SheetsAPI sheet, String sheetName, List<ProductTable.ProductInfo> products, Map<UUID, String> vendors, int productColumns) {
+    private static void updateMonthlySheet(SheetsAPI sheet, String sheetName, List<ProductTable.ProductInfo> products,
+                                           Map<UUID, String> vendors, int productColumns,
+                                           List<? extends Map<String, ?>> monthlyValues, Runnable checkpoint) {
+        var rows = monthlySheetRows(products, vendors, productColumns, monthlyValues, checkpoint);
+        var lastColumn = toColumnName(productColumns + monthlyValues.size());
+        var lastRow = firstDataRow + rows.size() - 1;
+        checkpoint.run();
+        logger.log(INFO, "Updating monthly report on tab %s".formatted(sheetName));
+        // Update identifiers and statistics together so a product reorder cannot mislabel old values.
+        sheet.updateRange("'%s'!A%d:%s%d".formatted(sheetName, firstDataRow, lastColumn, lastRow), rows);
+    }
+
+    static List<List<Object>> monthlySheetRows(List<ProductTable.ProductInfo> products, Map<UUID, String> vendors,
+                                               int productColumns, List<? extends Map<String, ?>> monthlyValues,
+                                               Runnable checkpoint) {
         int lineCount = 0;
-        var rows = new ArrayList<List<Object>>();
+        var rows = new ArrayList<List<Object>>(products.size());
         for (var product : products) {
+            checkpoint.run();
             lineCount++;
-            List<Object> row = new ArrayList<>();
+            List<Object> row = new ArrayList<>(productColumns + monthlyValues.size());
             row.add(lineCount);
             row.add(product.name());
             row.add(nullToEmpty(vendors.get(product.vendor())));
@@ -250,32 +270,12 @@ public class PopulateStornoAndReturns {
             if (productColumns > 5) {
                 row.add(product.retracted());
             }
+            for (var values : monthlyValues) {
+                var value = values.get(product.pnk());
+                row.add(value != null ? value : "");
+            }
             rows.add(row);
         }
-        var lastColumn = productColumns > 5 ? "F" : "E";
-        sheet.updateRange("'%s'!%s%d:%s%d".formatted(sheetName, "A", firstDataRow, lastColumn, firstDataRow + rows.size() - 1), rows);
-    }
-
-    private static <T> void updateSheet(SheetsAPI sheet, final String sheetName, YearMonth month, @NonNull List<ProductTable.ProductInfo> products, @NonNull final Map<String, T> valuesByPNK, int productColumns) {
-        var columnIdentifier = toColumnName((int) YearMonth.of(2023, 12).minusMonths(productColumns).until(month, ChronoUnit.MONTHS));
-        var columnData = new ArrayList<T>();
-        for (var product : products) {
-            var pnk = product.pnk();
-            var count = valuesByPNK.get(pnk);
-            // Detect first valid row.
-            columnData.add(count);
-        }
-        updateSheetColumn(sheet, sheetName, columnData, columnIdentifier);
-    }
-
-    private static <T> void updateSheetColumn(SheetsAPI sheet, String sheetName, ArrayList<T> columnData, String columnIdentifier) {
-        var values = columnData.stream().map(it -> {
-            var o = it != null ? (Object) it : (Object) "";
-            return List.of(o);
-        }).toList();
-        sheet.updateRange(
-                "'%s'!%s%d:%s%d".formatted(sheetName, columnIdentifier, firstDataRow, columnIdentifier, firstDataRow + columnData.size() - 1),
-                values
-        );
+        return rows;
     }
 }

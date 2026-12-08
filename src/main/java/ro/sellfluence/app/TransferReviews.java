@@ -42,29 +42,43 @@ public final class TransferReviews {
     }
 
     public static void transferReviews(EmagMirrorDB db, Clock clock) throws SQLException {
+        transferReviews(db, clock, () -> {});
+    }
+
+    public static void transferReviews(EmagMirrorDB db, Clock clock, Runnable checkpoint) throws SQLException {
         Objects.requireNonNull(db, "db");
         Objects.requireNonNull(clock, "clock");
+        checkpoint.run();
         LocalDate extractionDate = LocalDate.now(clock);
         List<ExportReview> reviews = db.readReviewExportRows();
-        List<List<CellData>> rows = toSheetRows(reviews, extractionDate);
+        List<List<CellData>> rows = toSheetRows(reviews, extractionDate, checkpoint);
 
+        checkpoint.run();
         var sheet = SheetsAPI.getSpreadSheetByName(defaultGoogleApp, SPREADSHEET_NAME);
         if (sheet == null) {
             throw new IllegalStateException("Could not find the spreadsheet " + SPREADSHEET_NAME);
         }
+        checkpoint.run();
         if (sheet.getSheetId(TAB_NAME) == null) {
             throw new IllegalStateException("Could not find tab " + TAB_NAME + " in " + SPREADSHEET_NAME);
         }
+        checkpoint.run();
         sheet.replaceCellValuesFrom(TAB_NAME, FIRST_DATA_ROW, FIRST_DATA_COLUMN, rows, DATE_FORMATS);
         logger.info(() -> "Transferred " + rows.size() + " review rows to " + SPREADSHEET_NAME + " / " + TAB_NAME);
     }
 
     /** Package-private to verify column order and value types without a live Google Sheets connection. */
     static List<List<CellData>> toSheetRows(List<ExportReview> reviews, LocalDate extractionDate) {
+        return toSheetRows(reviews, extractionDate, () -> {});
+    }
+
+    private static List<List<CellData>> toSheetRows(List<ExportReview> reviews, LocalDate extractionDate,
+                                                   Runnable checkpoint) {
         Objects.requireNonNull(reviews, "reviews");
         Objects.requireNonNull(extractionDate, "extractionDate");
         var rows = new ArrayList<List<CellData>>(reviews.size());
         for (var review : reviews) {
+            checkpoint.run();
             var created = parseEmagDateTime(review.created(), "created", review.reviewId());
             var published = parseEmagDateTime(review.published(), "published", review.reviewId());
             rows.add(List.of(

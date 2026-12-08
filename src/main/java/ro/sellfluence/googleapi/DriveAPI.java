@@ -117,6 +117,7 @@ public class DriveAPI {
         var matches = new HashSet<String>();
         String pageToken = null;
         do {
+            GoogleApiCancellation.check();
             var page = drive.files().list().setQ(query).setCorpora("allDrives")
                     .setIncludeItemsFromAllDrives(true).setSupportsAllDrives(true)
                     .setFields("nextPageToken,incompleteSearch,files(id,name,trashed)")

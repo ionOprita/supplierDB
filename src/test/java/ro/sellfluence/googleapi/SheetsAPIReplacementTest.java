@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -185,6 +186,58 @@ class SheetsAPIReplacementTest {
         assertEquals(1, fixture.requests(request -> request.getDeleteSheet() != null).size());
         assertNull(fixture.helper);
         assertEquals(List.of(5_000L, 10_000L, 20_000L, 40_000L), fixture.retryWaits());
+    }
+
+    @Test
+    void stoppingAfterTheFirstStagingBatchLeavesTheDestinationUntouchedAndDeletesTheHelper() {
+        var fixture = new Fixture(5, 4);
+        var stopped = new IllegalStateException("Stop requested");
+
+        var failure = assertThrows(IllegalStateException.class, () -> GoogleApiCancellation.callWithCheckpoint(
+                () -> {
+                    if (!fixture.requests(request -> request.getUpdateCells() != null).isEmpty()) throw stopped;
+                },
+                () -> {
+                    fixture.api.replaceCellValuesFrom(TARGET_TITLE, 3, 2, largeRows(), Map.of());
+                    return null;
+                }));
+
+        assertSame(stopped, failure);
+        assertEquals(1, fixture.requests(request -> request.getUpdateCells() != null).size());
+        assertTrue(fixture.destinationBatches().isEmpty());
+        var helper = fixture.requests(request -> request.getAddSheet() != null).getFirst().getAddSheet().getProperties();
+        assertTrue(helper.getHidden());
+        var deletion = fixture.requests(request -> request.getDeleteSheet() != null);
+        assertEquals(1, deletion.size());
+        assertEquals(helper.getSheetId(), deletion.getFirst().getDeleteSheet().getSheetId());
+        assertNull(fixture.helper);
+    }
+
+    @Test
+    void stoppingDuringAStagingRetryDelaySkipsTheRetryAndDeletesTheHelper() {
+        var fixture = new Fixture(5, 4);
+        fixture.uploadFailures = 1;
+        var stopped = new IllegalStateException("Stop requested");
+        var retryWaitPositions = new ArrayList<Integer>();
+
+        var failure = assertThrows(IllegalStateException.class, () -> GoogleApiCancellation.callWithCheckpoint(
+                () -> {
+                    if (fixture.requests(request -> request.getUpdateCells() != null).isEmpty()) return;
+                    retryWaitPositions.add(fixture.waits.size());
+                    if (retryWaitPositions.size() == 2) throw stopped;
+                },
+                () -> {
+                    fixture.api.replaceCellValuesFrom(TARGET_TITLE, 3, 2, largeRows(), Map.of());
+                    return null;
+                }));
+
+        assertSame(stopped, failure);
+        assertEquals(1, fixture.requests(request -> request.getUpdateCells() != null).size());
+        assertTrue(fixture.destinationBatches().isEmpty());
+        assertNull(fixture.helper);
+        var retryWaits = fixture.waits.subList(retryWaitPositions.getFirst(), retryWaitPositions.getLast());
+        assertEquals(1, retryWaits.size());
+        assertTrue(retryWaits.getFirst() > 0 && retryWaits.getFirst() < 5_000L);
     }
 
     @Test

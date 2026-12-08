@@ -38,19 +38,27 @@ public final class ImportProfitCalculatorReplacementRates {
     public static void main(String[] args) throws SQLException, IOException {
         var arguments = new Arguments(args);
         var capturedAt = Instant.now();
-        var rates = readRates();
+        var rates = readRates(() -> {});
         var db = EmagMirrorDB.getEmagMirrorDB(arguments.getOption(databaseOptionName, defaultDatabase));
         save(db, rates, capturedAt);
     }
 
     public static int refresh(EmagMirrorDB db, Clock clock) throws SQLException {
-        Objects.requireNonNull(db, "db");
-        var capturedAt = clock.instant();
-        return save(db, readRates(), capturedAt);
+        return refresh(db, clock, () -> {});
     }
 
-    private static Map<String, BigDecimal> readRates() {
+    public static int refresh(EmagMirrorDB db, Clock clock, Runnable stopCheckpoint) throws SQLException {
+        Objects.requireNonNull(db, "db");
+        var capturedAt = clock.instant();
+        var rates = readRates(stopCheckpoint);
+        stopCheckpoint.run();
+        return save(db, rates, capturedAt);
+    }
+
+    private static Map<String, BigDecimal> readRates(Runnable stopCheckpoint) {
+        stopCheckpoint.run();
         var sheet = SheetsAPI.getSpreadSheetByName(defaultGoogleApp, spreadsheetName);
+        stopCheckpoint.run();
         if (sheet == null) throw new IllegalStateException("Could not find spreadsheet " + spreadsheetName);
         var grid = sheet.getSheetGrids().stream()
                 .filter(tab -> tab.title().equals(sheetName))
@@ -58,7 +66,10 @@ public final class ImportProfitCalculatorReplacementRates {
         if (grid.rows() < firstDataRow || grid.columns() < rateColumn) {
             throw new IllegalStateException("The central replacement-rate tab has unexpected bounds.");
         }
-        return parse(sheet.getBoundedValues(sheetName, firstDataRow, grid.rows(), pnkColumn, rateColumn, false));
+        stopCheckpoint.run();
+        var rows = sheet.getBoundedValues(sheetName, firstDataRow, grid.rows(), pnkColumn, rateColumn, false);
+        stopCheckpoint.run();
+        return parse(rows);
     }
 
     private static int save(EmagMirrorDB db, Map<String, BigDecimal> rates, Instant capturedAt) throws SQLException {

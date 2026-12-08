@@ -398,22 +398,33 @@ public class SheetsAPI {
     }
 
     public List<String> getColumn(String sheetName, String columnName) {
+        return getColumnValues(sheetName, columnName, "FORMATTED_VALUE").stream().map(o -> (String) o).toList();
+    }
+
+    /** Reads column values without applying spreadsheet display formatting to numbers. */
+    public List<Object> getUnformattedColumn(String sheetName, String columnName) {
+        return getColumnValues(sheetName, columnName, UNFORMATTED_VALUE);
+    }
+
+    private List<Object> getColumnValues(String sheetName, String columnName, String valueRenderOption) {
         try {
             var range = "'%1$s'!%2$s:%2$s".formatted(sheetName.replace("'", "''"), columnName);
-            var command = getSheetsService().spreadsheets().values().get(spreadSheetId, range).setMajorDimension(COLUMNS);
+            var command = getSheetsService().spreadsheets().values().get(spreadSheetId, range)
+                    .setMajorDimension(COLUMNS).setValueRenderOption(valueRenderOption);
             var response = repeatCellRequest(
                     5,
                     "getColumn(%s,%s)".formatted(sheetName, columnName),
                     command::execute
             );
-            if (response.getValues() == null || response.getValues().isEmpty()) {
-                return List.of();
-            }
-            var result = response.getValues().getFirst();
-            return result.stream().map(o -> (String) o).toList();
+            return columnValues(response);
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static List<Object> columnValues(ValueRange range) {
+        var values = range.getValues();
+        return values == null || values.isEmpty() ? List.of() : values.getFirst();
     }
 
     public List<String> getColumnInChunks(String sheetName, String columnName, int chunkSize) {
@@ -573,6 +584,7 @@ public class SheetsAPI {
 
     private static final long MAX_REPLACEMENT_BATCH_BYTES = 2_000_000;
     private static final int REPLACEMENT_READ_TIMEOUT_MILLIS = 240_000;
+    private static final long STOP_CHECK_INTERVAL_MILLIS = 250;
 
     /**
      * Replace all cell values from a starting cell through the end of a tab's grid. Cells above
@@ -671,38 +683,41 @@ public class SheetsAPI {
         // Large exports are written in bounded requests. Clear the old tail and extra columns only
         // after all replacement rows have been accepted. Formula inputs must stay on this direct
         // path: evaluating them in a helper and using PASTE_VALUES would change their meaning.
-        if (!growth.isEmpty()) {
-            updateSpreadsheet(sheets, tabName, growth);
-        }
-        int from = 0;
-        while (from < rows.size()) {
-            int to = from;
-            long batchSize = 0;
-            while (to < rows.size() && (to == from || batchSize + estimatedRowBytes(rows.get(to)) <= MAX_REPLACEMENT_BATCH_BYTES)) {
-                batchSize += estimatedRowBytes(rows.get(to));
-                to++;
+        GoogleApiCancellation.check();
+        GoogleApiCancellation.runWithoutCheckpoint(() -> {
+            if (!growth.isEmpty()) {
+                updateSpreadsheet(sheets, tabName, growth);
             }
-            pause(ThreadLocalRandom.current().nextLong(100_000, 150_001));
-            logger.log(INFO, "Writing %d rows from %d to %d in sheet %s".formatted( to - from, from, to, sheetId));
-            updateSpreadsheet(sheets, tabName, List.of(
-                    writeValues(sheetId, startRow - 1 + from, startColumn - 1, rows, from, to, width)
-            ));
-            from = to;
-        }
+            int from = 0;
+            while (from < rows.size()) {
+                int to = from;
+                long batchSize = 0;
+                while (to < rows.size() && (to == from || batchSize + estimatedRowBytes(rows.get(to)) <= MAX_REPLACEMENT_BATCH_BYTES)) {
+                    batchSize += estimatedRowBytes(rows.get(to));
+                    to++;
+                }
+                pause(ThreadLocalRandom.current().nextLong(100_000, 150_001));
+                logger.log(INFO, "Writing %d rows from %d to %d in sheet %s".formatted(to - from, from, to, sheetId));
+                updateSpreadsheet(sheets, tabName, List.of(
+                        writeValues(sheetId, startRow - 1 + from, startColumn - 1, rows, from, to, width)
+                ));
+                from = to;
+            }
 
-        var finish = new ArrayList<Request>();
-        int firstTailRow = startRow - 1 + rows.size();
-        if (firstTailRow < gridRows) {
-            finish.add(clearValues(sheetId, firstTailRow, null, startColumn - 1, null));
-        }
-        int firstExtraColumn = startColumn - 1 + width;
-        if (!rows.isEmpty() && firstExtraColumn < gridColumns) {
-            finish.add(clearValues(sheetId, startRow - 1, firstTailRow, firstExtraColumn, null));
-        }
-        finish.addAll(dateFormats(sheetId, startRow - 1, rows.size(), dateColumnFormats));
-        if (!finish.isEmpty()) {
-            updateSpreadsheet(sheets, tabName, finish);
-        }
+            var finish = new ArrayList<Request>();
+            int firstTailRow = startRow - 1 + rows.size();
+            if (firstTailRow < gridRows) {
+                finish.add(clearValues(sheetId, firstTailRow, null, startColumn - 1, null));
+            }
+            int firstExtraColumn = startColumn - 1 + width;
+            if (!rows.isEmpty() && firstExtraColumn < gridColumns) {
+                finish.add(clearValues(sheetId, startRow - 1, firstTailRow, firstExtraColumn, null));
+            }
+            finish.addAll(dateFormats(sheetId, startRow - 1, rows.size(), dateColumnFormats));
+            if (!finish.isEmpty()) {
+                updateSpreadsheet(sheets, tabName, finish);
+            }
+        });
     }
 
     private void updateSpreadsheet(Sheets sheets, String tabName, List<Request> requests) {
@@ -775,17 +790,18 @@ public class SheetsAPI {
                     .setPasteType("PASTE_VALUES").setPasteOrientation("NORMAL")));
             requests.addAll(dateFormats(sheetId, startRow - 1, rows.size(), dateColumnFormats));
             pause(1_000);
+            GoogleApiCancellation.check();
             copyStarted = true;
             long started = System.nanoTime();
             logger.log(INFO, "Copying all %d staged rows to %s!%s in one batch"
                     .formatted(rows.size(), spreadSheetName, tabName));
-            updateSpreadsheet(sheets, tabName, requests);
+            GoogleApiCancellation.runWithoutCheckpoint(() -> updateSpreadsheet(sheets, tabName, requests));
             copyConfirmed = true;
             logger.log(INFO, "Copied %d rows to %s!%s in %d ms"
                     .formatted(rows.size(), spreadSheetName, tabName, (System.nanoTime() - started) / 1_000_000));
         } finally {
             if (!copyStarted || copyConfirmed) {
-                cleanupHelper(sheets, helper);
+                GoogleApiCancellation.runWithoutCheckpoint(() -> cleanupHelper(sheets, helper));
             } else {
                 logger.log(WARNING, "Copy to %s!%s could not be confirmed. Retaining hidden helper %s (%d) in %s"
                         .formatted(spreadSheetName, tabName, helper.getTitle(), helperId, spreadSheetId));
@@ -870,7 +886,17 @@ public class SheetsAPI {
 
     private void pause(long millis) {
         try {
-            sleeper.sleep(millis);
+            var checkpoint = GoogleApiCancellation.currentCheckpoint();
+            if (checkpoint == null) {
+                sleeper.sleep(millis);
+                return;
+            }
+            while (millis > 0) {
+                checkpoint.run();
+                var interval = Math.min(millis, STOP_CHECK_INTERVAL_MILLIS);
+                sleeper.sleep(interval);
+                millis -= interval;
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RuntimeException("Interrupted while waiting to access Google Sheets", e);
@@ -1109,6 +1135,7 @@ public class SheetsAPI {
         var retryDelay = 5_000;
         T result = null;
         while (retryCount > 0) {
+            GoogleApiCancellation.check();
             try {
                 var t0 = System.currentTimeMillis();
                 result = caller.execute();
@@ -1288,17 +1315,12 @@ public class SheetsAPI {
         var result = response.getValueRanges();
         var rows = new ArrayList<List<Object>>();
         if (result != null && result.size() == columns.length) {
-            var maxColumn = columns.length;
-            int[] columnSizes = result.stream().mapToInt(valueRange -> valueRange.getValues().getFirst().size()).toArray();
-            var maxRow = Arrays.stream(columnSizes).max().getAsInt();
+            var columnData = result.stream().map(SheetsAPI::columnValues).toList();
+            var maxRow = columnData.stream().mapToInt(List::size).max().orElse(0);
             for (int rowNumber = 0; rowNumber < maxRow; rowNumber++) {
-                var row = new ArrayList<>();
-                for (int columnNumber = 0; columnNumber < maxColumn; columnNumber++) {
-                    if (rowNumber < columnSizes[columnNumber]) {
-                        row.add(result.get(columnNumber).getValues().getFirst().get(rowNumber));
-                    } else {
-                        row.add(0);
-                    }
+                var row = new ArrayList<>(columns.length);
+                for (var column : columnData) {
+                    row.add(rowNumber < column.size() ? column.get(rowNumber) : 0);
                 }
                 rows.add(row);
             }

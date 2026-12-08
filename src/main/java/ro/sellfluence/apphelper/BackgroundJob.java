@@ -12,6 +12,7 @@ import ro.sellfluence.db.Task;
 import ro.sellfluence.emagdashboard.AdsPartialFailureException;
 import ro.sellfluence.emagdashboard.FetchAds;
 import ro.sellfluence.emagdashboard.FetchOffers;
+import ro.sellfluence.googleapi.GoogleApiCancellation;
 import ro.sellfluence.support.Logs;
 import ro.sellfluence.tracking.ImportTrackingProviders;
 import ro.sellfluence.tracking.ImportTrackingRunner;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -293,44 +295,43 @@ public class BackgroundJob {
                 "Refresh import shipment tracking", "importTrackingLane", executeHourly, runAlways,
                 () -> ImportTrackingRunner.run(db.importTracking(), new ImportTrackingProviders())
         ));
-        definitions.add(transferReviewsTask(() -> TransferReviews.transferReviews(db, clock)));
-        definitions.add(new TaskDefinition(
-                "Populate products from sheets", googleApiLane, executeHourly, runAlways,
-                () -> PopulateProductsTableFromSheets.updateProductTable(db)
-        ));
+        definitions.addAll(googleApiTaskDefinitions(db, clock));
         definitions.addAll(emagApiTaskDefinitions(db));
-        definitions.add(new TaskDefinition(
-                "Update employee sheet tabs in product table",
-                googleApiLane,
-                executeHourly,
-                executeHourly,
-                runAlways,
-                null,
-                () -> UpdateProductEmployeeSheetTabsFromSheets.updateEmployeeSheetTabs(db)
-        ));
-        definitions.add(new TaskDefinition(
-                "Transfer to storno and return sheets", googleApiLane, executeHourly, runAlways,
-                () -> {
-                    db.updateStornoTable();
-                    PopulateStornoAndReturns.updateSpreadsheets(db);
-                }
-        ));
-        definitions.add(new TaskDefinition(
-                "Import profit calculator replacement rates", googleApiLane, executeDaily, executeHourly, runAlways, null,
-                () -> ImportProfitCalculatorReplacementRates.refresh(db, clock)
-        ));
-        definitions.add(new TaskDefinition(
-                "Transfer to order and GMV sheets for 2026", googleApiLane, executeHourly, runAlways,
-                () -> new PopulateDateComenziFromDB(2026).updateSpreadsheets(db)
-        ));
-        definitions.add(new TaskDefinition(
-                "Transfer to employee sheet", googleApiLane, executeHourly, runOnlyOutOfOfficeHours,
-                () -> UpdateEmployeeSheetsFromDB.updateSheets(db)
-        ));
 
         definitions.add(reviewsTask(() -> FetchReviews.fetchReviews(db, clock)));
         definitions.addAll(dashboardTaskDefinitions(db, clock, dashboardAliases));
         return List.copyOf(definitions);
+    }
+
+    static List<TaskDefinition> googleApiTaskDefinitions(EmagMirrorDB db, Clock clock) {
+        return List.of(
+                googleApiTask("Transfer product reviews to Google Sheets", executeDaily, runOnlyInTheMorning,
+                        checkpoint -> TransferReviews.transferReviews(db, clock, checkpoint)),
+                googleApiTask("Populate products from sheets", executeHourly, runAlways,
+                        checkpoint -> PopulateProductsTableFromSheets.updateProductTable(db, checkpoint)),
+                googleApiTask("Update employee sheet tabs in product table", executeHourly, runAlways,
+                        checkpoint -> UpdateProductEmployeeSheetTabsFromSheets.updateEmployeeSheetTabs(db, checkpoint)),
+                googleApiTask("Transfer to storno and return sheets", executeHourly, runAlways, checkpoint -> {
+                    db.updateStornoTable();
+                    checkpoint.run();
+                    PopulateStornoAndReturns.updateSpreadsheets(db, checkpoint);
+                }),
+                googleApiTask("Import profit calculator replacement rates", executeDaily, runAlways,
+                        checkpoint -> ImportProfitCalculatorReplacementRates.refresh(db, clock, checkpoint)),
+                googleApiTask("Transfer to order and GMV sheets for 2026", executeHourly, runAlways,
+                        checkpoint -> new PopulateDateComenziFromDB(2026).updateSpreadsheets(db, checkpoint)),
+                googleApiTask("Transfer to employee sheet", executeHourly, runOnlyOutOfOfficeHours,
+                        checkpoint -> UpdateEmployeeSheetsFromDB.updateSheets(db, checkpoint))
+        );
+    }
+
+    private static TaskDefinition googleApiTask(String name, Duration interval,
+                                                Predicate<LocalDateTime> timePredicate, StoppableAction action) {
+        return new TaskDefinition(name, googleApiLane, interval, executeHourly, timePredicate, null, true,
+                checkpoint -> GoogleApiCancellation.callWithCheckpoint(checkpoint, () -> {
+                    action.run(checkpoint);
+                    return null;
+                }));
     }
 
     static List<TaskDefinition> emagApiTaskDefinitions(EmagMirrorDB db) {
@@ -443,18 +444,6 @@ public class BackgroundJob {
                 executeDaily,
                 executeHourly,
                 runOnlyInTheEvening,
-                null,
-                action
-        );
-    }
-
-    static TaskDefinition transferReviewsTask(CheckedAction action) {
-        return new TaskDefinition(
-                "Transfer product reviews to Google Sheets",
-                googleApiLane,
-                executeDaily,
-                executeHourly,
-                runOnlyInTheMorning,
                 null,
                 action
         );
@@ -865,7 +854,7 @@ public class BackgroundJob {
         }
     }
 
-    static final class TaskStoppedException extends RuntimeException {
+    public static final class TaskStoppedException extends CancellationException {
         private TaskStoppedException() {
             super(stoppedTaskMessage);
         }

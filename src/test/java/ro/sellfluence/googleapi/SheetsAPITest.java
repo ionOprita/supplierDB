@@ -7,6 +7,7 @@ import com.google.api.services.sheets.v4.Sheets;
 import com.google.api.services.sheets.v4.model.CellData;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -40,6 +41,20 @@ class SheetsAPITest {
         var api = new SheetsAPI("test", "id", "employee", sheets, _ -> {});
 
         assertEquals(List.of(), api.getColumn("Orders", "G"));
+    }
+
+    @Test
+    void batchReadKeepsOrderRowsWhenTheProductKeyColumnIsEmpty() {
+        var response = new MockLowLevelHttpResponse().setContentType("application/json").setContent("""
+                {"valueRanges":[{"values":[["Order ID",123]]},{},{"values":[["Product","Legacy name"]]}]}
+                """);
+        var transport = new MockHttpTransport.Builder().setLowLevelHttpResponse(response).build();
+        var sheets = new Sheets.Builder(transport, GsonFactory.getDefaultInstance(), null)
+                .setApplicationName("test").build();
+        var api = new SheetsAPI("test", "id", "orders", sheets, _ -> {});
+
+        assertEquals(List.of(List.of("Order ID", 0, "Product"), List.of(new BigDecimal("123"), 0, "Legacy name")),
+                api.getMultipleColumns("Orders", "B", "E", "F"));
     }
 
     @Test

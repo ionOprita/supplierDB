@@ -8,6 +8,7 @@ import com.google.api.services.sheets.v4.Sheets;
 import com.google.api.services.sheets.v4.model.UpdateValuesResponse;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,12 +43,13 @@ public class EmployeeTransferWorkbook extends SheetsAPI {
     }
 
     public static class Tab {
-        public final List<String> orderIds = new ArrayList<>(List.of("", "", "", "Order ID"));
+        public final List<Object> orderIds = new ArrayList<>(List.of("", "", "", "Order ID"));
         public final List<String> productKeys = new ArrayList<>(List.of("", "", "PNK", ""));
         public final List<List<Object>> appended = new ArrayList<>();
         public int orderIdReads;
         public int writeAttempts;
         public int failWriteAttempt;
+        public boolean storeNumericOrderIds;
         public String failedColumn;
     }
 
@@ -70,17 +72,24 @@ public class EmployeeTransferWorkbook extends SheetsAPI {
     public List<String> getColumn(String tabName, String columnName) {
         Tab tab = tabs.get(tabName);
         assertNotNull(tab, tabName);
-        if ("A".equals(columnName)) tab.orderIdReads++;
+        assertEquals("G", columnName);
         if (columnName.equals(tab.failedColumn)) return super.getColumn(tabName, columnName);
-        return switch (columnName) {
-            case "A" -> List.copyOf(tab.orderIds);
-            case "G" -> List.copyOf(tab.productKeys);
-            default -> throw new AssertionError("Unexpected column " + columnName);
-        };
+        return List.copyOf(tab.productKeys);
+    }
+
+    @Override
+    public List<Object> getUnformattedColumn(String tabName, String columnName) {
+        Tab tab = tabs.get(tabName);
+        assertNotNull(tab, tabName);
+        assertEquals("A", columnName);
+        tab.orderIdReads++;
+        if (columnName.equals(tab.failedColumn)) return super.getUnformattedColumn(tabName, columnName);
+        return List.copyOf(tab.orderIds);
     }
 
     @Override
     public UpdateValuesResponse updateRange(String range, List<List<Object>> values) {
+        GoogleApiCancellation.check();
         var match = WRITE_RANGE.matcher(range);
         assertTrue(match.matches(), range);
         var tab = tabs.get(match.group(1).replace("''", "'"));
@@ -92,7 +101,8 @@ public class EmployeeTransferWorkbook extends SheetsAPI {
         while (tab.orderIds.size() < firstRow - 1) tab.orderIds.add("");
         for (var row : values) {
             assertEquals(14, row.size());
-            tab.orderIds.add((String) row.getFirst());
+            var id = (String) row.getFirst();
+            tab.orderIds.add(tab.storeNumericOrderIds ? new BigDecimal(id).setScale(2) : id);
             tab.productKeys.add((String) row.get(6));
             tab.appended.add(row);
         }

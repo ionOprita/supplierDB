@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import ro.sellfluence.apphelper.EmployeeSheetData;
 import ro.sellfluence.db.ProductTable.ProductInfo;
 import ro.sellfluence.googleapi.EmployeeTransferWorkbook;
+import ro.sellfluence.googleapi.GoogleApiCancellation;
 
 import java.math.BigDecimal;
 import java.sql.SQLException;
@@ -12,7 +13,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -158,6 +161,70 @@ class UpdateEmployeeSheetsFromDBTest {
         UpdateEmployeeSheetsFromDB.transfer(products, _ -> book, readOrders, TODAY);
         assertEquals(writes, tab.writeAttempts);
         assertEquals(3, tab.orderIdReads);
+    }
+
+    @Test
+    void stopsBetweenChunksAndResumesWithoutDuplicatingNumericOrderIds() {
+        var book = new EmployeeTransferWorkbook("Feedback");
+        var tab = book.addTab("Puzzle");
+        tab.storeNumericOrderIds = true;
+        var products = List.of(product(PUZZLE, "Feedback", "Puzzle"));
+        var orders = IntStream.range(0, 51)
+                .mapToObj(i -> order(PUZZLE, Integer.toString(100_000_000 + i), i)).toList();
+        UpdateEmployeeSheetsFromDB.OrderReader readOrders = (_, _, _) -> orders;
+        var stopped = new CancellationException("Stop requested after the first write");
+
+        var failure = assertThrows(CancellationException.class, () -> transferUntilStopped(
+                products, book, readOrders, () -> {
+                    if (tab.writeAttempts == 1) throw stopped;
+                }));
+
+        assertSame(stopped, failure);
+        assertEquals(50, tab.appended.size());
+
+        UpdateEmployeeSheetsFromDB.transfer(products, _ -> book, readOrders, TODAY);
+
+        assertEquals(orders.stream().map(EmployeeSheetData::orderId).toList(), ids(tab));
+        assertEquals(2, tab.writeAttempts);
+    }
+
+    @Test
+    void completesMixedPnkTabBeforeStoppingWhenRetryWouldRejectRemainingProducts() {
+        var book = new EmployeeTransferWorkbook("Feedback");
+        var tab = book.addTab("Shared");
+        var laterTab = book.addTab("Later");
+        var products = List.of(product("P1", "Feedback", "Shared"), product("P2", "Feedback", "Shared"),
+                product("P3", "Feedback", "Later"));
+        var firstOrders = IntStream.range(0, 50).mapToObj(i -> order("P1", "first " + i, i)).toList();
+        UpdateEmployeeSheetsFromDB.OrderReader readOrders = (pnk, _, _) -> switch (pnk) {
+            case "P1" -> firstOrders;
+            case "P2" -> List.of(order("P2", "second", 51));
+            default -> List.of(order("P3", "later", 52));
+        };
+        var stopped = new CancellationException("Stop requested after the first write");
+
+        var failure = assertThrows(CancellationException.class, () -> transferUntilStopped(
+                products, book, readOrders, () -> {
+                    if (tab.writeAttempts > 0) throw stopped;
+                }));
+
+        assertSame(stopped, failure);
+        assertEquals(51, tab.appended.size());
+        assertEquals("second", ids(tab).getLast());
+        assertTrue(laterTab.appended.isEmpty());
+
+        UpdateEmployeeSheetsFromDB.transfer(products, _ -> book, readOrders, TODAY);
+
+        assertEquals(2, tab.writeAttempts);
+        assertEquals(List.of("later"), ids(laterTab));
+    }
+
+    private static void transferUntilStopped(List<ProductInfo> products, EmployeeTransferWorkbook book,
+                                              UpdateEmployeeSheetsFromDB.OrderReader orders, Runnable checkpoint) {
+        GoogleApiCancellation.callWithCheckpoint(checkpoint, () -> {
+            UpdateEmployeeSheetsFromDB.transfer(products, _ -> book, orders, TODAY, checkpoint);
+            return null;
+        });
     }
 
     private static ProductInfo product(String pnk, String book, String tab) {

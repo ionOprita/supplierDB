@@ -1,6 +1,7 @@
 package ro.sellfluence.app;
 
 import com.google.api.services.sheets.v4.model.ExtendedValue;
+import ro.sellfluence.apphelper.BackgroundJob.TaskStoppedException;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.ProductTable.EmployeeSheetTabUpdate;
 import ro.sellfluence.db.ProductTable.ProductInfo;
@@ -43,8 +44,13 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
      * so a timeout does not prevent healthy spreadsheets from making progress.
      */
     public static void updateEmployeeSheetTabs(EmagMirrorDB mirrorDB) throws SQLException {
+        updateEmployeeSheetTabs(mirrorDB, () -> {});
+    }
+
+    public static void updateEmployeeSheetTabs(EmagMirrorDB mirrorDB, Runnable stopCheckpoint) throws SQLException {
+        stopCheckpoint.run();
         updateEmployeeSheetTabs(mirrorDB.readProducts(), name -> getSpreadSheetByName(defaultGoogleApp, name),
-                mirrorDB::updateProductEmployeeSheetTabs);
+                mirrorDB::updateProductEmployeeSheetTabs, stopCheckpoint);
     }
 
     @FunctionalInterface
@@ -54,7 +60,13 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
 
     static void updateEmployeeSheetTabs(List<ProductInfo> products, Function<String, SheetsAPI> workbookByName,
                                         TabWriter writer) {
-        var catalog = new TabCatalog(workbookByName);
+        updateEmployeeSheetTabs(products, workbookByName, writer, () -> {});
+    }
+
+    private static void updateEmployeeSheetTabs(List<ProductInfo> products, Function<String, SheetsAPI> workbookByName,
+                                                TabWriter writer, Runnable stopCheckpoint) {
+        stopCheckpoint.run();
+        var catalog = new TabCatalog(workbookByName, stopCheckpoint);
         var productsByEmployeeSheet = products.stream()
                 .filter(product -> hasText(product.productCode()))
                 .filter(product -> hasText(product.pnk()))
@@ -77,23 +89,29 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
         var updatedRows = 0;
         var failures = new ArrayList<Exception>();
         var failedEmployeeSheets = 0;
+        stopCheckpoint.run();
         try {
             updatedRows += writer.update(unresolvedProducts);
+        } catch (TaskStoppedException e) {
+            throw e;
         } catch (Exception e) {
             failures.add(new RuntimeException("Products without a complete employee sheet mapping failed.", e));
             logger.log(WARNING, "Could not clear employee sheet tabs for products without a complete sheet mapping.", e);
         }
 
         for (var entry : productsByEmployeeSheet.entrySet()) {
+            stopCheckpoint.run();
             var employeeSheetName = entry.getKey();
             try {
                 var spreadSheet = workbookByName.apply(employeeSheetName);
+                stopCheckpoint.run();
                 if (spreadSheet == null) {
                     throw new RuntimeException("Spreadsheet %s not found.".formatted(employeeSheetName));
                 }
                 infos.log(INFO, () -> "Read from %s %s columns C and E."
                         .formatted(spreadSheet.getSpreadSheetName(), settingsSheetName));
                 var mappings = readMappings(spreadSheet, entry.getValue(), catalog);
+                stopCheckpoint.run();
                 var sheetUpdates = tabUpdatesFor(entry.getValue(), mappings);
                 for (var update : sheetUpdates) {
                     if (update.tabName() == null) {
@@ -101,7 +119,10 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
                                 .formatted(update.pnk(), employeeSheetName));
                     }
                 }
+                stopCheckpoint.run();
                 updatedRows += writer.update(sheetUpdates);
+            } catch (TaskStoppedException e) {
+                throw e;
             } catch (Exception e) {
                 failedEmployeeSheets++;
                 failures.add(new RuntimeException("Employee spreadsheet %s failed."
@@ -136,6 +157,8 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
                 infos.info(() -> "Verified " + mappings.size() + " settings entries for "
                         + workbook.getSpreadSheetName() + " using the product catalog.");
                 return mappings;
+            } catch (TaskStoppedException stopped) {
+                throw stopped;
             } catch (RuntimeException failure) {
                 failure.addSuppressed(timeout);
                 throw failure;
@@ -146,14 +169,17 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
     /** One catalog snapshot per run, loaded only when calculated settings time out. */
     private static final class TabCatalog {
         private final Function<String, SheetsAPI> workbookByName;
+        private final Runnable stopCheckpoint;
         private SheetsAPI source;
         private List<List<Object>> rows;
 
-        private TabCatalog(Function<String, SheetsAPI> workbookByName) {
+        private TabCatalog(Function<String, SheetsAPI> workbookByName, Runnable stopCheckpoint) {
             this.workbookByName = workbookByName;
+            this.stopCheckpoint = stopCheckpoint;
         }
 
         Map<String, String> resolveSettings(SheetsAPI workbook, List<ProductInfo> products) {
+            stopCheckpoint.run();
             var grids = workbook.getSheetGrids();
             var settings = grids.stream().filter(grid -> settingsSheetName.equals(grid.title())).findFirst()
                     .orElseThrow(() -> new IllegalStateException("Missing Setari tab."));
@@ -161,6 +187,7 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
                 throw new IllegalStateException("Missing Setari settings columns or data rows.");
             }
             if (source == null) {
+                stopCheckpoint.run();
                 source = Objects.requireNonNull(workbookByName.apply(mainSpreadsheet), "Missing product catalog.");
             }
             var mirror = grids.stream().filter(grid -> EmployeeTabSettingsTemplate.CATALOG_TAB.equals(grid.title()))
@@ -168,15 +195,20 @@ public class UpdateProductEmployeeSheetTabsFromSheets {
             if (mirror.rows() < 400 || mirror.columns() < 29) {
                 throw new IllegalStateException("The product catalog mirror is smaller than the template import.");
             }
+            stopCheckpoint.run();
             var rawMirror = workbook.getUserEnteredCells(mirror.title(), 1, 400, 1, 29);
             EmployeeTabSettingsTemplate.verifyImport(rawMirror, source.getSpreadSheetId());
 
             var settingsRows = new ArrayList<List<ExtendedValue>>();
             for (int first = 3; first <= settings.rows(); first += 1000) {
+                stopCheckpoint.run();
                 settingsRows.addAll(workbook.getUserEnteredCells(settingsSheetName, first,
                         Math.min(first + 999, settings.rows()), 2, 5));
             }
-            if (rows == null) rows = source.getEmployeeTabCatalog(EmployeeTabSettingsTemplate.CATALOG_TAB);
+            if (rows == null) {
+                stopCheckpoint.run();
+                rows = source.getEmployeeTabCatalog(EmployeeTabSettingsTemplate.CATALOG_TAB);
+            }
             var tabRowCounts = grids.stream().filter(grid -> grid.columns() > 0)
                     .collect(Collectors.toMap(SheetsAPI.SheetGrid::title, SheetsAPI.SheetGrid::rows));
             var assignedPnks = products.stream().map(ProductInfo::pnk).collect(Collectors.toSet());

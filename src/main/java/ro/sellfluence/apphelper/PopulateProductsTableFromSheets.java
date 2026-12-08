@@ -128,7 +128,13 @@ public class PopulateProductsTableFromSheets {
      * Find all products that are on the main sheet and add any missing product to our database.
      */
     public static void updateProductTable(EmagMirrorDB mirrorDB) {
+        updateProductTable(mirrorDB, () -> {});
+    }
+
+    public static void updateProductTable(EmagMirrorDB mirrorDB, Runnable stopCheckpoint) {
+        stopCheckpoint.run();
         var sheet = getSpreadSheetByName(defaultGoogleApp, mainSpreadsheet);
+        stopCheckpoint.run();
         if (sheet == null) {
             throw new RuntimeException("Spreadsheet %s not found.".formatted(mainSpreadsheet));
         }
@@ -138,8 +144,9 @@ public class PopulateProductsTableFromSheets {
         } catch (SQLException e) {
             throw new RuntimeException("Could not read vendor table.");
         }
-        var productInfos = populateFrom(sheet, "Cons. Date Prod.", vendors);
+        var productInfos = populateFrom(sheet, "Cons. Date Prod.", vendors, stopCheckpoint);
         for (ProductInfo productInfo : productInfos) {
+            stopCheckpoint.run();
             try {
                 mirrorDB.addOrUpdateProductPreservingEmployeeSheetTab(productInfo);
             } catch (SQLException e) {
@@ -154,14 +161,18 @@ public class PopulateProductsTableFromSheets {
      *
      * @param spreadSheet       from which to read the product data.
      * @param overviewSheetName name of the tab holding the product data.
-     * @param vendors   for mapping vendors to UUID.
+     * @param vendors           for mapping vendors to UUID.
+     * @param stopCheckpoint    check for a stop between reading and processing the rows.
      * @return list of record needed for populating the database.
      */
-    private static List<ProductInfo> populateFrom(SheetsAPI spreadSheet, String overviewSheetName, Map<String, UUID> vendors) {
+    private static List<ProductInfo> populateFrom(SheetsAPI spreadSheet, String overviewSheetName,
+                                                  Map<String, UUID> vendors, Runnable stopCheckpoint) {
         Objects.requireNonNull(spreadSheet);
         Objects.requireNonNull(overviewSheetName);
+        stopCheckpoint.run();
         var productsData = spreadSheet.getMultipleColumns(overviewSheetName, productDataColumns).stream()
                 .skip(3).toList();
+        stopCheckpoint.run();
         return productsData.stream()
                 .map(row -> toProductInfo(row, vendors))
                 .filter(Objects::nonNull)

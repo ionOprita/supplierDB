@@ -507,6 +507,56 @@ class BackgroundJobTest {
     }
 
     @Test
+    void allGoogleApiTasksAcceptIndividualStopRequestsWhileQueued() {
+        var definitions = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW));
+        assertEquals(7, definitions.size());
+        var executor = new HoldingExecutor();
+        var store = new FakeTaskStore();
+        var job = new BackgroundJob(store, executor, clockAt(NOW), definitions);
+
+        assertEquals(definitions.stream().map(BackgroundJob.TaskDefinition::name).toList(), job.stoppableTaskNames());
+        for (var definition : definitions) {
+            assertEquals(BackgroundJob.googleApiLane, definition.lane());
+            assertEquals(ACCEPTED, job.requestRun(definition.name()).status());
+            assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(definition.name()));
+            assertEquals(List.of(definition.name()), job.stoppingTaskNames());
+            executor.runAll();
+
+            assertEquals("Stopped on request.", store.completedTaskErrors.get(definition.name()));
+            assertTrue(job.stoppingTaskNames().isEmpty());
+        }
+        assertTrue(store.completedTaskExceptions.isEmpty());
+    }
+
+    @Test
+    void googleApiStopsRetryAfterAnHourWithTheExistingSchedulingWindows() {
+        var definitions = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW));
+        assertEquals(List.of(24L, 1L, 1L, 1L, 24L, 1L, 1L),
+                definitions.stream().map(definition -> definition.interval().toHours()).toList());
+        var earlyStart = NOW.withHour(5);
+        for (var definition : definitions) {
+            assertEquals(Duration.ofHours(1), definition.failureRetryInterval());
+            var stopped = completedAttempt(definition.name(), earlyStart, earlyStart.plusMinutes(5),
+                    "Stopped on request.");
+            assertEligibleAt(definition, stopped, earlyStart.plusHours(1).minusNanos(1), false);
+            assertEligibleAt(definition, stopped, earlyStart.plusHours(1), true);
+        }
+
+        var morningStart = NOW.withHour(6);
+        var reviewsTransfer = definitions.getFirst();
+        var stoppedReviewsTransfer = completedAttempt(reviewsTransfer.name(), morningStart, morningStart.plusMinutes(5),
+                "Stopped on request.");
+        assertEligibleAt(reviewsTransfer, stoppedReviewsTransfer, morningStart.plusHours(1), false);
+        assertEligibleAt(reviewsTransfer, stoppedReviewsTransfer, morningStart.plusDays(1).withHour(0), true);
+
+        var employeeTransfer = definitions.getLast();
+        var stoppedEmployeeTransfer = completedAttempt(employeeTransfer.name(), morningStart, morningStart.plusMinutes(5),
+                "Stopped on request.");
+        assertEligibleAt(employeeTransfer, stoppedEmployeeTransfer, morningStart.plusHours(1), false);
+        assertEligibleAt(employeeTransfer, stoppedEmployeeTransfer, morningStart.withHour(19), true);
+    }
+
+    @Test
     void partialAdsFailurePersistsOnlyItsSummaryAndRetriesAfterAnHour() {
         var issues = List.of(
                 "Skipped campaign 504644 adset 638998 for dates 2026-09-30-2026-10-01.",
@@ -667,7 +717,7 @@ class BackgroundJobTest {
 
     @Test
     void reviewTransferWaitsADayFromStartAndRetriesWithinTheMorningWindow() {
-        var definition = BackgroundJob.transferReviewsTask(() -> {});
+        var definition = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW)).getFirst();
         assertEquals("Transfer product reviews to Google Sheets", definition.name());
         assertEquals(BackgroundJob.googleApiLane, definition.lane());
         assertEquals(Duration.ofDays(1), definition.interval());
@@ -712,7 +762,7 @@ class BackgroundJobTest {
 
     @Test
     void reviewTransferHasPriorityInGoogleLaneAndManualRunBypassesItsWindow() {
-        var transfer = BackgroundJob.transferReviewsTask(() -> {});
+        var transfer = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW)).getFirst();
         var hourly = task("hourly sheets", BackgroundJob.googleApiLane, () -> {});
         var job = new BackgroundJob(new FakeTaskStore(), new HoldingExecutor(), clockAt(NOW.withHour(0)),
                 List.of(transfer, hourly));

@@ -4,6 +4,7 @@ import com.google.api.client.http.HttpResponseException;
 import ro.sellfluence.apphelper.EmployeeSheetData;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.ProductTable.ProductInfo;
+import ro.sellfluence.googleapi.GoogleApiCancellation;
 import ro.sellfluence.googleapi.SheetsAPI;
 import ro.sellfluence.support.Arguments;
 import ro.sellfluence.support.Logs;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -59,9 +61,13 @@ public class UpdateEmployeeSheetsFromDB {
     }
 
     public static void updateSheets(EmagMirrorDB mirrorDB) {
+        updateSheets(mirrorDB, () -> {});
+    }
+
+    public static void updateSheets(EmagMirrorDB mirrorDB, Runnable checkpoint) {
         try {
             var updateSheets = new UpdateEmployeeSheetsFromDB();
-            updateSheets.transferFromDBToSheet(mirrorDB);
+            updateSheets.transferFromDBToSheet(mirrorDB, checkpoint);
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }
@@ -73,12 +79,22 @@ public class UpdateEmployeeSheetsFromDB {
     }
 
     public void transferFromDBToSheet(EmagMirrorDB mirrorDB) throws SQLException {
+        transferFromDBToSheet(mirrorDB, () -> {});
+    }
+
+    private void transferFromDBToSheet(EmagMirrorDB mirrorDB, Runnable checkpoint) throws SQLException {
+        checkpoint.run();
         transfer(mirrorDB.readProducts(), name -> getSpreadSheetByName(defaultGoogleApp, name),
-                mirrorDB::readOrderData, LocalDate.now());
+                mirrorDB::readOrderData, LocalDate.now(), checkpoint);
     }
 
     static void transfer(List<ProductInfo> products, Function<String, SheetsAPI> workbookByName,
                          OrderReader orders, LocalDate today) {
+        transfer(products, workbookByName, orders, today, () -> {});
+    }
+
+    static void transfer(List<ProductInfo> products, Function<String, SheetsAPI> workbookByName,
+                         OrderReader orders, LocalDate today, Runnable checkpoint) {
         var productsByPnk = new LinkedHashMap<String, ProductInfo>();
         for (var product : products) {
             if (product.retracted() || !hasText(product.productCode()) || !hasText(product.pnk())) {
@@ -101,6 +117,7 @@ public class UpdateEmployeeSheetsFromDB {
 
         var failures = new ArrayList<String>();
         for (var workbook : destinations.entrySet()) {
+            checkpoint.run();
             var name = workbook.getKey();
             SheetsAPI sheet;
             Map<String, LocalDate> dates;
@@ -112,13 +129,17 @@ public class UpdateEmployeeSheetsFromDB {
                     continue;
                 }
                 operation = "read " + statisticSheetName;
+                checkpoint.run();
                 dates = datesByProductForSheet(sheet);
+            } catch (CancellationException stopped) {
+                throw stopped;
             } catch (RuntimeException e) {
                 failures.add(failure(name, operation, e));
                 continue;
             }
             for (var tab : workbook.getValue().entrySet()) {
-                transferTab(name, sheet, tab.getKey(), tab.getValue(), dates, orders, today, failures);
+                checkpoint.run();
+                transferTab(name, sheet, tab.getKey(), tab.getValue(), dates, orders, today, failures, checkpoint);
             }
         }
         if (!failures.isEmpty()) {
@@ -144,13 +165,17 @@ public class UpdateEmployeeSheetsFromDB {
 
     private static void transferTab(String workbook, SheetsAPI sheet, String tab, List<String> pnks,
                                     Map<String, LocalDate> dates, OrderReader orders, LocalDate today,
-                                    List<String> failures) {
+                                    List<String> failures, Runnable checkpoint) {
         String destination = workbook + " / " + tab;
         String operation = "read orders";
+        List<List<List<Object>>> chunks;
+        int nextRow;
+        boolean finishTabBeforeStopping;
         try {
             var candidates = new LinkedHashSet<EmployeeSheetData>();
             var end = today.minusDays(6).atStartOfDay();
             for (var pnk : pnks) {
+                checkpoint.run();
                 var start = dates.getOrDefault(pnk, today.minusMonths(1)).atStartOfDay();
                 for (var line : orders.read(pnk, start, end)) {
                     if (line.quantity() > 0
@@ -165,7 +190,9 @@ public class UpdateEmployeeSheetsFromDB {
             }
 
             operation = "read column A";
-            var orderIds = sheet.getColumn(tab, "A");
+            checkpoint.run();
+            var orderIds = sheet.getUnformattedColumn(tab, "A").stream()
+                    .map(UpdateEmployeeSheetsFromDB::orderIdText).toList();
             if (orderIds.stream().noneMatch(UpdateEmployeeSheetsFromDB::hasText)) {
                 failures.add(destination + " — column A has no header or order IDs");
                 return;
@@ -180,6 +207,7 @@ public class UpdateEmployeeSheetsFromDB {
             }
 
             operation = "read column G";
+            checkpoint.run();
             var existingPnks = sheet.getColumn(tab, "G").stream().skip(3)
                     .filter(UpdateEmployeeSheetsFromDB::hasText).collect(Collectors.toSet());
             var candidatePnks = missing.stream().map(EmployeeSheetData::partNumberKey).collect(Collectors.toSet());
@@ -191,18 +219,53 @@ public class UpdateEmployeeSheetsFromDB {
                 logger.warning("Multiple existing PNKs in " + destination);
             }
 
-            int nextRow = Math.max(5, orderIds.size() + 1);
+            nextRow = Math.max(5, orderIds.size() + 1);
             operation = "prepare order rows";
-            for (var chunk : orderChunks(missing)) {
-                var range = "'%s'!A%d:N%d".formatted(tab.replace("'", "''"), nextRow, nextRow + chunk.size() - 1);
-                operation = "write " + range;
-                sheet.updateRange(range, chunk);
-                nextRow += chunk.size();
-            }
-            progressLogger.log(INFO, "Added %d rows to %s.".formatted(missing.size(), destination));
+            chunks = orderChunks(missing);
+            // A retry validates the remaining PNKs against the rows already on the tab.
+            finishTabBeforeStopping = candidatePnks.size() > 1 && !existingPnks.containsAll(candidatePnks);
+        } catch (CancellationException stopped) {
+            throw stopped;
         } catch (SQLException | RuntimeException e) {
             failures.add(failure(destination, operation, e));
+            return;
         }
+
+        if (finishTabBeforeStopping) {
+            checkpoint.run();
+            GoogleApiCancellation.runWithoutCheckpoint(() ->
+                    writeOrderChunks(sheet, tab, nextRow, chunks, destination, failures, () -> {}));
+        } else {
+            writeOrderChunks(sheet, tab, nextRow, chunks, destination, failures, checkpoint);
+        }
+        checkpoint.run();
+    }
+
+    private static void writeOrderChunks(SheetsAPI sheet, String tab, int nextRow, List<List<List<Object>>> chunks,
+                                         String destination, List<String> failures, Runnable checkpoint) {
+        int added = 0;
+        for (var chunk : chunks) {
+            checkpoint.run();
+            var range = "'%s'!A%d:N%d".formatted(tab.replace("'", "''"), nextRow, nextRow + chunk.size() - 1);
+            try {
+                sheet.updateRange(range, chunk);
+            } catch (CancellationException stopped) {
+                throw stopped;
+            } catch (RuntimeException error) {
+                failures.add(failure(destination, "write " + range, error));
+                return;
+            }
+            nextRow += chunk.size();
+            added += chunk.size();
+        }
+        progressLogger.log(INFO, "Added %d rows to %s.".formatted(added, destination));
+    }
+
+    private static String orderIdText(Object value) {
+        if (value instanceof Number number) {
+            return new BigDecimal(number.toString()).stripTrailingZeros().toPlainString();
+        }
+        return value instanceof String text ? text : "";
     }
 
     private static String failure(String destination, String operation, Exception error) {
