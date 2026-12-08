@@ -17,6 +17,11 @@ import java.util.Set;
 public class PassKey {
 
     private static final SecureRandom random = new SecureRandom();
+    private static final String availableAdminAssertion = """
+            where id = ? and user_id = ? and flow = 'authentication'
+              and options_json->>'adminPurpose' = ?
+              and is_used = false and clock_timestamp() < expires_at
+            """;
 
     public enum Role {
         nobody, user, admin;
@@ -373,7 +378,11 @@ public class PassKey {
     }
 
     public static Optional<String> findOptionsJson(Connection db, long id, String flow) throws SQLException {
-        String sql = "select options_json from webauthn_challenge where id = ? and flow = ?::webauthn_flow and is_used = false and now() < expires_at";
+        String sql = """
+                select options_json from webauthn_challenge
+                where id = ? and flow = ?::webauthn_flow and is_used = false and now() < expires_at
+                  and options_json->'adminPurpose' is null
+                """;
         try (var ps = db.prepareStatement(sql)) {
             ps.setLong(1, id);
             ps.setString(2, flow);
@@ -399,7 +408,11 @@ public class PassKey {
     }
 
     public static int markUsed(Connection db, long id) throws SQLException {
-        try (var ps = db.prepareStatement("update webauthn_challenge set is_used = true, used_at = now() where id = ?")) {
+        String sql = """
+                update webauthn_challenge set is_used = true, used_at = now()
+                where id = ? and options_json->'adminPurpose' is null
+                """;
+        try (var ps = db.prepareStatement(sql)) {
             ps.setLong(1, id);
             return ps.executeUpdate();
         }
@@ -423,6 +436,56 @@ public class PassKey {
                 rs.next();
                 return rs.getLong(1);
             }
+        }
+    }
+
+    public static long insertAdminAssertionRequest(Connection db, long userId, String rpId, String origin,
+                                                   String requestJson, java.time.Instant expiresAt, String purpose)
+            throws SQLException {
+        if (purpose == null || purpose.isBlank()) {
+            throw new IllegalArgumentException("An admin assertion requires a purpose.");
+        }
+        String sql = """
+                insert into webauthn_challenge(flow, user_id, rp_id, origin, expires_at, options_json)
+                values ('authentication', ?, ?, ?, ?, jsonb_build_object('adminPurpose', ?::text, 'assertion', ?::jsonb))
+                returning id
+                """;
+        try (var ps = db.prepareStatement(sql)) {
+            ps.setLong(1, userId);
+            ps.setString(2, rpId);
+            ps.setString(3, origin);
+            ps.setObject(4, java.sql.Timestamp.from(expiresAt));
+            ps.setString(5, purpose);
+            ps.setString(6, requestJson);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    public static Optional<String> findAdminAssertionRequest(Connection db, long id, long userId, String purpose)
+            throws SQLException {
+        String sql = "select options_json->'assertion' from webauthn_challenge\n" + availableAdminAssertion;
+        try (var ps = db.prepareStatement(sql)) {
+            ps.setLong(1, id);
+            ps.setLong(2, userId);
+            ps.setString(3, purpose);
+            try (var rs = ps.executeQuery()) {
+                return rs.next() ? Optional.ofNullable(rs.getString(1)) : Optional.empty();
+            }
+        }
+    }
+
+    /** Consumes an assertion after verification. Only one caller can consume a given request. */
+    public static boolean consumeAdminAssertionRequest(Connection db, long id, long userId, String purpose)
+            throws SQLException {
+        String sql = "update webauthn_challenge set is_used = true, used_at = clock_timestamp()\n" + availableAdminAssertion;
+        try (var ps = db.prepareStatement(sql)) {
+            ps.setLong(1, id);
+            ps.setLong(2, userId);
+            ps.setString(3, purpose);
+            return ps.executeUpdate() == 1;
         }
     }
 

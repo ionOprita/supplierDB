@@ -388,8 +388,7 @@ public class Server {
         app.get("/admin/db-explorer/{subPage}", ctx -> renderDBExplorerSubPage(ctx, mirrorDB, ctx.pathParam("subPage")));
         app.post("/admin/db-explorer/brands", ctx -> insertBrand(ctx, mirrorDB));
         app.post("/admin/db-explorer/brands/{brandId}/delete", ctx -> deleteBrand(ctx, mirrorDB));
-        app.post("/admin/server-stop/options", ctx -> startServerStopAssertion(ctx, mirrorDB, rp));
-        app.post("/admin/server-stop/verify", ctx -> verifyServerStopAssertion(ctx, mirrorDB, rp));
+        configureAdminStopRoutes(app, mirrorDB, rp, backgroundJob);
         app.post("/admin/tasks/{taskName}/run", ctx -> {
             var taskName = ctx.pathParam("taskName");
             var currentUser = resolveCurrentUser(ctx);
@@ -906,17 +905,59 @@ public class Server {
         });
     }
 
-    private static void startServerStopAssertion(Context ctx, EmagMirrorDB mirrorDB, RelyingParty rp) {
-        if (withoutAuthenticationAndTotalyUnsafe) {
-            ctx.status(FORBIDDEN).result("Server shutdown requires passkey authentication.");
-            return;
-        }
+    static void configureAdminStopRoutes(JavalinDefaultRoutingApi app, EmagMirrorDB mirrorDB,
+                                         RelyingParty rp, BackgroundJob backgroundJob) {
+        app.post("/admin/server-stop/options", ctx -> startAdminAssertion(ctx, mirrorDB, rp, AdminPasskeyAction.SERVER_STOP));
+        app.post("/admin/server-stop/verify", ctx -> {
+            var administrator = verifyAdminAssertion(ctx, mirrorDB, rp, AdminPasskeyAction.SERVER_STOP);
+            if (administrator != null) {
+                scheduleServerShutdown(administrator.username());
+                ctx.status(202).json(Map.of("message", "Server shutdown requested. The run script should restart it shortly."));
+            }
+        });
+        app.post("/admin/tasks/stop-all/options", ctx -> startAdminAssertion(ctx, mirrorDB, rp, AdminPasskeyAction.STOP_ALL_TASKS));
+        app.post("/admin/tasks/stop-all/verify", ctx -> {
+            var administrator = verifyAdminAssertion(ctx, mirrorDB, rp, AdminPasskeyAction.STOP_ALL_TASKS);
+            if (administrator != null) {
+                int count = backgroundJob.requestStopAll();
+                logger.log(INFO, "Admin {0} requested a bulk task stop. Newly signaled tasks: {1}.",
+                        new Object[]{administrator.username(), count});
+                var message = switch (count) {
+                    case 0 -> "No additional tasks needed a stop request.";
+                    case 1 -> "Stop requested for 1 task.";
+                    default -> "Stop requested for %d tasks.".formatted(count);
+                };
+                ctx.json(Map.of("message", message, "requestedCount", count));
+            }
+        });
+    }
 
-        User currentUser = resolveCurrentUser(ctx);
-        if (currentUser == null || currentUser.role() != admin) {
-            ctx.status(FORBIDDEN);
-            return;
+    private enum AdminPasskeyAction {
+        SERVER_STOP("server-stop", "Server shutdown"),
+        STOP_ALL_TASKS("stop-all-tasks", "Stopping all tasks");
+
+        private final String purpose;
+        private final String description;
+
+        AdminPasskeyAction(String purpose, String description) {
+            this.purpose = purpose;
+            this.description = description;
         }
+    }
+
+    private static @Nullable User requirePasskeyAdmin(Context ctx, AdminPasskeyAction action) {
+        ctx.header("Cache-Control", "no-store");
+        if (withoutAuthenticationAndTotalyUnsafe) {
+            ctx.status(FORBIDDEN).result(action.description + " requires passkey authentication.");
+            return null;
+        }
+        return requireAdmin(ctx);
+    }
+
+    private static void startAdminAssertion(Context ctx, EmagMirrorDB mirrorDB, RelyingParty rp,
+                                            AdminPasskeyAction action) {
+        var currentUser = requirePasskeyAdmin(ctx, action);
+        if (currentUser == null) return;
 
         try {
             String username = currentUser.username().toLowerCase();
@@ -931,47 +972,45 @@ public class Server {
                     .userVerification(UserVerificationRequirement.REQUIRED)
                     .build());
             String requestJson = mapper.writeValueAsString(request);
-            long rowId = mirrorDB.insertAssertionRequest(userId, rp.getIdentity().getId(),
-                    rp.getOrigins().stream().findFirst().get(), requestJson, java.time.Instant.now().plusSeconds(300));
-            ctx.result(mapper.writeValueAsString(Map.of(
+            long rowId = mirrorDB.insertAdminAssertionRequest(userId, rp.getIdentity().getId(),
+                    rp.getOrigins().stream().findFirst().get(), requestJson, java.time.Instant.now().plusSeconds(300),
+                    action.purpose);
+            ctx.contentType("application/json").result(mapper.writeValueAsString(Map.of(
                     "requestId", rowId,
                     "publicKey", request.getPublicKeyCredentialRequestOptions()
             )));
         } catch (SQLException e) {
-            logger.log(SEVERE, "Failed to create server stop passkey challenge.", e);
+            logger.log(SEVERE, "Failed to create passkey challenge for " + action.purpose, e);
             ctx.status(500).result("Could not create passkey challenge.");
         }
     }
 
-    private static void verifyServerStopAssertion(Context ctx, EmagMirrorDB mirrorDB, RelyingParty rp) {
-        if (withoutAuthenticationAndTotalyUnsafe) {
-            ctx.status(FORBIDDEN).result("Server shutdown requires passkey authentication.");
-            return;
-        }
-
-        User currentUser = resolveCurrentUser(ctx);
-        if (currentUser == null || currentUser.role() != admin) {
-            ctx.status(FORBIDDEN);
-            return;
-        }
+    private static @Nullable User verifyAdminAssertion(Context ctx, EmagMirrorDB mirrorDB, RelyingParty rp,
+                                                        AdminPasskeyAction action) {
+        var currentUser = requirePasskeyAdmin(ctx, action);
+        if (currentUser == null) return null;
 
         final long requestId;
         try {
             requestId = Long.parseLong(ctx.queryParam("requestId"));
         } catch (NumberFormatException e) {
             ctx.status(400).result("Invalid passkey request id.");
-            return;
+            return null;
         }
 
         try {
-            Long currentUserId = mirrorDB.findUserIdByUsername(currentUser.username()).orElse(null);
-            if (currentUserId == null || mirrorDB.findUser(requestId) != currentUserId) {
+            Long currentUserId = mirrorDB.findUserIdByUsername(currentUser.username().toLowerCase()).orElse(null);
+            if (currentUserId == null) {
                 ctx.status(FORBIDDEN);
-                return;
+                return null;
             }
 
-            String requestJson = mirrorDB.findOptionsJson(requestId, "authentication")
-                    .orElseThrow(() -> new IllegalStateException("Assertion request not found or expired."));
+            String requestJson = mirrorDB.findAdminAssertionRequest(requestId, currentUserId, action.purpose)
+                    .orElse(null);
+            if (requestJson == null) {
+                ctx.status(400).result("Passkey challenge is unavailable or expired.");
+                return null;
+            }
             var pkc = PublicKeyCredential.parseAssertionResponseJson(ctx.body());
             AssertionRequest assertionRequest = mapper.readValue(requestJson, AssertionRequest.class);
 
@@ -982,22 +1021,23 @@ public class Server {
 
             if (!result.isSuccess()) {
                 ctx.status(401).result("Passkey verification failed.");
-                return;
+                return null;
             }
 
             var verifiedUser = mirrorDB.getUserForUserHandle(result.getCredential().getUserHandle()).orElse(null);
             if (verifiedUser == null || !verifiedUser.username().equals(currentUser.username()) || verifiedUser.role() != admin) {
                 ctx.status(FORBIDDEN);
-                return;
+                return null;
             }
 
+            if (!mirrorDB.consumeAdminAssertionRequest(requestId, currentUserId, action.purpose)) {
+                ctx.status(400).result("Passkey challenge is unavailable or expired.");
+                return null;
+            }
             mirrorDB.updateSignCountAndLastUsed(result.getCredential().getCredentialId(), result.getSignatureCount());
-            mirrorDB.markUsed(requestId);
-
-            scheduleServerShutdown(currentUser.username());
-            ctx.status(202).json(Map.of("message", "Server shutdown requested. The run script should restart it shortly."));
+            return currentUser;
         } catch (SQLException e) {
-            logger.log(SEVERE, "Failed to verify server stop passkey challenge.", e);
+            logger.log(SEVERE, "Failed to verify passkey challenge for " + action.purpose, e);
             ctx.status(500).result("Could not verify passkey challenge.");
         } catch (IOException e) {
             ctx.status(400).result("Invalid passkey response.");
@@ -1006,6 +1046,7 @@ public class Server {
         } catch (IllegalStateException e) {
             ctx.status(400).result(e.getMessage());
         }
+        return null;
     }
 
     private static void scheduleServerShutdown(String username) {

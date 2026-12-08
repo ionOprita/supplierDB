@@ -115,7 +115,7 @@ class JteTemplateEngineTest {
     }
 
     @Test
-    void rendersPauseAllAndResumeAllAfterLaneSelectorOnlyForAdmins() {
+    void rendersBulkTaskActionsAfterLaneSelectorOnlyForAdmins() {
         for (var role : List.of("admin", "user")) {
             var output = new StringOutput();
             Server.createJteEngine().render("tasks.jte", Map.of(
@@ -140,16 +140,24 @@ class JteTemplateEngineTest {
             assertTrue(downloadIndex > dialogIndex && downloadIndex < errorContentIndex);
             assertTrue(html.contains("id=\"taskErrorClose\""));
             if (role.equals("admin")) {
-                var buttonIndex = html.indexOf("id=\"pauseAllBtn\"");
                 var resumeButtonIndex = html.indexOf("id=\"resumeAllBtn\"");
-                assertTrue(buttonIndex > laneFilterIndex);
-                assertTrue(resumeButtonIndex > buttonIndex);
-                assertTrue(resumeButtonIndex < html.indexOf("id=\"refreshBtn\""));
+                var pauseButtonIndex = html.indexOf("id=\"pauseAllBtn\"");
+                var stopButtonIndex = html.indexOf("id=\"stopAllTasksButton\"");
+                assertTrue(resumeButtonIndex > laneFilterIndex);
+                assertTrue(pauseButtonIndex > resumeButtonIndex && stopButtonIndex > pauseButtonIndex);
+                var stopButtonMarkup = html.substring(html.lastIndexOf("<button", stopButtonIndex),
+                        html.indexOf('>', stopButtonIndex));
+                assertTrue(stopButtonMarkup.contains("class=\"danger-action\""));
+                assertTrue(stopButtonIndex < html.indexOf("id=\"refreshBtn\""));
                 assertTrue(html.contains(">Pause all for 1 hour</button>"));
                 assertTrue(html.contains(">Resume all now</button>"));
+                assertTrue(html.contains("id=\"stopAllTasksDialog\""));
+                assertTrue(html.contains("Automatic scheduling continues."));
             } else {
                 assertFalse(html.contains("id=\"pauseAllBtn\""));
                 assertFalse(html.contains("id=\"resumeAllBtn\""));
+                assertFalse(html.contains("id=\"stopAllTasksButton\""));
+                assertFalse(html.contains("id=\"stopAllTasksDialog\""));
             }
         }
     }

@@ -2024,6 +2024,20 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.writeTX(db -> PassKey.insertAssertionRequest(db, userIdNullable, rpId, origin, requestJson, expiresAt));
     }
 
+    public long insertAdminAssertionRequest(long userId, String rpId, String origin, String requestJson,
+                                            Instant expiresAt, String purpose) throws SQLException {
+        return database.writeTX(db -> PassKey.insertAdminAssertionRequest(db, userId, rpId, origin,
+                requestJson, expiresAt, purpose));
+    }
+
+    public Optional<String> findAdminAssertionRequest(long id, long userId, String purpose) throws SQLException {
+        return database.readTX(db -> PassKey.findAdminAssertionRequest(db, id, userId, purpose));
+    }
+
+    public boolean consumeAdminAssertionRequest(long id, long userId, String purpose) throws SQLException {
+        return database.writeTX(db -> PassKey.consumeAdminAssertionRequest(db, id, userId, purpose));
+    }
+
     public long insertRegistrationOptions(long userId, String rpId, String origin, String optionsJson, Instant expiresAt) throws SQLException {
         return database.writeTX(db -> PassKey.insertRegistrationOptions(db, userId, rpId, origin, optionsJson, expiresAt));
     }

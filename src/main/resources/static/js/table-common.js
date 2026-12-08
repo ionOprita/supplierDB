@@ -741,6 +741,7 @@ export function sortTaskTableBody(tbody, columnIndex, direction) {
  * @param {function} [cfg.stopUrlBuilder] - (taskName) => URL for the stop endpoint
  * @param {function} [cfg.onViewError] - (taskName, error, trigger) => open the full task error
  * @param {number} [cfg.refreshIntervalMs] - automatic refresh interval in milliseconds
+ * @returns {{reload: function, setActionStatus: function}} Table refresh and feedback controls.
  */
 export function initTaskTable(cfg) {
   const HEAD = document.getElementById(cfg.theadId);
@@ -1180,4 +1181,5 @@ export function initTaskTable(cfg) {
   }
 
   loadTasks();
+  return { reload: loadTasks, setActionStatus };
 }

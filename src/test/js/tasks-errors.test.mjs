@@ -10,7 +10,7 @@ const tableSource = await readFile(new URL('../../main/resources/static/js/table
 const tableUrl = moduleUrl(tableSource.replace('"./common.js"', JSON.stringify(common)));
 const {initTaskTable, renderTasksBody, sortTaskTableBody, toTaskRows} = await import(tableUrl);
 const tasksSource = await readFile(new URL('../../main/resources/static/js/tasks.js', import.meta.url), 'utf8');
-const {initTaskErrorDialog} = await import(moduleUrl(
+const {initStopAllTasksDialog, initTaskErrorDialog} = await import(moduleUrl(
   tasksSource.replace(/(['"])\.\/table-common\.js\1/, JSON.stringify(tableUrl))));
 
 class Element {
@@ -82,9 +82,11 @@ function fixture() {
   };
   document.body = new Element('body', document);
   for (const [id, tag] of Object.entries({
-    tasksTable: 'table', tasksHead: 'thead', tasksBody: 'tbody', refreshBtn: 'button',
+    tasksTable: 'table', tasksHead: 'thead', tasksBody: 'tbody', refreshBtn: 'button', taskActionStatus: 'p',
     taskErrorDialog: 'dialog', taskErrorTitle: 'h2', taskErrorContent: 'pre',
-    taskErrorDownload: 'button', taskErrorClose: 'button'
+    taskErrorDownload: 'button', taskErrorClose: 'button',
+    stopAllTasksButton: 'button', stopAllTasksDialog: 'dialog', stopAllTasksStatus: 'p',
+    stopAllTasksConfirmButton: 'button', stopAllTasksCancelButton: 'button'
   })) {
     elements[id] = new Element(tag, document);
     document.body.appendChild(elements[id]);
@@ -211,5 +213,134 @@ test('closing restores the original trigger or Reload when the task disappears',
     trigger.remove();
     elements.taskErrorDialog.close();
     assert.equal(document.activeElement, elements.refreshBtn);
+  });
+});
+
+async function withPasskey(get, callback) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prepare = globalThis.prepareRequestOptionsFromServer;
+  const serialize = globalThis.assertionCredentialToJSON;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { credentials: { get } } });
+  window.PublicKeyCredential = function () {};
+  globalThis.prepareRequestOptionsFromServer = publicKey => ({ ...publicKey, challenge: new Uint8Array([1, 2]) });
+  globalThis.assertionCredentialToJSON = assertion => ({ id: assertion.id, type: 'public-key' });
+  try {
+    await callback();
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else delete globalThis.navigator;
+    globalThis.prepareRequestOptionsFromServer = prepare;
+    globalThis.assertionCredentialToJSON = serialize;
+  }
+}
+
+const passkeyOptions = {
+  ok: true,
+  json: async () => ({ requestId: '42', publicKey: { challenge: 'AQI', rpId: 'example.test' } })
+};
+
+test('Stop all closes after the server accepts the request and reports it on the Tasks page', async () => {
+  await withDocument(async ({document, elements}) => {
+    const { stopAllTasksButton: stop, stopAllTasksDialog: dialog, stopAllTasksConfirmButton: confirm,
+      stopAllTasksCancelButton: cancel, taskActionStatus: pageStatus } = elements;
+    let returnAssertion;
+    const assertion = new Promise(resolve => { returnAssertion = resolve; });
+    let acceptStop;
+    const verification = new Promise(resolve => { acceptStop = resolve; });
+    const prompts = [];
+    const requests = [];
+    await withPasskey(options => {
+      prompts.push(options);
+      return assertion;
+    }, async () => {
+      globalThis.fetch = async (url, init) => {
+        requests.push({ url, init });
+        if (url === '/app/tasks') return { ok: true, json: async () => [] };
+        if (url === '/admin/tasks/stop-all/options') return passkeyOptions;
+        assert.equal(url, '/admin/tasks/stop-all/verify?requestId=42');
+        return verification;
+      };
+      const { reload, setActionStatus } = initTaskTable({
+        tableId: 'tasksTable', theadId: 'tasksHead', tbodyId: 'tasksBody',
+        dataUrl: '/app/tasks', actionStatusId: 'taskActionStatus'
+      });
+      initStopAllTasksDialog(message => {
+        setActionStatus(message);
+        return reload();
+      }, document);
+
+      stop.click();
+      assert.equal(dialog.open, true);
+      assert.deepEqual(requests.map(({ url }) => url), ['/app/tasks']);
+      dialog.close();
+      assert.equal(document.activeElement, stop);
+      assert.equal(prompts.length, 0);
+
+      stop.click();
+      const pending = confirm.click();
+      await setImmediate();
+      assert.deepEqual(prompts, [{ publicKey: { challenge: new Uint8Array([1, 2]), rpId: 'example.test' } }]);
+      assert.equal(confirm.disabled, true);
+      assert.equal(cancel.disabled, true);
+      await confirm.click();
+      assert.deepEqual(requests.map(({ url }) => url), ['/app/tasks', '/admin/tasks/stop-all/options']);
+
+      returnAssertion({ id: 'credential' });
+      await setImmediate();
+      assert.equal(dialog.open, true);
+      assert.equal(pageStatus.textContent, '');
+      acceptStop({ status: 200, json: async () => ({ message: 'Stop requested for 2 tasks.', requestedCount: 2 }) });
+      await pending;
+
+      assert.deepEqual(requests.map(({ url }) => url), [
+        '/app/tasks', '/admin/tasks/stop-all/options', '/admin/tasks/stop-all/verify?requestId=42', '/app/tasks'
+      ]);
+      assert.deepEqual(requests[1].init, { method: 'POST', redirect: 'error' });
+      assert.deepEqual(requests[2].init, {
+        method: 'POST', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'credential', type: 'public-key' })
+      });
+      assert.equal(dialog.open, false);
+      assert.equal(pageStatus.textContent, 'Stop requested for 2 tasks.');
+      assert.equal(document.activeElement, stop);
+    });
+  });
+});
+
+test('cancelled passkeys and rejected Stop all requests restore the dialog for retry', async () => {
+  await withDocument(async ({document, elements}) => {
+    const { stopAllTasksButton: stop, stopAllTasksDialog: dialog, stopAllTasksConfirmButton: confirm,
+      stopAllTasksCancelButton: cancel, stopAllTasksStatus: status } = elements;
+    let attempts = 0;
+    let verifications = 0;
+    await withPasskey(async () => {
+      if (attempts++ === 0) throw new DOMException('Cancelled', 'NotAllowedError');
+      return { id: 'credential' };
+    }, async () => {
+      globalThis.fetch = async url => {
+        if (url === '/admin/tasks/stop-all/options') return passkeyOptions;
+        assert.equal(url, '/admin/tasks/stop-all/verify?requestId=42');
+        verifications++;
+        return { status: 403, text: async () => 'Passkey could not be verified.' };
+      };
+      initStopAllTasksDialog(() => assert.fail('The task list should refresh only after acceptance'), document);
+      stop.click();
+
+      await confirm.click();
+      assert.equal(verifications, 0);
+      assert.equal(dialog.open, true);
+      assert.equal(confirm.disabled, false);
+      assert.equal(cancel.disabled, false);
+      assert.equal(status.textContent, 'Passkey confirmation was cancelled.');
+
+      await confirm.click();
+      assert.equal(verifications, 1);
+      assert.equal(dialog.open, true);
+      assert.equal(confirm.disabled, false);
+      assert.equal(cancel.disabled, false);
+      assert.match(status.textContent, /HTTP 403.*Passkey could not be verified/);
+      assert.equal(status.classes.has('is-error'), true);
+    });
   });
 });

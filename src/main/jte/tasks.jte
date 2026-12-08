@@ -32,8 +32,9 @@
         </select>
       </div>
       @if(userRole.equals("admin"))
-        <button id="pauseAllBtn" type="button" title="Set every task's pause to one hour from now">Pause all for 1 hour</button>
         <button id="resumeAllBtn" type="button" title="Resume automatic scheduling for all paused tasks in every lane">Resume all now</button>
+        <button id="pauseAllBtn" type="button" title="Set every task's pause to one hour from now">Pause all for 1 hour</button>
+        <button id="stopAllTasksButton" type="button" class="danger-action">Stop all tasks</button>
       @endif
     </div>
     <button id="refreshBtn" type="button" title="Reload">Reload</button>
@@ -101,6 +102,20 @@
     </div>
     <pre id="taskErrorContent" class="task-error-content" tabindex="0" aria-label="Full task error"></pre>
   </dialog>
+  @if(userRole.equals("admin"))
+    <dialog id="stopAllTasksDialog" class="server-stop-dialog" aria-labelledby="stopAllTasksTitle"
+            aria-describedby="stopAllTasksDescription">
+      <form method="dialog" class="server-stop-dialog-content">
+        <h2 id="stopAllTasksTitle">Stop all tasks?</h2>
+        <p id="stopAllTasksDescription">Request a stop for all currently running or starting tasks. Tasks stop at the next safe checkpoint. Automatic scheduling continues.</p>
+        <p id="stopAllTasksStatus" class="server-stop-status" role="status" aria-live="polite"></p>
+        <div class="server-stop-dialog-actions">
+          <button type="submit" id="stopAllTasksCancelButton" autofocus>Cancel</button>
+          <button type="button" id="stopAllTasksConfirmButton" class="danger-action">Stop all tasks</button>
+        </div>
+      </form>
+    </dialog>
+  @endif
   <script type="module" src="/js/tasks.js"></script>
   <script type="module" src="/js/task-history.js"></script>
 `)

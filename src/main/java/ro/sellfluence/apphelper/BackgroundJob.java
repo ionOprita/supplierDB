@@ -641,6 +641,25 @@ public class BackgroundJob {
         }
     }
 
+    /** Request a stop for every stoppable current attempt and return the number newly signaled. */
+    public int requestStopAll() {
+        synchronized (taskControlLock) {
+            return signalActiveStops();
+        }
+    }
+
+    // Caller holds taskControlLock.
+    private int signalActiveStops() {
+        int signaled = 0;
+        for (var claim : activeClaims.values()) {
+            if (claim.definition.stoppable() && !claim.finishing && !claim.stopRequested) {
+                claim.stopRequested = true;
+                signaled++;
+            }
+        }
+        return signaled;
+    }
+
     /**
      * Set the same one-hour deadline for every configured task atomically. Already claimed tasks may finish,
      * and manual runs remain available.
@@ -826,11 +845,7 @@ public class BackgroundJob {
     public void shutdown() {
         synchronized (taskControlLock) {
             running.set(false);
-            for (var claim : activeClaims.values()) {
-                if (claim.definition.stoppable() && !claim.finishing) {
-                    claim.stopRequested = true;
-                }
-            }
+            signalActiveStops();
             activeClaims.clear();
         }
         logger.info("BackgroundJob: Shutdown requested");

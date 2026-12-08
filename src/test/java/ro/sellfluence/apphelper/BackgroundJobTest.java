@@ -484,6 +484,62 @@ class BackgroundJobTest {
     }
 
     @Test
+    void stopAllSignalsCurrentStoppableAttemptsAcrossLanesOnlyOnce() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var orders = stoppableEmagTask("orders", checkpoint -> {
+            entered.countDown();
+            release.await();
+            checkpoint.run();
+        });
+        var reviews = BackgroundJob.reviewsTask(Runnable::run);
+        var tracking = BackgroundJob.importTrackingTask(Runnable::run);
+        var idleInSameLane = stoppableEmagTask("idle", Runnable::run);
+        var other = task("other", "otherLane", () -> {});
+        var store = new FakeTaskStore();
+        var executor = new HoldingExecutor();
+        var job = new BackgroundJob(store, executor, clockAt(NOW),
+                List.of(orders, reviews, tracking, idleInSameLane, other));
+        job.setTaskPaused(idleInSameLane.name(), true);
+        var pauseDeadlines = job.pausedTaskDeadlines();
+
+        assertEquals(0, job.requestStopAll());
+        for (var definition : List.of(orders, reviews, tracking, other)) {
+            assertEquals(ACCEPTED, job.requestRun(definition.name()).status());
+        }
+        assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(tracking.name()));
+
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var run = worker.submit(executor::runAll);
+            try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                assertEquals(2, job.requestStopAll());
+                assertEquals(Set.of(orders.name(), reviews.name(), tracking.name()), Set.copyOf(job.stoppingTaskNames()));
+                assertEquals(0, job.requestStopAll());
+                assertEquals(pauseDeadlines, job.pausedTaskDeadlines());
+            } finally {
+                release.countDown();
+            }
+            run.get(2, TimeUnit.SECONDS);
+        }
+
+        for (var definition : List.of(orders, reviews, tracking)) {
+            assertEquals("Stopped on request.", store.completedTaskErrors.get(definition.name()));
+        }
+        assertEquals("", store.completedTaskErrors.get(other.name()));
+        assertTrue(activeTasks(job).isEmpty());
+        assertEquals(0, job.requestStopAll());
+
+        assertEquals(ACCEPTED, job.requestRun(orders.name()).status());
+        executor.runAll();
+        assertEquals("", store.completedTaskErrors.get(orders.name()));
+        assertEquals(ACCEPTED, job.requestRun(idleInSameLane.name()).status());
+        executor.runAll();
+        assertEquals("", store.completedTaskErrors.get(idleInSameLane.name()));
+        assertEquals(pauseDeadlines, job.pausedTaskDeadlines());
+    }
+
+    @Test
     void emagApiStopsRetryAfterAnHourWithTheExistingSchedulingWindow() {
         var definitions = BackgroundJob.emagApiTaskDefinitions(null);
         assertEquals(List.of(4L, 4L, 24L, 4L, 4L, 168L),
