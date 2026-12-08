@@ -671,8 +671,8 @@ class BackgroundJobTest {
     }
 
     @Test
-    void reviewsWaitADayFromStartAndRetryFailuresAfterAnHourWithinTheEveningWindow() {
-        var definition = BackgroundJob.reviewsTask(() -> {});
+    void reviewsWaitADayFromStartAndRetryErrorsOrStopsAfterAnHourWithinTheEveningWindow() {
+        var definition = BackgroundJob.reviewsTask(_ -> {});
         assertEquals("Fetch product reviews from eMAG", definition.name());
         assertEquals(BackgroundJob.emagReviewsLane, definition.lane());
         assertEquals(Duration.ofDays(1), definition.interval());
@@ -713,6 +713,16 @@ class BackgroundJobTest {
         var retryDue = new HoldingExecutor();
         new BackgroundJob(failedStore, retryDue, clockAt(now.plusMinutes(1)), List.of(definition)).performWork();
         assertEquals(1, retryDue.queuedCount());
+
+        var stopped = completedAttempt(definition.name(), now, now.plusMinutes(5), "Stopped on request.");
+        assertEligibleAt(definition, stopped, now.plusHours(1).minusNanos(1), false);
+        assertEligibleAt(definition, stopped, now.plusHours(1), true);
+
+        var overnightStart = now.withHour(23).withMinute(30);
+        var stoppedOvernight = completedAttempt(definition.name(), overnightStart, overnightStart.plusMinutes(5),
+                "Stopped on request.");
+        assertEligibleAt(definition, stoppedOvernight, overnightStart.plusHours(1), false);
+        assertEligibleAt(definition, stoppedOvernight, followingEvening, true);
     }
 
     @Test
@@ -780,9 +790,12 @@ class BackgroundJobTest {
     }
 
     @Test
-    void reviewsHaveAnIndependentLaneAndHonorPauseAndManualRunControls() {
-        var reviewTask = BackgroundJob.reviewsTask(() -> {});
-        var job = new BackgroundJob(new FakeTaskStore(), new HoldingExecutor(), clockAt(NOW.withHour(3)), List.of(
+    void reviewsHaveAnIndependentLaneAndHonorPauseManualRunAndStopControls() {
+        var completed = new AtomicInteger();
+        var reviewTask = BackgroundJob.reviewsTask(_ -> completed.incrementAndGet());
+        var store = new FakeTaskStore();
+        var executor = new HoldingExecutor();
+        var job = new BackgroundJob(store, executor, clockAt(NOW.withHour(3)), List.of(
                 reviewTask,
                 task("orders", BackgroundJob.emagApiLane, () -> {}),
                 task("sheets", BackgroundJob.googleApiLane, () -> {}),
@@ -797,6 +810,18 @@ class BackgroundJobTest {
         assertEquals(4, activeTasks(job).size());
         assertEquals(reviewTask.name(), activeTasks(job).get(BackgroundJob.emagReviewsLane));
         assertEquals(BUSY, job.requestRun(reviewTask.name()).status());
+        assertEquals(List.of(reviewTask.name()), job.stoppableTaskNames());
+
+        assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(reviewTask.name()));
+        assertEquals(List.of(reviewTask.name()), job.stoppingTaskNames());
+        executor.runAll();
+
+        assertEquals(0, completed.get());
+        assertEquals("Stopped on request.", store.completedTaskErrors.get(reviewTask.name()));
+        assertEquals("", store.completedTaskErrors.get("orders"));
+        assertEquals("", store.completedTaskErrors.get("sheets"));
+        assertTrue(job.stoppingTaskNames().isEmpty());
+        assertTrue(activeTasks(job).isEmpty());
     }
 
     @Test

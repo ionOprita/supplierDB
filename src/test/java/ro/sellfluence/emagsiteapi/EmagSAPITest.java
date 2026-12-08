@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.net.HttpURLConnection.HTTP_BAD_GATEWAY;
@@ -223,6 +224,51 @@ class EmagSAPITest {
         }, ignored -> { throw interruption; }));
         assertSame(interruption, thrown);
         assertEquals(1, calls.get());
+    }
+
+    @Test
+    void stopWhileReadingTheSecondPageDoesNotReturnASnapshot() {
+        var requestedOffsets = new ArrayList<Integer>();
+        var stopRequested = new AtomicBoolean();
+        var stopped = new IllegalStateException("Stop requested");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> EmagSAPI.getReviews(offset -> {
+            requestedOffsets.add(offset);
+            if (offset == 0) {
+                return new EmagSAPI.HttpResult(HTTP_OK, page(2, review(11)));
+            }
+            stopRequested.set(true);
+            return new EmagSAPI.HttpResult(HTTP_OK, page(2, review(12)));
+        }, ignored -> { throw new AssertionError("Unexpected retry"); }, () -> {
+            if (stopRequested.get()) {
+                throw stopped;
+            }
+        }));
+
+        assertSame(stopped, thrown);
+        assertEquals(List.of(0, 1), requestedOffsets);
+    }
+
+    @Test
+    void stopDuringBackoffForTheSecondPageDoesNotRetryOrReturnAPartialSnapshot() {
+        var requestedOffsets = new ArrayList<Integer>();
+        var delays = new ArrayList<Long>();
+        var stopped = new IllegalStateException("Stop requested");
+
+        var thrown = assertThrows(IllegalStateException.class, () -> EmagSAPI.getReviews(offset -> {
+            requestedOffsets.add(offset);
+            return offset == 0
+                    ? new EmagSAPI.HttpResult(HTTP_OK, page(2, review(11)))
+                    : new EmagSAPI.HttpResult(HTTP_BAD_GATEWAY, "");
+        }, delay -> delays.add(delay), () -> {
+            if (!delays.isEmpty()) {
+                throw stopped;
+            }
+        }));
+
+        assertSame(stopped, thrown);
+        assertEquals(List.of(0, 1), requestedOffsets);
+        assertEquals(List.of(250L), delays);
     }
 
     private static String page(int count, String... reviews) {

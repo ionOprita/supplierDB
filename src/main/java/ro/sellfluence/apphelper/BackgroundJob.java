@@ -298,7 +298,7 @@ public class BackgroundJob {
         definitions.addAll(googleApiTaskDefinitions(db, clock));
         definitions.addAll(emagApiTaskDefinitions(db));
 
-        definitions.add(reviewsTask(() -> FetchReviews.fetchReviews(db, clock)));
+        definitions.add(reviewsTask(checkpoint -> FetchReviews.fetchReviews(db, clock, checkpoint)));
         definitions.addAll(dashboardTaskDefinitions(db, clock, dashboardAliases));
         return List.copyOf(definitions);
     }
@@ -437,7 +437,7 @@ public class BackgroundJob {
         );
     }
 
-    static TaskDefinition reviewsTask(CheckedAction action) {
+    static TaskDefinition reviewsTask(StoppableAction action) {
         return new TaskDefinition(
                 "Fetch product reviews from eMAG",
                 emagReviewsLane,
@@ -445,6 +445,7 @@ public class BackgroundJob {
                 executeHourly,
                 runOnlyInTheEvening,
                 null,
+                true,
                 action
         );
     }

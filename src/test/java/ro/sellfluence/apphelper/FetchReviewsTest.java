@@ -14,6 +14,8 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -137,6 +139,50 @@ class FetchReviewsTest {
                 _ -> fail("Products could not be read"), (_, _, _) -> fail("No response to store")));
 
         assertSame(failure, exception);
+    }
+
+    @Test
+    void stopAfterFetchingLeavesTheLastUnstoredProductForTheNextRun() throws Exception {
+        var products = List.of(product("A", true, false), product("B", true, false), product("C", true, false));
+        var stored = new ArrayList<String>();
+        var stopRequested = new AtomicBoolean();
+        var stopped = new CancellationException("Stop requested");
+        FetchReviews.ReviewStore store = (pnk, _, _) -> {
+            stored.add(pnk);
+            return EMPTY_RESULT;
+        };
+
+        var failure = assertThrows(CancellationException.class, () -> FetchReviews.fetchReviews(CLOCK,
+                () -> products, pnk -> {
+                    if (pnk.equals("B")) stopRequested.set(true);
+                    if (pnk.equals("C")) fail("Stop must skip later products");
+                    return EMPTY_RESPONSE;
+                }, store, () -> {
+                    if (stopRequested.get()) throw stopped;
+                }));
+
+        assertSame(stopped, failure);
+        assertEquals(List.of("A"), stored);
+
+        stopRequested.set(false);
+        FetchReviews.fetchReviews(CLOCK, () -> products, _ -> EMPTY_RESPONSE, store);
+        assertEquals(List.of("A", "A", "B", "C"), stored,
+                "A retry refetches earlier products as well as those skipped during the stopped run");
+    }
+
+    @Test
+    void stopDuringPaginationIsNotAggregatedAsAProductFailure() {
+        var requested = new ArrayList<String>();
+        var stopped = new CancellationException("Stop requested while fetching a page");
+
+        var failure = assertThrows(CancellationException.class, () -> FetchReviews.fetchReviews(CLOCK,
+                () -> List.of(product("A", true, false), product("B", true, false)), pnk -> {
+                    requested.add(pnk);
+                    throw stopped;
+                }, (_, _, _) -> fail("An incomplete response must not be stored"), () -> {}));
+
+        assertSame(stopped, failure);
+        assertEquals(List.of("A"), requested);
     }
 
     @Test

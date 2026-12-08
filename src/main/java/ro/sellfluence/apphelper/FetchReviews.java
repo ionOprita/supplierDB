@@ -3,6 +3,7 @@ package ro.sellfluence.apphelper;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.PlaywrightException;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.ProductTable.ProductInfo;
 import ro.sellfluence.db.ReviewsTable.StoreResult;
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.logging.Logger;
 
 import static java.util.logging.Level.INFO;
@@ -30,29 +32,44 @@ public final class FetchReviews {
     }
 
     public static void fetchReviews(EmagMirrorDB db, Clock clock) throws SQLException, InterruptedException {
+        fetchReviews(db, clock, () -> {});
+    }
+
+    static void fetchReviews(EmagMirrorDB db, Clock clock, Runnable checkpoint)
+            throws SQLException, InterruptedException {
         Objects.requireNonNull(db, "db");
         Objects.requireNonNull(clock, "clock");
-        checkInterrupted();
+        checkStop(checkpoint);
         var pnks = eligiblePnks(db.readProducts());
         if (pnks.isEmpty()) {
             logger.info("Fetching reviews for 0 products");
             return;
         }
+        checkStop(checkpoint);
         try (var playwright = Playwright.create();
              Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setChannel("chromium").setHeadless(false));
              var context = browser.newContext()) {
             var page = context.newPage();
+            checkStop(checkpoint);
             page.navigate("https://emag.ro/");
-            processReviews(clock, pnks, pnk -> EmagSAPI.getReviews(page, pnk), db::storeReviews);
+            processReviews(clock, pnks, pnk -> EmagSAPI.getReviews(page, pnk, checkpoint), db::storeReviews, checkpoint);
+        } catch (PlaywrightException e) {
+            checkpoint.run();
+            throw e;
         }
     }
 
     static void fetchReviews(Clock clock, ProductReader reader, ReviewFetcher fetcher, ReviewStore store)
             throws SQLException, InterruptedException {
+        fetchReviews(clock, reader, fetcher, store, () -> {});
+    }
+
+    static void fetchReviews(Clock clock, ProductReader reader, ReviewFetcher fetcher, ReviewStore store,
+                             Runnable checkpoint) throws SQLException, InterruptedException {
         Objects.requireNonNull(clock, "clock");
-        checkInterrupted();
+        checkStop(checkpoint);
         var pnks = eligiblePnks(reader.read());
-        processReviews(clock, pnks, fetcher, store);
+        processReviews(clock, pnks, fetcher, store, checkpoint);
     }
 
     private static List<String> eligiblePnks(List<ProductInfo> products) {
@@ -66,9 +83,9 @@ public final class FetchReviews {
                 .toList();
     }
 
-    private static void processReviews(Clock clock, List<String> pnks, ReviewFetcher fetcher, ReviewStore store)
-            throws InterruptedException {
-        checkInterrupted();
+    private static void processReviews(Clock clock, List<String> pnks, ReviewFetcher fetcher, ReviewStore store,
+                                       Runnable checkpoint) throws InterruptedException {
+        checkStop(checkpoint);
         var failures = new ArrayList<Exception>();
         int succeeded = 0;
         int inserted = 0;
@@ -78,12 +95,12 @@ public final class FetchReviews {
         logger.info("Fetching reviews for %d products".formatted(pnks.size()));
 
         for (int index = 0; index < pnks.size(); index++) {
-            checkInterrupted();
+            checkStop(checkpoint);
             var pnk = pnks.get(index);
             logger.info("Fetching reviews for %s (%d/%d)".formatted(pnk, index + 1, pnks.size()));
             try {
                 var response = fetcher.fetch(pnk);
-                checkInterrupted();
+                checkStop(checkpoint);
                 // Timestamp only complete responses, after all pages have been fetched.
                 var result = store.store(pnk, clock.instant(), response);
                 succeeded++;
@@ -93,7 +110,9 @@ public final class FetchReviews {
                 notReturned += result.notReturned();
                 logger.info("Stored reviews for %s: %d inserted, %d changed, %d unchanged, %d not returned"
                         .formatted(pnk, result.inserted(), result.changed(), result.unchanged(), result.notReturned()));
-                checkInterrupted();
+                checkStop(checkpoint);
+            } catch (CancellationException stopped) {
+                throw stopped;
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 throw exception;
@@ -108,7 +127,7 @@ public final class FetchReviews {
             }
         }
 
-        checkInterrupted();
+        checkStop(checkpoint);
         logger.info("Reviews refresh: %d/%d products succeeded, %d failed; "
                 .formatted(succeeded, pnks.size(), failures.size())
                 + "%d inserted, %d changed, %d unchanged, %d not returned"
@@ -121,7 +140,8 @@ public final class FetchReviews {
         }
     }
 
-    private static void checkInterrupted() throws InterruptedException {
+    private static void checkStop(Runnable checkpoint) throws InterruptedException {
+        checkpoint.run();
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("Review fetch interrupted");
         }
