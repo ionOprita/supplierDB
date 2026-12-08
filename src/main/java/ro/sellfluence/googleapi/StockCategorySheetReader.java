@@ -6,6 +6,7 @@ import com.google.api.services.sheets.v4.model.RowData;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Source;
 import ro.sellfluence.db.StockCategoryReport.SourceProduct;
+import ro.sellfluence.db.StockCategoryReport.TransportSettings;
 import ro.sellfluence.googleapi.SheetsAPI.SheetGrid;
 
 import java.io.IOException;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -28,7 +30,12 @@ public final class StockCategorySheetReader {
     private StockCategorySheetReader() {}
     public record Capture(String group, String spreadsheetId, List<Tab> categories) {}
     public record Tab(int sheetId, String title, int position, Source source) {}
-    record Settings(LocalDate first, int startAfterDays, BigDecimal delay) {}
+    record Settings(LocalDate first, int startAfterDays, BigDecimal delay, TransportSettings transport) {}
+
+    static TransportSettings readTransportSettings(String spreadsheetId) throws IOException {
+        var book = SheetsAPI.getReadOnlySpreadSheetById(defaultGoogleApp, spreadsheetId);
+        return transportSettings(book.getRawValueRanges(List.of("'Setari'!B20:C26")).getFirst());
+    }
 
     public static Map<String, BigDecimal> readMarketShares(String spreadsheetId, int sheetId) throws IOException {
         var book = SheetsAPI.getReadOnlySpreadSheetById(defaultGoogleApp, spreadsheetId);
@@ -45,7 +52,7 @@ public final class StockCategorySheetReader {
         var categories = tabs.stream().filter(tab -> tab.title().matches("[0-9]+\\.\\s*.*")).toList();
         if (categories.isEmpty()) throw new IllegalArgumentException("Missing numbered category tabs in " + name);
         var ranges = new ArrayList<String>();
-        ranges.add("'Setari'!B5:C8");
+        ranges.add("'Setari'!B5:C26");
         ranges.add("'Stoc la data'!D2:" + toColumnName(counts.columns()) + counts.rows());
         for (var tab : categories) ranges.add("'" + tab.title().replace("'", "''") + "'!B2:F" + tab.rows());
         var values = book.getRawValueRanges(ranges);
@@ -106,7 +113,32 @@ public final class StockCategorySheetReader {
         var delay = number(raw(rows, 3, 1));
         if (first.getDayOfMonth() != 1 || start == null || delay == null || start.signum() < 0 || delay.signum() < 0)
             throw new IllegalArgumentException("Invalid month or forecast settings in Setari!C5:C8");
-        return new Settings(first, start.intValueExact(), delay);
+        // The transport section starts at row 20; older workbooks can end before this row.
+        var transportRows = rows.subList(Math.min(15, rows.size()), rows.size());
+        return new Settings(first, start.intValueExact(), delay, transportSettings(transportRows));
+    }
+
+    static TransportSettings transportSettings(List<List<Object>> rows) {
+        Integer airMonths = null, seaMonths = null, airDays = null, railDays = null, seaDays = null;
+        for (var row : rows) {
+            if (!(at(row, 0) instanceof String text) || !(at(row, 1) instanceof Number number)) continue;
+            int amount;
+            try {
+                amount = new BigDecimal(number.toString()).intValueExact();
+            } catch (ArithmeticException | NumberFormatException ignored) {
+                continue;
+            }
+            if (amount < 0) continue;
+            String label = text.strip().toUpperCase(Locale.ROOT);
+            if (label.contains("LUNI") && label.endsWith("(AIR)")) airMonths = amount;
+            else if (label.contains("LUNI") && label.endsWith("(SEA)")) seaMonths = amount;
+            else switch (label) {
+                case "AIR" -> airDays = amount;
+                case "RAIL" -> railDays = amount;
+                case "SEA" -> seaDays = amount;
+            }
+        }
+        return new TransportSettings(airMonths, seaMonths, airDays, railDays, seaDays);
     }
 
     /** Counts are keyed by PNK and the actual date of inventory. Midmonth counts are not opening stock. */
@@ -255,6 +287,6 @@ public final class StockCategorySheetReader {
             products.add(new SourceProduct(name, text(value(rows, row, 3)), pnk, Boolean.TRUE.equals(withdrawn), movements));
         }
         return new Tab(tab.sheetId(), title, grid.position(), new Source(null, months.getFirst(), months.getLast(),
-                settings.startAfterDays(), settings.delay(), market, products, marketShares(rows)));
+                settings.startAfterDays(), settings.delay(), market, products, marketShares(rows), settings.transport()));
     }
 }

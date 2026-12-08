@@ -72,6 +72,8 @@ class StockCategoryRoutesIntegrationTest {
                 sql.execute("""
                         CREATE TABLE vendor(id INT, vendor_group TEXT, company_name TEXT);
                         INSERT INTO vendor VALUES (1,'S','Firma S'),(2,'K','Firma K'),(3,'Z','Firma Z');
+                        CREATE TABLE product(vendor INT, emag_pnk TEXT, continue_to_sell BOOLEAN NOT NULL);
+                        INSERT INTO product VALUES (1,'P',TRUE),(1,'P2',FALSE),(2,'P4',TRUE);
                         CREATE TABLE emag_order(surrogate_id INT, vendor_id INT, id INT, status INT,
                                                 date TIMESTAMP, created TIMESTAMP, modified TIMESTAMP);
                         CREATE TABLE product_in_order(emag_order_surrogate_id INT, part_number_key TEXT, quantity INT);
@@ -84,6 +86,7 @@ class StockCategoryRoutesIntegrationTest {
                 var following = month.plusMonths(1);
                 var source = """
                         {"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0.5,
+                         "transportSettings":{"airMonths":3,"seaMonths":6,"airDays":12,"railDays":42,"seaDays":90},
                          "sheetMarketShare":{"%s":0.0721},"marketUnits":{"%s":10,"%s":15,"%s":15,"%s":30},"products":[
                            {"name":"M1","company":"S","pnk":"P","withdrawn":false,"months":{
                               "%s":{"openingStock":60},"%s":{"manualSales":999,"imports":5,"offset":-3},
@@ -98,7 +101,7 @@ class StockCategoryRoutesIntegrationTest {
                 sql.execute("""
                         INSERT INTO stock_category VALUES ('S',19,'Accessories',2,
                             '{"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0,"marketUnits":{},"products":[
-                             {"name":"Case","pnk":"P4","months":{}}]}')
+                             {"name":"Case","pnk":"P4","months":{}},{"name":"Old case","pnk":"OLD","withdrawn":true,"months":{}}]}')
                         """.formatted(month, month.plusMonths(8)));
                 sql.execute("""
                         INSERT INTO stock_category_observation (vendor_group, sheet_id, pnk, month, revision,
@@ -140,6 +143,7 @@ class StockCategoryRoutesIntegrationTest {
                         var lastMonth = month.plusMonths(8);
                         assertEquals(1, call(client, report + "?from=" + lastMonth, null, 200, false).get("months").size());
                         var current = report + "?from=" + month + "&to=" + month;
+                        verifyCentralizer(client, base, current, month);
                         var point = "/products/0/months/0/";
                         assertEquals(6, call(client, current, null, 200, false).at(point + "actualSales").asInt());
                         verifyHistoricalStockIsReadOnly(client, report, previous, month);
@@ -159,6 +163,7 @@ class StockCategoryRoutesIntegrationTest {
                         verifyForecast(client, report, following, 74);
                         verifyClosingStock(client, report, month, sql);
                         verifyHistoricalImportPlan(client, report, previous, sql);
+                        verifyCentralizer(client, base, current, month);
                         if (Boolean.getBoolean("stockCategories.browser"))
                             StockCategoryBrowserTest.verifyClosingStockInBrowser("http://127.0.0.1:" + app.port(), month, sql);
                     } finally {
@@ -169,6 +174,37 @@ class StockCategoryRoutesIntegrationTest {
                 sql.execute("DROP SCHEMA " + schema + " CASCADE");
             }
         }
+    }
+
+    private static void verifyCentralizer(HttpClient client, String base, String current, YearMonth month) throws Exception {
+        var overview = call(client, base + "/S/centralizator", null, 200, false);
+        assertEquals(month.toString(), overview.get("asOf").asString().substring(0, 7));
+        var end = month.plusMonths(8).withMonth(12);
+        int monthCount = Math.toIntExact(month.until(end, java.time.temporal.ChronoUnit.MONTHS) + 1);
+        assertEquals(monthCount, overview.get("months").size());
+        assertEquals(end.toString(), overview.get("months").get(monthCount - 1).asString());
+        assertTrue(overview.get("markers").get(month.plusMonths(6).toString()).toString().contains("\"SEA\""));
+        assertEquals(4, overview.get("products").size());
+        var category = call(client, current, null, 200, false);
+        boolean foundTrimmer = false;
+        for (var row : overview.get("products")) {
+            assertEquals(monthCount, row.get("balances").size());
+            assertNotEquals("OLD", row.get("pnk").asString());
+            if (row.get("pnk").asString().equals("P")) {
+                foundTrimmer = true;
+                assertTrue(row.get("continueToSell").asBoolean());
+                assertEquals("Trimmers", row.get("category").asString());
+                assertEquals(category.at("/products/0/months/0/stockEom"), row.at("/balances/0"));
+            }
+            if (row.get("pnk").asString().equals("P2")) assertFalse(row.get("attention").asBoolean());
+            if (row.get("pnk").asString().equals("P4")) {
+                assertTrue(row.get("continueToSell").isNull());
+                assertTrue(row.get("attention").isNull());
+                assertTrue(row.at("/balances/0").isNull());
+                assertEquals("unknown", row.at("/depletion/status").asString());
+            }
+        }
+        assertTrue(foundTrimmer);
     }
 
     private static void verifySalesCorrections(HttpClient client, String report, YearMonth month, Statement sql)

@@ -29,6 +29,7 @@ final class StockCategoryRoutes {
 
     static void register(JavalinDefaultRoutingApi app, StockCategoryTable table) {
         app.get("/app/stocuri/categories", ctx -> respond(ctx, table::list));
+        app.get("/app/stocuri/{group}/centralizator", ctx -> respond(ctx, () -> table.centralizer(ctx.pathParam("group"))));
         app.get(CATEGORY, ctx -> respond(ctx, () -> table.report(ctx.pathParam("group"), id(ctx),
                 ctx.queryParam("from"), ctx.queryParam("to"))));
         app.put(CATEGORY + "/sales-correction", ctx -> edit(ctx, StockCategoryTable.SalesCorrection.class, table::correctSales));

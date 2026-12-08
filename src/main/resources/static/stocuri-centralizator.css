@@ -1,0 +1,54 @@
+#stockCentralizer {
+  max-width: 100%;
+  min-width: 0;
+  padding-bottom: 1.5rem;
+}
+#stockCentralizer [hidden], #centralizerNotice:empty { display: none; }
+#stockCentralizer label { display: block; padding: 0; margin-bottom: .3rem; font-size: .88rem; }
+#centralizerGroup { width: auto; min-width: 11rem; max-width: 100%; margin: 0; }
+#centralizerNotice { margin-block: .8rem; }
+#centralizerNotice[data-error] { color: var(--danger); }
+#centralizerGrid {
+  max-height: 73vh; max-width: 100%; overflow: auto; margin-top: 1rem;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+}
+#centralizerTable {
+  border-spacing: 0; border-collapse: separate; width: 100%; min-width: 48rem;
+  font-size: .87rem; line-height: 1.35; font-variant-numeric: tabular-nums;
+}
+#centralizerTable :is(th, td) {
+  padding: .5rem .65rem; border: 0; border-bottom: 1px solid var(--border); vertical-align: middle;
+}
+#centralizerTable thead th { background: var(--surface-alt); white-space: nowrap; vertical-align: top; }
+#centralizerTable .centralizer-markers {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; margin-top: .18rem;
+  color: var(--app-active-text); font-size: .73rem; font-weight: 650;
+}
+#centralizerTable tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+#centralizerTable thead tr > :first-child { z-index: 4; background: var(--surface-alt); }
+#centralizerTable tbody th { min-width: 9rem; max-width: 18rem; overflow-wrap: anywhere; }
+#centralizerTable tbody tr > td { background: var(--surface); }
+#centralizerTable tbody tr:last-child > * { border-bottom: 0; }
+#centralizerTable small { display: block; font-size: .75rem; font-weight: normal; color: var(--muted); }
+#centralizerTable [data-month] { min-width: 4.2rem; text-align: right; }
+#centralizerTable tr > :nth-child(2) { text-align: center; }
+#centralizerTable td[data-attention="true"] { color: var(--danger); font-size: 1.1rem; }
+#centralizerTable td[data-attention="unknown"] { color: var(--muted); }
+#centralizerTable .depleted { color: var(--danger); font-weight: 650; }
+#centralizerTable [data-transport] { color: #171717; }
+#centralizerTable [data-transport] .centralizer-markers { color: inherit; }
+#centralizerTable [data-transport="AIR"] { background: #b5a291; }
+#centralizerTable th[data-transport="AIR"] { background: #ac9683; }
+#centralizerTable [data-transport="RAIL"] { background: #f4767e; }
+#centralizerTable [data-transport="SEA"] { background: #b7b7b7; }
+#centralizerTable td[data-transport].depleted { color: #fff; background: #990000; }
+#centralizerTable td[data-metric="depletionMonth"] { min-width: 8.5rem; }
+#centralizerTable [tabindex]:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+#centralizerTable [tabindex]:focus-visible::after {
+  display: block; max-width: 16rem; margin-top: .2rem; content: attr(title);
+  color: var(--muted); font-size: .76rem; font-weight: normal;
+}
+@media (max-width: 700px) {
+  #centralizerTable tbody th { min-width: 7rem; max-width: 9rem; }
+  #centralizerTable :is(th, td) { padding: .42rem .5rem; }
+}

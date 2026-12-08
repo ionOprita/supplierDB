@@ -3155,6 +3155,7 @@ public class Server {
 
     static String toPageTitle(String page) {
         if ("stocuri-categorii".equals(page)) return "Categorii de stocuri";
+        if ("stocuri-centralizator".equals(page)) return "Centralizator stoc";
         if ("overview".equals(page)) return "Sales Dashboard";
         if ("gmv-dashboard".equals(page)) return "GMV Dashboard";
         if ("profit-exposure".equals(page)) return "Calc. Expunere & Profit";

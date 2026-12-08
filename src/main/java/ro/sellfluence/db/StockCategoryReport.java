@@ -31,15 +31,24 @@ public final class StockCategoryReport {
 
     public record Category(String group, int id, String title, int position) {}
     public record Source(String spreadsheetId, String firstMonth, String lastMonth, int startAfterDays, BigDecimal delayDays,
-                         Map<String, BigDecimal> marketUnits, List<SourceProduct> products, Map<String, BigDecimal> sheetMarketShare) {
+                         Map<String, BigDecimal> marketUnits, List<SourceProduct> products, Map<String, BigDecimal> sheetMarketShare,
+                         TransportSettings transportSettings) {
         public Source {
             if (sheetMarketShare == null) sheetMarketShare = Map.of();
+        }
+
+        public Source(String spreadsheetId, String firstMonth, String lastMonth, int startAfterDays, BigDecimal delayDays,
+                      Map<String, BigDecimal> marketUnits, List<SourceProduct> products, Map<String, BigDecimal> sheetMarketShare) {
+            this(spreadsheetId, firstMonth, lastMonth, startAfterDays, delayDays, marketUnits, products, sheetMarketShare, null);
         }
 
         public Source(String spreadsheetId, String firstMonth, String lastMonth, int startAfterDays, BigDecimal delayDays,
                       Map<String, BigDecimal> marketUnits, List<SourceProduct> products) {
             this(spreadsheetId, firstMonth, lastMonth, startAfterDays, delayDays, marketUnits, products, Map.of());
         }
+    }
+    public record TransportSettings(Integer airMonths, Integer seaMonths, Integer airDays, Integer railDays, Integer seaDays) {
+        public static final TransportSettings EMPTY = new TransportSettings(null, null, null, null, null);
     }
     public record SourceProduct(String name, String company, String pnk, boolean withdrawn, Map<String, Movement> months) {}
     public record Movement(BigDecimal imports, BigDecimal withdrawals, BigDecimal offset, BigDecimal openingStock,

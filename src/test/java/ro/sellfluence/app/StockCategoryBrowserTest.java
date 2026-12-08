@@ -16,10 +16,15 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.net.URI;
 import java.nio.file.Path;
 import java.sql.Statement;
+import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.format.TextStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledIfSystemProperty(named = "stockCategories.browser", matches = "true")
 class StockCategoryBrowserTest {
     private static final String PAGE = "/private/stocuri-categorii";
+    private static final String CENTRALIZER = "/private/stocuri-centralizator";
     private static final String REPORT = "/app/stocuri/S/categories/738816649";
     private static final String CATEGORIES = """
             [{"group":"S","id":738816649,"title":"Trimmers","position":2}]
@@ -356,6 +362,9 @@ class StockCategoryBrowserTest {
         var importsHtml = new StringOutput();
         Server.createJteEngine().render("importuri.jte", Map.of(
                 "userName","Ana","userRole","user","pageTitle","Importuri"), importsHtml);
+        var centralizerHtml = new StringOutput();
+        Server.createJteEngine().render("stocuri-centralizator.jte", Map.of(
+                "userName","Ana","userRole","user","pageTitle",Server.toPageTitle("stocuri-centralizator")), centralizerHtml);
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();
             page.setDefaultTimeout(5000);
@@ -367,6 +376,8 @@ class StockCategoryBrowserTest {
                     route.fulfill(new Route.FulfillOptions().setContentType("text/html").setBody(html.toString()));
                 } else if (path.equals("/private/importuri")) {
                     route.fulfill(new Route.FulfillOptions().setContentType("text/html").setBody(importsHtml.toString()));
+                } else if (path.equals(CENTRALIZER)) {
+                    route.fulfill(new Route.FulfillOptions().setContentType("text/html").setBody(centralizerHtml.toString()));
                 } else if (path.startsWith("/app/stocuri/")) {
                     route.resume();
                 } else if (path.startsWith("/js/") || path.startsWith("/img/") || path.endsWith(".css")) {
@@ -395,6 +406,7 @@ class StockCategoryBrowserTest {
             assertThat(total.locator(".sc-stock-value")).hasText("847");
             assertThat(total.locator("button")).hasCount(0);
 
+            verifyCentralizerInBrowser(page, current, sql);
             assertThat(stock.locator(".sc-import-details")).hasCount(0);
             chooseAction(page, stock, "#scActionShipment");
             selectNewDossier(page);
@@ -464,6 +476,137 @@ class StockCategoryBrowserTest {
             page.reload();
             verifyCurrentReceiptsInBrowser(page, current, manualDossier);
         }
+    }
+
+    private static void verifyCentralizerInBrowser(Page page, YearMonth current, Statement sql) throws Exception {
+        var future = current.plusMonths(1);
+        var julyScenario = current.plusMonths(7);
+        var dossier = UUID.randomUUID();
+        sql.execute("""
+                INSERT INTO stock_category VALUES ('K',91,'Accesorii',2,'{
+                    "firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0,"marketUnits":{},
+                    "transportSettings":{"airMonths":3,"seaMonths":6,"airDays":12,"railDays":42,"seaDays":90},
+                    "products":[{"name":"Perie","pnk":"K1","months":{"%s":{"openingStock":10}}},
+                        {"name":"HGMIG-U01","pnk":"DJ6JYWYBM","months":{"%s":{"openingStock":62},"%s":{"imports":504}}},
+                        {"name":"HGMIG-P01","pnk":"D96JYWYBM","months":{"%s":{"openingStock":30}}},
+                        {"name":"Fără inventar","pnk":"K2","months":{}}]}');
+                INSERT INTO product(vendor,emag_pnk,continue_to_sell) VALUES (2,'DJ6JYWYBM',true),(2,'D96JYWYBM',true);
+                INSERT INTO stock_category_observation (vendor_group,sheet_id,pnk,month,revision,forecast_override,forecast_by,forecast_at)
+                    VALUES ('K',91,'K1','%s',1,0,'Ana',CURRENT_TIMESTAMP),
+                           ('K',91,'K1','%s',1,%d,'Ana',CURRENT_TIMESTAMP);
+                INSERT INTO stock_import(id,vendor_group,revision,fields,units)
+                    VALUES ('%s','K',1,'{"reference":"Perii","arrivalDate":"%s"}',25);
+                INSERT INTO stock_import_line(import_id,position,model,pnk,quantity)
+                    VALUES ('%s',0,'Perie','K1',25);
+                INSERT INTO stock_category_shipment(request_id,import_id,vendor_group,sheet_id,month,pnk,requested_quantity,created_by)
+                    VALUES (gen_random_uuid(),'%s','K',91,'%s','K1',25,'Ana');
+                """.formatted(current, current.plusMonths(12), current, current, julyScenario, current,
+                current.atDay(1), future.atDay(1), future.lengthOfMonth(),
+                dossier, future.atDay(20), dossier, dossier, future.atDay(1)));
+        // The first drill can run out on day 9 if its 504 units arrive late, or day 4 three months later.
+        // The second drill closes below zero in the SEA month.
+        try (var insert = sql.getConnection().prepareStatement("""
+                INSERT INTO stock_category_observation(vendor_group,sheet_id,pnk,month,revision,forecast_override,forecast_by,forecast_at)
+                VALUES ('K',91,?,?,1,?,'Ana',CURRENT_TIMESTAMP)
+                """)) {
+            for (int i = 0; i <= 12; i++) {
+                var month = current.plusMonths(i);
+                int units = switch (i) {
+                    case 7 -> 7 * julyScenario.lengthOfMonth();
+                    case 8 -> 100;
+                    case 9 -> 62 + 504 - 7 * julyScenario.lengthOfMonth() - 100 - 10;
+                    case 10 -> 3 * month.lengthOfMonth();
+                    default -> 0;
+                };
+                insert.setObject(2, month.atDay(1));
+                insert.setString(1, "DJ6JYWYBM");
+                insert.setInt(3, units);
+                insert.addBatch();
+                insert.setString(1, "D96JYWYBM");
+                insert.setInt(3, i == 3 || i == 6 ? 30 : 0);
+                insert.addBatch();
+            }
+            insert.executeBatch();
+        }
+
+        var categoryUrl = page.url();
+        page.locator("#appNavigation a[href='" + CENTRALIZER + "']").click();
+        assertThat(page).hasTitle("Centralizator stoc");
+        var table = page.locator("#centralizerTable");
+        assertThat(table.locator("tr[data-pnk='B1'] td[data-month='" + future + "']")).hasText("800");
+        page.locator("#centralizerGroup").selectOption("K");
+        var row = table.locator("tr[data-pnk='K1']");
+        assertThat(row.locator("td[data-status='date']")).hasAttribute("aria-description", Pattern.compile(".*10 .*", Pattern.DOTALL));
+        assertThat(row.locator("td[data-month='" + future + "']")).hasText(String.valueOf(35 - future.lengthOfMonth()));
+        var end = YearMonth.of(current.plusMonths(8).getYear(), 12);
+        assertThat(row.locator("td[data-month]")).hasCount(Math.toIntExact(current.until(end, ChronoUnit.MONTHS) + 1));
+        assertThat(table.locator("thead th[data-month]").last()).hasAttribute("data-month", end.toString());
+        var today = LocalDate.now(ZoneId.of("Europe/Bucharest"));
+        var air = today.plusMonths(3);
+        var sea = today.plusMonths(6);
+        var rail = air.plusDays(Math.round(ChronoUnit.DAYS.between(air, sea) * 30.0 / 78.0));
+        for (var marker : Map.of("Azi", current, "AIR", YearMonth.from(air), "RAIL", YearMonth.from(rail),
+                "SEA", YearMonth.from(sea), "BF", YearMonth.of(end.getYear(), 11)).entrySet()) {
+            assertThat(table.locator("thead th[data-month='" + marker.getValue() + "'] [data-marker='" + marker.getKey() + "']")).isVisible();
+        }
+        var firstDrill = table.locator("tr[data-pnk='DJ6JYWYBM']");
+        var secondDrill = table.locator("tr[data-pnk='D96JYWYBM']");
+        var ro = Locale.forLanguageTag("ro");
+        var shortage = firstDrill.locator("td[data-metric='depletionMonth']");
+        var earlyMonth = julyScenario.getMonth().getDisplayName(TextStyle.FULL, ro);
+        var lateMonth = current.plusMonths(10).getMonth().getDisplayName(TextStyle.FULL, ro);
+        assertThat(shortage).containsText(lateMonth);
+        shortage.focus();
+        assertThat(shortage).hasAttribute("aria-description", Pattern.compile(".*9 " + earlyMonth + ".*4 " + lateMonth + ".*", Pattern.DOTALL));
+        assertThat(firstDrill.locator("td[data-attention='false']")).isEmpty();
+        assertThat(secondDrill.locator("td[data-attention='true']")).containsText("⚑");
+        assertThat(secondDrill.locator("td[data-metric='depletionMonth']")).containsText(sea.getMonth().getDisplayName(TextStyle.FULL, ro));
+        assertThat(table.locator("tr[data-pnk='B1'], input, select, button, [contenteditable=true]")).hasCount(0);
+        assertTransportColours(page, table, future);
+
+        // Give AIR, RAIL and SEA the same order-to-stock date for this test group's next report.
+        sql.execute("UPDATE stock_category SET source=jsonb_set(source,'{transportSettings,seaMonths}','3') WHERE vendor_group='K' AND sheet_id=91");
+        page.reload();
+        assertThat(page.locator("#centralizerGroup")).hasValue("K");
+        var combined = table.locator("thead th[data-month='" + YearMonth.from(air) + "']");
+        for (var marker : List.of("AIR", "RAIL", "SEA"))
+            assertThat(combined.locator("[data-marker='" + marker + "']")).isVisible();
+        assertThat(combined).hasCSS("background-color", "rgb(183, 183, 183)");
+        assertThat(firstDrill.locator("td[data-month='" + YearMonth.from(air) + "']")).hasCSS("background-color", "rgb(183, 183, 183)");
+        page.navigate(categoryUrl);
+    }
+
+    private static void assertTransportColours(Page page, Locator table, YearMonth unmarkedMonth) {
+        var headerColours = Map.of("AIR", "rgb(172, 150, 131)", "RAIL", "rgb(244, 118, 126)", "SEA", "rgb(183, 183, 183)");
+        var airBalance = "rgb(181, 162, 145)";
+        for (var theme : List.of("light", "dark")) {
+            page.locator("#appTheme").selectOption(theme);
+            assertThat(page.locator("html")).hasAttribute("data-theme", theme);
+            for (var marker : List.of("AIR", "RAIL", "SEA")) {
+                var heading = table.locator("thead th:has([data-marker='" + marker + "'])");
+                var monthCell = "td[data-month='" + heading.getAttribute("data-month") + "']";
+                var bodyColour = marker.equals("AIR") ? airBalance : headerColours.get(marker);
+                assertThat(heading).hasCSS("background-color", headerColours.get(marker));
+                assertThat(table.locator("tr[data-pnk='DJ6JYWYBM'] " + monthCell)).hasCSS("background-color", bodyColour);
+                var missing = table.locator("tr[data-pnk='K2'] " + monthCell);
+                assertThat(missing).hasText("—");
+                assertThat(missing).hasCSS("background-color", bodyColour);
+                var balance = table.locator("tr[data-pnk='D96JYWYBM'] " + monthCell);
+                if (marker.equals("SEA")) {
+                    assertThat(balance).hasText("-30");
+                    assertThat(balance).hasCSS("background-color", "rgb(153, 0, 0)");
+                    assertThat(balance).hasCSS("color", "rgb(255, 255, 255)");
+                } else {
+                    assertThat(balance).hasText("0");
+                    assertThat(balance).hasCSS("background-color", bodyColour);
+                }
+            }
+            var regularCell = table.locator("tr[data-pnk='DJ6JYWYBM'] td[data-month='" + unmarkedMonth + "']");
+            var regularFill = table.locator("tr[data-pnk='DJ6JYWYBM'] td[data-metric='depletionMonth']")
+                    .evaluate("cell => getComputedStyle(cell).backgroundColor");
+            assertThat(regularCell).hasCSS("background-color", (String) regularFill);
+        }
+        page.locator("#appTheme").selectOption("light");
     }
 
     private static void verifyCurrentReceiptsInBrowser(Page page, YearMonth current, UUID manualDossier) {

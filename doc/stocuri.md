@@ -2,6 +2,10 @@
 
 Open **Stocuri → Categorii** for monthly stock by product and **Stocuri → Importuri** for shipment tracking and landed costs. [Category report inputs](../src/main/java/ro/sellfluence/db/StockCategoryTable.java) · [Shipment register](../src/main/java/ro/sellfluence/db/StockImportTable.java)
 
+**Stocuri → Centralizator stoc** shows month-end balances from **Categorii** through December of the year containing the eighth month after today. **Luna epuizării** is the first month from now with a negative closing balance. Hover or focus to see when the first temporary shortage could occur under earlier and later receipts. **Atenție!** shows ⚑ for a continuing product with any negative monthly closing through the SEA month, inclusive. [Monthly indicators](../src/main/java/ro/sellfluence/db/StockCentralizer.java) · [Daily estimate](../src/main/java/ro/sellfluence/db/StockDepletionForecast.java)
+
+The transport markers estimate arrival for an order placed today. From each group's **Setari**, AIR and SEA use the lead times in months. RAIL uses `AIR date + round(days between AIR and SEA dates × (RAIL transit days − AIR transit days) / (SEA transit days − AIR transit days))`. BF marks November. For legacy snapshots without access to Sheets, the original **S. Stocuri** workbook uses its settings captured on 8 December 2026.
+
 ## Stock categories and monthly estimates
 
 Choose a group, category and period. The default covers the previous three months, the current month and the next six. The table shows monthly stock, arrivals and category totals. Click a product's stock in a month to open its available actions.

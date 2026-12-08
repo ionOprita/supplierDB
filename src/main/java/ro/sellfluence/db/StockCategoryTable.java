@@ -10,7 +10,9 @@ import ro.sellfluence.db.StockCategoryReport.Report;
 import ro.sellfluence.db.StockCategoryReport.Shipment;
 import ro.sellfluence.db.StockCategoryReport.Source;
 import ro.sellfluence.db.StockCategoryReport.SourceProduct;
+import ro.sellfluence.db.StockCategoryReport.TransportSettings;
 import ro.sellfluence.googleapi.StockCategoryMarketShares;
+import ro.sellfluence.googleapi.StockTransportSettings;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -51,6 +53,35 @@ public final class StockCategoryTable {
     public record ShipmentResult(UUID id, String reference) {}
 
     public List<Category> list() throws SQLException { return db.readTX(StockCategoryTable::list); }
+
+    private record CentralizerInputs(List<Report> reports, Map<UUID, StockDepletionForecast.DeliveryWindow> deliveries,
+                                     Map<String, Boolean> selling, String workbook, TransportSettings settings) {}
+
+    public StockCentralizer.Overview centralizer(String group) throws SQLException {
+        var today = LocalDate.now(REPORT_ZONE);
+        var data = db.readTX(c -> {
+            var categories = loadCategories(c, group, null);
+            if (categories.isEmpty()) return new CentralizerInputs(List.of(), Map.of(), Map.of(), null, TransportSettings.EMPTY);
+            var last = categories.stream().map(cat -> StockCategoryReport.month(cat.source().lastMonth()))
+                    .max(YearMonth::compareTo).orElseThrow();
+            var inputs = readInputs(c, group, categories, today, last);
+            var reports = new ArrayList<Report>();
+            String workbook = null;
+            TransportSettings settings = null;
+            for (var category : categories) {
+                var source = category.source();
+                if (workbook == null || workbook.isBlank()) workbook = source.spreadsheetId();
+                if (settings == null) settings = source.transportSettings();
+                reports.add(inputs.calculate(category, today, StockCategoryReport.month(source.firstMonth()),
+                        StockCategoryReport.month(source.lastMonth())));
+            }
+            return new CentralizerInputs(reports, StockCentralizer.deliveryWindows(c, group, today),
+                    StockCentralizer.continuingProducts(c, group), workbook, settings);
+        });
+        var settings = data.settings() == null ? StockTransportSettings.get(data.workbook()) : data.settings();
+        return StockCentralizer.summarize(today, data.reports(), data.deliveries(), data.selling(), settings);
+    }
+
     public Report report(String group, int id, String from, String to) throws SQLException {
         var result = db.readTX(c -> readReport(c, group, id, from, to, LocalDate.now(REPORT_ZONE)));
         if (result.legacyWorkbook() == null || result.legacyWorkbook().isBlank()) return result.report();
@@ -119,20 +150,26 @@ public final class StockCategoryTable {
     }
 
     private static Loaded load(Connection c, String group, int id) throws SQLException {
+        var result = loadCategories(c, group, id);
+        if (result.isEmpty()) throw new NotFound();
+        return result.getFirst();
+    }
+
+    private static List<Loaded> loadCategories(Connection c, String group, Integer id) throws SQLException {
+        var result = new ArrayList<Loaded>();
         try (var s = c.prepareStatement("""
                 SELECT vendor_group, sheet_id, title, position, source::text,
                        (source->>'sheetMarketShare') IS NULL AS missing_share_field
-                FROM stock_category
-                WHERE vendor_group = ? AND sheet_id = ?
-                """)) {
+                FROM stock_category WHERE vendor_group = ?
+                """ + (id == null ? " ORDER BY position, sheet_id" : " AND sheet_id = ?"))) {
             s.setString(1, group);
-            s.setInt(2, id);
+            if (id != null) s.setInt(2, id);
             try (var r = s.executeQuery()) {
-                if (!r.next()) throw new NotFound();
-                return new Loaded(header(r), StockCategoryReport.parseSource(r.getString("source")),
-                        r.getBoolean("missing_share_field"));
+                while (r.next()) result.add(new Loaded(header(r), StockCategoryReport.parseSource(r.getString("source")),
+                        r.getBoolean("missing_share_field")));
             }
         }
+        return result;
     }
 
     private static LoadedReport readReport(Connection c, String group, int id, String fromText, String toText, LocalDate today)
@@ -148,22 +185,58 @@ public final class StockCategoryTable {
         if (from.isBefore(first) || to.isAfter(last) || to.isBefore(from))
             throw new IllegalArgumentException("Intervalul ales trebuie să se afle între " + first + " și " + last + ".");
 
-        var pnks = source.products().stream().map(StockCategoryReport.SourceProduct::pnk)
+        var report = readInputs(c, group, List.of(loaded), today, to).calculate(loaded, today, from, to);
+        return new LoadedReport(report, loaded.missingShareField() && to.isAfter(current) ? source.spreadsheetId() : null);
+    }
+
+    private static final class CategoryInputs {
+        final Map<String, Map<YearMonth, Observation>> observations = new HashMap<>();
+        final Map<String, Map<YearMonth, List<Shipment>>> shipments = new HashMap<>();
+    }
+
+    private record ReportInputs(LocalDate coverage, Map<String, Map<LocalDate, Long>> actuals,
+                                Map<Integer, CategoryInputs> categories) {
+        Report calculate(Loaded category, LocalDate today, YearMonth from, YearMonth to) {
+            var data = categories.get(category.header().id());
+            return StockCategoryReport.calculate(category.header(), category.source(), today, from, to, coverage,
+                    actuals, data.observations, data.shipments);
+        }
+    }
+
+    private static ReportInputs readInputs(Connection c, String group, List<Loaded> categories, LocalDate today,
+                                           YearMonth to) throws SQLException {
+        var first = categories.stream().map(cat -> StockCategoryReport.month(cat.source().firstMonth()))
+                .min(YearMonth::compareTo).orElseThrow();
+        var pnks = categories.stream().flatMap(cat -> cat.source().products().stream()).map(SourceProduct::pnk)
                 .filter(p -> p != null && !p.isBlank()).distinct().toList();
         var coverage = StockCategorySales.firstOrderDate(c, group);
+        var current = YearMonth.from(today);
         var salesEnd = to.isBefore(current) ? to : current;
         Map<String, Map<LocalDate, Long>> actuals = coverage == null || salesEnd.isBefore(first) ? Map.of() :
                 StockCategorySales.monthly(c, group, pnks, first.atDay(1), salesEnd.atDay(1));
-        var observations = new HashMap<String, Map<YearMonth, Observation>>();
+        var inputs = new HashMap<Integer, CategoryInputs>();
+        categories.forEach(cat -> inputs.put(cat.header().id(), new CategoryInputs()));
+        var ids = c.createArrayOf("integer", inputs.keySet().toArray(Integer[]::new));
+        try {
+            loadObservations(c, group, ids, to, inputs);
+            loadShipments(c, group, ids, first, to, inputs);
+        } finally {
+            ids.free();
+        }
+        return new ReportInputs(coverage, actuals, inputs);
+    }
+
+    private static void loadObservations(Connection c, String group, java.sql.Array ids, YearMonth to,
+                                         Map<Integer, CategoryInputs> inputs) throws SQLException {
         try (var s = c.prepareStatement("""
                 SELECT pnk, month, observed_sales, observed_closing_stock, revision, observed_by, observed_at,
                        sales_measured_on, db_sales_at_measurement, planned_imports, planned_by, planned_at,
                        offset_override, offset_by, offset_at, fixed_monthly_sales, sales_adjustment,
-                       closing_target, closing_base_opening, closing_base_movements, closing_base_demand, forecast_override
-                FROM stock_category_observation WHERE vendor_group = ? AND sheet_id = ? AND month <= ?
+                       closing_target, closing_base_opening, closing_base_movements, closing_base_demand, forecast_override, sheet_id
+                FROM stock_category_observation WHERE vendor_group = ? AND sheet_id = ANY(?) AND month <= ?
                 """)) {
             s.setString(1, group);
-            s.setInt(2, id);
+            s.setArray(2, ids);
             s.setObject(3, to.atDay(1));
             try (var r = s.executeQuery()) {
                 while (r.next()) {
@@ -176,44 +249,39 @@ public final class StockCategoryTable {
                             readQuantity(r, "offset_override", "offset_by", "offset_at"),
                             r.getObject("fixed_monthly_sales", Long.class), r.getLong("sales_adjustment"),
                             readClosingAdjustment(r), r.getObject("forecast_override", Long.class));
-                    observations.computeIfAbsent(r.getString(1), _ -> new HashMap<>())
+                    inputs.get(r.getInt("sheet_id")).observations.computeIfAbsent(r.getString("pnk"), _ -> new HashMap<>())
                             .put(YearMonth.from(r.getObject(2, LocalDate.class)), measurement);
                 }
             }
         }
-        var report = StockCategoryReport.calculate(loaded.header(), source, today, from, to, coverage, actuals, observations,
-                shipments(c, group, id, first, to));
-        return new LoadedReport(report, loaded.missingShareField() && to.isAfter(current) ? source.spreadsheetId() : null);
     }
 
-    private static Map<String, Map<YearMonth, List<Shipment>>> shipments(Connection c, String group, int id,
-                                                                          YearMonth first, YearMonth last) throws SQLException {
-        var result = new HashMap<String, Map<YearMonth, List<Shipment>>>();
+    private static void loadShipments(Connection c, String group, java.sql.Array ids, YearMonth first, YearMonth last,
+                                      Map<Integer, CategoryInputs> inputs) throws SQLException {
         try (var s = c.prepareStatement("""
-                SELECT scope.month, line.pnk, i.id, i.revision,
+                SELECT scope.sheet_id, scope.month, line.pnk, i.id, i.revision,
                        coalesce(nullif(btrim(i.fields->>'reference'),''), nullif(btrim(i.fields->>'title'),''), 'Import') AS title,
                        coalesce(sum(line.quantity), 0) AS quantity
                 FROM stock_category_receipt_scope scope
                 JOIN stock_import i ON i.id=scope.import_id AND i.vendor_group=scope.vendor_group
                 JOIN stock_import_line line ON line.import_id=i.id AND line.pnk=scope.pnk
-                WHERE scope.vendor_group=? AND scope.sheet_id=? AND i.deleted_at IS NULL
+                WHERE scope.vendor_group=? AND scope.sheet_id=ANY(?) AND i.deleted_at IS NULL
                     AND scope.month BETWEEN ? AND ?
-                GROUP BY scope.month,line.pnk,i.id ORDER BY i.register_position,i.id
+                GROUP BY scope.sheet_id,scope.month,line.pnk,i.id ORDER BY i.register_position,i.id
                 """)) {
             s.setString(1, group);
-            s.setInt(2, id);
+            s.setArray(2, ids);
             s.setObject(3, first.atDay(1));
             s.setObject(4, last.atDay(1));
             try (var r = s.executeQuery()) {
                 while (r.next()) {
                     var month = YearMonth.from(r.getObject("month", LocalDate.class));
-                    result.computeIfAbsent(r.getString("pnk"), _ -> new HashMap<>())
+                    inputs.get(r.getInt("sheet_id")).shipments.computeIfAbsent(r.getString("pnk"), _ -> new HashMap<>())
                             .computeIfAbsent(month, _ -> new ArrayList<>())
                             .add(new Shipment(r.getObject("id", UUID.class), r.getString("title"), r.getBigDecimal("quantity"), r.getLong("revision")));
                 }
             }
         }
-        return result;
     }
 
     private static YearMonth limit(YearMonth value, YearMonth first, YearMonth last) {

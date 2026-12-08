@@ -10,6 +10,7 @@ import com.google.api.services.sheets.v4.model.ExtendedValue;
 import com.google.api.services.sheets.v4.model.GetSpreadsheetByDataFilterRequest;
 import com.google.api.services.sheets.v4.model.RowData;
 import org.junit.jupiter.api.Test;
+import ro.sellfluence.db.StockCategoryReport.TransportSettings;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -24,7 +25,29 @@ import static org.junit.jupiter.api.Assertions.*;
 class StockCategorySheetReaderTest {
     private static final SheetsAPI.SheetGrid TAB = new SheetsAPI.SheetGrid(123, "2. Trim.", 39, 18);
     private static final StockCategorySheetReader.Settings SETTINGS =
-            new StockCategorySheetReader.Settings(LocalDate.of(2022, 1, 1), 5, new BigDecimal("0.5"));
+            new StockCategorySheetReader.Settings(LocalDate.of(2022, 1, 1), 5, new BigDecimal("0.5"),
+                    new TransportSettings(3, 6, 12, 42, 90));
+
+    @Test
+    void capturesLabeledTransportSettingsFromSetariAndToleratesIncompleteWorkbooks() {
+        var rows = new ArrayList<List<Object>>(Collections.nCopies(22, List.of()));
+        rows.set(0, List.of("Data start", 44562));
+        rows.set(1, List.of("Nr. zile pana cand luam in calcul datele dintr-o luna noua", 5));
+        rows.set(3, List.of("Zile intarziere", 0.5));
+        assertEquals(TransportSettings.EMPTY, StockCategorySheetReader.settings(rows.subList(0, 4)).transport());
+        String lead = "In cate luni de la plasarea comenzii ajung in stoc produsele ";
+        rows.set(15, List.of(lead + "(AIR)", 3));
+        rows.set(16, List.of(lead + "(SEA)", 6));
+        rows.set(18, List.of("Metoda transport", "Aprox. zile tranzit"));
+        rows.set(19, List.of("RAIL", 42));
+        rows.set(20, List.of("SEA", 90));
+        rows.set(21, List.of("AIR", 12));
+        assertEquals(SETTINGS, StockCategorySheetReader.settings(rows));
+        rows.set(16, List.of(lead + "(SEA)", 6.5));
+        rows.set(19, List.of("RAIL", -1));
+        rows.set(20, List.of("SEA", "#REF!"));
+        assertEquals(new TransportSettings(3, null, 12, null, null), StockCategorySheetReader.settings(rows).transport());
+    }
 
     @Test
     void keepsFormulasForMovementsButOnlyLiteralNumericSalesAsComparisons() {
@@ -46,6 +69,7 @@ class StockCategorySheetReaderTest {
                 List.of("PNK1", "Trimmers", false, 0, 234, 910)), LocalDate.of(2022, 1, 20));
         var grid = new SheetsAPI.CategoryGrid(8, rows);
         var source = StockCategorySheetReader.category(TAB, index, grid, SETTINGS, stock).source();
+        assertEquals(SETTINGS.transport(), source.transportSettings());
         assertEquals(Map.of("2022-01", new BigDecimal("5709")), source.marketUnits());
         var monthly = source.products().getFirst().months();
         var january = monthly.get("2022-01");
