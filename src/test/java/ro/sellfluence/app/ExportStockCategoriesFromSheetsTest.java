@@ -2,6 +2,7 @@ package ro.sellfluence.app;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import ro.sellfluence.db.StockCategoryReport;
 import ro.sellfluence.db.StockCategoryReport.Source;
 import ro.sellfluence.googleapi.StockCategorySheetReader.Capture;
 import ro.sellfluence.googleapi.StockCategorySheetReader.Tab;
@@ -20,11 +21,14 @@ class ExportStockCategoriesFromSheetsTest {
     @Test
     void validatesBeforeReplacingAndBindsExistingOutputToItsWorkbook() throws Exception {
         var output = temp.resolve("categories.json");
-        var source = new Source(null, "2022-01", "2030-12", 5, new BigDecimal("0.5"), Map.of(), List.of());
+        var shares = Map.of("2027-01", new BigDecimal("0.123456789"));
+        var source = new Source(null, "2022-01", "2030-12", 5, new BigDecimal("0.5"), Map.of(), List.of(), shares);
         var tab = new Tab(123, "Trimmers", 8, source);
         ExportStockCategoriesFromSheets.save(output, new Capture("S", "original", List.of(tab)));
         var good = Files.readString(output);
-        assertEquals("Trimmers", ImportStockCategoriesFromSnapshot.readSnapshot(output).categories().getFirst().title());
+        var saved = ImportStockCategoriesFromSnapshot.readSnapshot(output).categories().getFirst();
+        assertEquals("Trimmers", saved.title());
+        assertEquals(shares, StockCategoryReport.parseSource(saved.sourceJson()).sheetMarketShare());
         assertThrows(IllegalArgumentException.class, () ->
                 ExportStockCategoriesFromSheets.save(output, new Capture("S", "original", List.of(tab, tab))));
         assertThrows(IllegalArgumentException.class, () ->

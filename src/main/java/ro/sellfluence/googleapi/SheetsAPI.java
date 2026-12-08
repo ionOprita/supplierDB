@@ -21,9 +21,11 @@ import com.google.api.services.sheets.v4.model.BooleanCondition;
 import com.google.api.services.sheets.v4.model.CellData;
 import com.google.api.services.sheets.v4.model.CellFormat;
 import com.google.api.services.sheets.v4.model.CopyPasteRequest;
+import com.google.api.services.sheets.v4.model.DataFilter;
 import com.google.api.services.sheets.v4.model.DataValidationRule;
 import com.google.api.services.sheets.v4.model.DeleteSheetRequest;
 import com.google.api.services.sheets.v4.model.ExtendedValue;
+import com.google.api.services.sheets.v4.model.GetSpreadsheetByDataFilterRequest;
 import com.google.api.services.sheets.v4.model.GridCoordinate;
 import com.google.api.services.sheets.v4.model.GridProperties;
 import com.google.api.services.sheets.v4.model.GridRange;
@@ -32,6 +34,7 @@ import com.google.api.services.sheets.v4.model.ProtectedRange;
 import com.google.api.services.sheets.v4.model.RepeatCellRequest;
 import com.google.api.services.sheets.v4.model.Request;
 import com.google.api.services.sheets.v4.model.RowData;
+import com.google.api.services.sheets.v4.model.Sheet;
 import com.google.api.services.sheets.v4.model.SheetProperties;
 import com.google.api.services.sheets.v4.model.Spreadsheet;
 import com.google.api.services.sheets.v4.model.UpdateCellsRequest;
@@ -170,16 +173,29 @@ public class SheetsAPI {
 
     /** Opens a workbook with read-only service-account credentials and resolves its current Drive ID. */
     public static @Nullable SheetsAPI getReadOnlySpreadSheetByName(String appName, String name) throws IOException {
-        final NetHttpTransport transport;
-        try {
-            transport = GoogleNetHttpTransport.newTrustedTransport();
-        } catch (GeneralSecurityException e) {
-            throw new IOException("Could not initialize the Google API transport.", e);
-        }
+        var transport = trustedTransport();
         var credentials = Credentials.scopedCredentials(List.of(DriveScopes.DRIVE_METADATA_READONLY,
                 SheetsScopes.SPREADSHEETS_READONLY));
         var initializer = setHttpTimeout(new HttpCredentialsAdapter(credentials));
         return getReadOnlySpreadSheetByName(appName, name, transport, initializer);
+    }
+
+    static SheetsAPI getReadOnlySpreadSheetById(String appName, String id) throws IOException {
+        var auth = new HttpCredentialsAdapter(Credentials.scopedCredentials(List.of(SheetsScopes.SPREADSHEETS_READONLY)));
+        var service = sheetsService(appName, trustedTransport(), request -> {
+            auth.initialize(request);
+            request.setConnectTimeout(3_000);
+            request.setReadTimeout(6_000);
+        });
+        return new SheetsAPI(appName, id, id, service, Sleeper.DEFAULT);
+    }
+
+    private static NetHttpTransport trustedTransport() throws IOException {
+        try {
+            return GoogleNetHttpTransport.newTrustedTransport();
+        } catch (GeneralSecurityException e) {
+            throw new IOException("Could not initialize the Google API transport.", e);
+        }
     }
 
     static @Nullable SheetsAPI getReadOnlySpreadSheetByName(String appName, String name, HttpTransport transport,
@@ -277,15 +293,30 @@ public class SheetsAPI {
         var result = getSheetsService().spreadsheets().get(spreadSheetId).setRanges(List.of(range))
                 .setFields("sheets(properties(sheetId,index),data(startRow,startColumn,rowData(values(effectiveValue,userEnteredValue(numberValue)))))")
                 .execute().getSheets();
+        var sheet = categoryGridSheet(result, tab.sheetId());
+        if (sheet.getProperties().getIndex() == null) throw new IOException("Missing tab position for " + tab.title());
+        return new CategoryGrid(sheet.getProperties().getIndex(), sheet.getData().getFirst().getRowData());
+    }
+
+    /** Reads B2 through row 6 by stable sheet ID, including month headers and evaluated ratios. */
+    List<RowData> readCategoryHeaders(int sheetId) throws IOException {
+        var range = new GridRange().setSheetId(sheetId).setStartRowIndex(1).setEndRowIndex(6).setStartColumnIndex(1);
+        var filter = new GetSpreadsheetByDataFilterRequest().setDataFilters(List.of(new DataFilter().setGridRange(range)));
+        var sheets = getSheetsService().spreadsheets().getByDataFilter(spreadSheetId, filter)
+                .setFields("sheets(properties(sheetId),data(startRow,startColumn,rowData(values(effectiveValue))))")
+                .execute().getSheets();
+        return categoryGridSheet(sheets, sheetId).getData().getFirst().getRowData();
+    }
+
+    private static Sheet categoryGridSheet(List<Sheet> result, int sheetId) throws IOException {
         if (result == null || result.size() != 1 || result.getFirst().getProperties() == null
-                || !Objects.equals(result.getFirst().getProperties().getSheetId(), tab.sheetId())
-                || result.getFirst().getProperties().getIndex() == null
+                || !Objects.equals(result.getFirst().getProperties().getSheetId(), sheetId)
                 || result.getFirst().getData() == null || result.getFirst().getData().size() != 1)
-            throw new IOException("Incomplete category grid for " + tab.title());
+            throw new IOException("Incomplete category grid for tab " + sheetId);
         var grid = result.getFirst().getData().getFirst();
         if (!Objects.equals(grid.getStartRow(), 1) || !Objects.equals(grid.getStartColumn(), 1) || grid.getRowData() == null)
-            throw new IOException("Unexpected category range for " + tab.title());
-        return new CategoryGrid(result.getFirst().getProperties().getIndex(), grid.getRowData());
+            throw new IOException("Unexpected category range for tab " + sheetId);
+        return result.getFirst();
     }
 
     /**

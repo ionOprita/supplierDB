@@ -22,7 +22,7 @@ Choose a group, category and period. The default covers the previous three month
 
 **Vânzări finalizate** appears beside each product in its order month. It sums the units sold under that PNK across the selected group's eMAG accounts. A later cancellation or reversal removes the sale. Zero means no finalized units in a covered month, and a dash indicates unavailable data. [Finalized sales query](../src/main/java/ro/sellfluence/db/StockCategorySales.java)
 
-**Piață** comes from row 3, `Tot. cat. sales/month`, in the imported category sheet. **Cota noastră de piață** divides the group’s sales in that category by its monthly market volume. Past and current months use finalized units to date. Future months use the sum of the products’ unrounded monthly sales forecasts, including adjustments, and show **≈**. A dash indicates missing sales data or missing or zero market volume. [Category sheet reader](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
+**Piață** comes from row 3, `Tot. cat. sales/month`, in the category sheet. For past and current months, **Cota noastră de piață** is finalized category sales to date divided by monthly market volume. For future months, **≈** shows the sheet’s `Marketshare` percentage (row 6). A missing percentage appears as **—**. [Category sheet reader](../src/main/java/ro/sellfluence/googleapi/StockCategorySheetReader.java)
 
 | Period | Demand used for closing stock |
 | --- | --- |
@@ -110,7 +110,7 @@ mvn compile exec:java -Dexec.mainClass=ro.sellfluence.app.ExportStockCategoriesF
     "-Dexec.args=--group=S --output='/private/path/S-categories.json'"
 ```
 
-The envelope contains the vendor `group`, original Google `spreadsheetId` and a `categories` array. Each category supplies its numeric `sheetId`, original `title`, tab `position` and `source`. Months use `YYYY-MM`. Quantities are JSON numbers and movements retain their worksheet signs.
+The envelope contains the vendor `group`, original Google `spreadsheetId` and a `categories` array. Each category supplies its numeric `sheetId`, original `title`, tab `position` and `source`. Months use `YYYY-MM`. Quantities are JSON numbers and movements retain their worksheet signs. Snapshots store `sheetMarketShare` as a fraction per month. For older snapshots, the report reads percentages from the original tab and caches them for one hour.
 
 ```json
 {
@@ -126,6 +126,7 @@ The envelope contains the vendor `group`, original Google `spreadsheetId` and a 
       "startAfterDays": 5,
       "delayDays": 0.5,
       "marketUnits": {"2026-02": 240, "2026-03": 300},
+      "sheetMarketShare": {"2026-02": 0.125},
       "products": [{
         "name": "Example product",
         "company": "Example seller",

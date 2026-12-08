@@ -31,7 +31,16 @@ public final class StockCategoryReport {
 
     public record Category(String group, int id, String title, int position) {}
     public record Source(String spreadsheetId, String firstMonth, String lastMonth, int startAfterDays, BigDecimal delayDays,
-                         Map<String, BigDecimal> marketUnits, List<SourceProduct> products) {}
+                         Map<String, BigDecimal> marketUnits, List<SourceProduct> products, Map<String, BigDecimal> sheetMarketShare) {
+        public Source {
+            if (sheetMarketShare == null) sheetMarketShare = Map.of();
+        }
+
+        public Source(String spreadsheetId, String firstMonth, String lastMonth, int startAfterDays, BigDecimal delayDays,
+                      Map<String, BigDecimal> marketUnits, List<SourceProduct> products) {
+            this(spreadsheetId, firstMonth, lastMonth, startAfterDays, delayDays, marketUnits, products, Map.of());
+        }
+    }
     public record SourceProduct(String name, String company, String pnk, boolean withdrawn, Map<String, Movement> months) {}
     public record Movement(BigDecimal imports, BigDecimal withdrawals, BigDecimal offset, BigDecimal openingStock,
                            BigDecimal manualSales) {}
@@ -78,7 +87,7 @@ public final class StockCategoryReport {
     }
     private static final Observation NO_OBSERVATION = new Observation(null, null, 0, null, null, null, null,
             QuantityOverride.NONE, QuantityOverride.NONE);
-    public record Month(String month, BigDecimal marketUnits, String stockTotalExact) {}
+    public record Month(String month, BigDecimal marketUnits, String stockTotalExact, BigDecimal sheetMarketShare) {}
     public record Shipment(UUID id, String title, BigDecimal quantity) {}
     public record ForecastFormula(BigDecimal sales, BigDecimal multiplier, BigDecimal divisor, BigDecimal minimum) {
         private Demand demand(String basis, MathContext precision) {
@@ -108,7 +117,14 @@ public final class StockCategoryReport {
     }
     public record Product(String name, String company, String pnk, boolean withdrawn, List<Point> months) {}
     public record Report(String group, int id, String title, String firstMonth, String lastMonth, String from,
-                         String to, String asOf, String coverageStart, List<Month> months, List<Product> products) {}
+                         String to, String asOf, String coverageStart, List<Month> months, List<Product> products) {
+        Report withSheetMarketShares(Map<String, BigDecimal> shares) {
+            if (shares.isEmpty()) return this;
+            var updated = months.stream().map(m -> new Month(m.month(), m.marketUnits(), m.stockTotalExact(),
+                    shares.get(m.month()))).toList();
+            return new Report(group, id, title, firstMonth, lastMonth, from, to, asOf, coverageStart, updated, products);
+        }
+    }
 
     public static Source parseSource(String json) {
         Source src = JSON.readValue(json, Source.class);
@@ -135,6 +151,11 @@ public final class StockCategoryReport {
             if (e.getValue() == null || e.getValue().signum() < 0)
                 throw new IllegalArgumentException("Volum de piață invalid pentru " + e.getKey());
         }
+        for (var e : src.sheetMarketShare().entrySet()) {
+            var m = month(e.getKey());
+            if (m.isBefore(first) || m.isAfter(last) || e.getValue() == null)
+                throw new IllegalArgumentException("Cotă de piață invalidă pentru " + e.getKey());
+        }
         return src;
     }
 
@@ -159,7 +180,8 @@ public final class StockCategoryReport {
         var months = new ArrayList<Month>();
         for (var m = from; !m.isAfter(to); m = m.plusMonths(1)) {
             String key = m.toString();
-            months.add(new Month(key, source.marketUnits().get(key), stockTotalExact(products, months.size())));
+            months.add(new Month(key, source.marketUnits().get(key), stockTotalExact(products, months.size()),
+                    source.sheetMarketShare().get(key)));
         }
         return new Report(category.group(), category.id(), category.title(), source.firstMonth(), source.lastMonth(),
                 from.toString(), to.toString(), today.toString(), coverageStart == null ? null : coverageStart.toString(),

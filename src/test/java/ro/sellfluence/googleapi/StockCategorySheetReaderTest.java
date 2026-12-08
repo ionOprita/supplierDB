@@ -5,7 +5,9 @@ import com.google.api.client.testing.http.MockHttpTransport;
 import com.google.api.client.testing.http.MockLowLevelHttpResponse;
 import com.google.api.services.sheets.v4.Sheets;
 import com.google.api.services.sheets.v4.model.CellData;
+import com.google.api.services.sheets.v4.model.ErrorValue;
 import com.google.api.services.sheets.v4.model.ExtendedValue;
+import com.google.api.services.sheets.v4.model.GetSpreadsheetByDataFilterRequest;
 import com.google.api.services.sheets.v4.model.RowData;
 import org.junit.jupiter.api.Test;
 
@@ -27,20 +29,7 @@ class StockCategorySheetReaderTest {
     @Test
     void keepsFormulasForMovementsButOnlyLiteralNumericSalesAsComparisons() {
         var index = index("Trimmers", true);
-        var rows = new ArrayList<RowData>();
-        for (int i = 0; i < 9; i++) rows.add(new RowData().setValues(new ArrayList<>(Collections.nCopies(17, null))));
-        cell(rows, 2, 2, "Trimmers");
-        cell(rows, 2, 6, "Data");
-        cell(rows, 3, 6, "Tot. cat. sales/month");
-        cell(rows, 2, 7, 44562);
-        cell(rows, 2, 13, 44593);
-        for (int col : List.of(7, 13)) {
-            cell(rows, 7, col, "Sales");
-            cell(rows, 7, col + 1, "Imports");
-            cell(rows, 7, col + 3, "Retrageri");
-            cell(rows, 7, col + 4, "Offset");
-            cell(rows, 7, col + 5, "Stock EOM");
-        }
+        var rows = categoryRows();
         cell(rows, 3, 7, 5709);
         cell(rows, 10, 2, "Trimmer");
         cell(rows, 10, 4, "PNK1");
@@ -72,10 +61,72 @@ class StockCategorySheetReaderTest {
     }
 
     @Test
+    void capturesSheetMarketShareRatiosAndSkipsMissingOrUnusableResults() {
+        var rows = categoryRows();
+        var grid = new SheetsAPI.CategoryGrid(8, rows);
+        var index = index("Trimmers", false);
+        cell(rows, 6, 6, "  Sellfluence MARKETSHARE ");
+        cell(rows, 6, 7, 1.125).setUserEnteredValue(new ExtendedValue().setFormulaValue("=G5/G3"));
+        cell(rows, 6, 13, 0);
+        var source = StockCategorySheetReader.category(TAB, index, grid, SETTINGS, Map.of()).source();
+        assertEquals(Map.of("2022-01", new BigDecimal("1.125"), "2022-02", BigDecimal.ZERO), source.sheetMarketShare());
+
+        cell(rows, 6, 6, "Different total");
+        assertTrue(StockCategorySheetReader.category(TAB, index, grid, SETTINGS, Map.of()).source().sheetMarketShare().isEmpty());
+        cell(rows, 6, 6, " Marketshare");
+        cell(rows, 6, 7, "—");
+        cell(rows, 6, 13, "").setEffectiveValue(new ExtendedValue().setErrorValue(new ErrorValue().setType("DIVIDE_BY_ZERO")));
+        assertTrue(StockCategorySheetReader.category(TAB, index, grid, SETTINGS, Map.of()).source().sheetMarketShare().isEmpty());
+    }
+
+    private static ArrayList<RowData> categoryRows() {
+        var rows = new ArrayList<RowData>();
+        for (int i = 0; i < 9; i++) rows.add(new RowData().setValues(new ArrayList<>(Collections.nCopies(17, null))));
+        cell(rows, 2, 2, "Trimmers");
+        cell(rows, 2, 6, "Data");
+        cell(rows, 3, 6, "Tot. cat. sales/month");
+        cell(rows, 2, 7, 44562);
+        cell(rows, 2, 13, 44593);
+        for (int col : List.of(7, 13)) {
+            cell(rows, 7, col, "Sales");
+            cell(rows, 7, col + 1, "Imports");
+            cell(rows, 7, col + 3, "Retrageri");
+            cell(rows, 7, col + 4, "Offset");
+            cell(rows, 7, col + 5, "Stock EOM");
+        }
+        return rows;
+    }
+
+    @Test
     void distinguishesBlankTemplatesNamedEmptyTabsAndOmittedNames() {
         assertEquals(0, StockCategorySheetReader.lastProductRow(index("", false)));
         assertEquals(9, StockCategorySheetReader.lastProductRow(index("Trimmers", false)));
         assertThrows(IllegalArgumentException.class, () -> StockCategorySheetReader.lastProductRow(index("", true)));
+    }
+
+    @Test
+    void readsOnlyHeaderRowsByWorkbookAndTabIdForExistingSnapshots() throws IOException {
+        String response = """
+                {"sheets":[{"properties":{"sheetId":123},"data":[{"startRow":1,"startColumn":1,"rowData":[
+                {"values":[{},{},{},{},{"effectiveValue":{"stringValue":"Data"}},{"effectiveValue":{"numberValue":44562}},
+                           {},{},{},{},{},{"effectiveValue":{"numberValue":44593}}]}, {}, {}, {},
+                {"values":[{},{},{},{},{"effectiveValue":{"stringValue":" Marketshare"}},{"effectiveValue":{"numberValue":0.042}},
+                           {},{},{},{},{},{"effectiveValue":{"numberValue":0}}]}
+                ]}]}]}
+                """;
+        var transport = transport(response);
+        var rows = api(transport).readCategoryHeaders(123);
+        assertEquals(Map.of("2022-01", new BigDecimal("0.042"), "2022-02", BigDecimal.ZERO), StockCategorySheetReader.marketShares(rows));
+        var request = transport.getLowLevelHttpRequest();
+        assertTrue(request.getUrl().contains("/spreadsheets/id:getByDataFilter?"));
+        var body = GsonFactory.getDefaultInstance().fromString(request.getContentAsString(), GetSpreadsheetByDataFilterRequest.class);
+        assertEquals(1, body.getDataFilters().size());
+        var range = body.getDataFilters().getFirst().getGridRange();
+        assertEquals(123, range.getSheetId());
+        assertEquals(1, range.getStartRowIndex());
+        assertEquals(6, range.getEndRowIndex());
+        assertEquals(1, range.getStartColumnIndex());
+        assertThrows(IOException.class, () -> api(response).readCategoryHeaders(321));
     }
 
     @Test
@@ -96,8 +147,15 @@ class StockCategorySheetReaderTest {
     }
 
     private static SheetsAPI api(String json) {
+        return api(transport(json));
+    }
+
+    private static MockHttpTransport transport(String json) {
         var response = new MockLowLevelHttpResponse().setContentType("application/json").setContent(json);
-        var transport = new MockHttpTransport.Builder().setLowLevelHttpResponse(response).build();
+        return new MockHttpTransport.Builder().setLowLevelHttpResponse(response).build();
+    }
+
+    private static SheetsAPI api(MockHttpTransport transport) {
         var service = new Sheets.Builder(transport, GsonFactory.getDefaultInstance(), null).setApplicationName("test").build();
         return new SheetsAPI("test", "id", "S. Stocuri", service, _ -> {});
     }

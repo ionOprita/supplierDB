@@ -80,12 +80,13 @@ class StockCategoryRoutesIntegrationTest {
                 var following = month.plusMonths(1);
                 var source = """
                         {"firstMonth":"%s","lastMonth":"%s","startAfterDays":5,"delayDays":0.5,
-                         "marketUnits":{"%s":10,"%s":15,"%s":15},"products":[
+                         "sheetMarketShare":{"%s":0.0721},"marketUnits":{"%s":10,"%s":15,"%s":15},"products":[
                            {"name":"M1","company":"S","pnk":"P","withdrawn":false,"months":{
                               "%s":{"openingStock":60},"%s":{"manualSales":999,"imports":5,"offset":-3},
                               "%s":{"imports":15}}},{"name":"M2","pnk":"P2","withdrawn":false,"months":{}},
                               {"name":"M3","pnk":"P3","withdrawn":false,"months":{"%s":{"openingStock":812}}}]}
-                        """.formatted(previous, month.plusMonths(8), previous, month, following, previous, month, following, previous);
+                        """.formatted(previous, month.plusMonths(8), following, previous, month, following,
+                                previous, month, following, previous);
                 try (var insert = db.prepareStatement("INSERT INTO stock_category VALUES ('S',9,'Trimmers',1,?::jsonb)")) {
                     insert.setString(1, source);
                     insert.executeUpdate();
@@ -123,6 +124,7 @@ class StockCategoryRoutesIntegrationTest {
                         assertEquals(previous.toString(), overview.get("from").asString());
                         assertEquals(month.plusMonths(6).toString(), overview.get("to").asString());
                         assertEquals(8, overview.get("months").size());
+                        assertEquals(0.0721, overview.at("/months/2/sheetMarketShare").asDouble());
                         var lastMonth = month.plusMonths(8);
                         assertEquals(1, call(client, report + "?from=" + lastMonth, null, 200, false).get("months").size());
                         var current = report + "?from=" + month + "&to=" + month;

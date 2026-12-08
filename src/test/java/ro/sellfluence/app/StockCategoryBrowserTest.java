@@ -226,12 +226,14 @@ class StockCategoryBrowserTest {
         assertThat(share.locator("[data-month='2026-10']")).hasText("0 %");
         assertThat(share.locator("[data-month='2026-09']")).hasText("—");
         var january = share.locator("[data-month='2027-01']");
-        // Use the adjusted 30 units for the trimmer and the unrounded 40.25 for the shaver.
-        assertThat(january).hasText("≈ 43,63 %");
-        assertThat(january).hasAttribute("title", Pattern.compile("estimat", Pattern.CASE_INSENSITIVE));
-        assertThat(share.locator("[data-month='2027-03']")).hasText("—"); // Zero market volume.
+        // The sheet's 17.34% differs from the products' local forecast of 43.63%.
+        assertThat(january).hasText("≈ 17,34 %");
+        assertThat(january).hasAttribute("title", Pattern.compile("foaia", Pattern.CASE_INSENSITIVE));
+        assertThat(january).hasAttribute("title", Pattern.compile("Marketshare", Pattern.CASE_INSENSITIVE));
+        assertThat(share.locator("[data-month='2027-02']")).hasText("—"); // Both local forecasts exist, sheet share missing.
+        assertThat(share.locator("[data-month='2027-03']")).hasText("—");
         assertThat(share.locator("[data-month='2027-04']")).hasText("≈ 0 %");
-        assertThat(share.locator("[data-month='2027-06']")).hasText("—"); // Missing demand for one product.
+        assertThat(share.locator("[data-month='2027-06']")).hasText("≈ 14 %"); // One product has no local forecast.
         var trimmer = cell(page, "PNK1", "2027-01", "stockEom");
         var shaver = cell(page, "PNK2", "2027-01", "stockEom");
         assertThat(trimmer.locator(".sc-stock-value")).hasText("5");
@@ -647,6 +649,7 @@ class StockCategoryBrowserTest {
         var months = new ArrayList<Map<String, Object>>();
         var trimmer = new ArrayList<Map<String, Object>>();
         var shaver = new ArrayList<Map<String, Object>>();
+        var sheetShares = Map.of("2026-11", 0.95, "2026-12", 0.95, "2027-01", 0.1734, "2027-04", 0.0, "2027-06", 0.14);
         for (var month = from; !month.isAfter(to); month = month.plusMonths(1)) {
             var key = month.toString();
             int marketUnits = switch (key) {
@@ -657,7 +660,9 @@ class StockCategoryBrowserTest {
                 case "2027-02" -> 162;
                 default -> 100;
             };
-            months.add(Map.of("month", key, "marketUnits", marketUnits));
+            months.add(sheetShares.containsKey(key)
+                    ? Map.of("month", key, "marketUnits", marketUnits, "sheetMarketShare", sheetShares.get(key))
+                    : Map.of("month", key, "marketUnits", marketUnits));
             var point = new LinkedHashMap<String, Object>();
             point.put("month", key);
             point.put("salesBasis", month.isBefore(YearMonth.parse("2026-12")) ? "finalized" : "market_trend");

@@ -9,6 +9,7 @@ import ro.sellfluence.db.StockCategoryReport.QuantityOverride;
 import ro.sellfluence.db.StockCategoryReport.Report;
 import ro.sellfluence.db.StockCategoryReport.Shipment;
 import ro.sellfluence.db.StockCategoryReport.Source;
+import ro.sellfluence.googleapi.StockCategoryMarketShares;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -46,7 +47,9 @@ public final class StockCategoryTable {
 
     public List<Category> list() throws SQLException { return db.readTX(StockCategoryTable::list); }
     public Report report(String group, int id, String from, String to) throws SQLException {
-        return db.readTX(c -> report(c, group, id, from, to, LocalDate.now(REPORT_ZONE)));
+        var result = db.readTX(c -> readReport(c, group, id, from, to, LocalDate.now(REPORT_ZONE)));
+        if (result.legacyWorkbook() == null || result.legacyWorkbook().isBlank()) return result.report();
+        return result.report().withSheetMarketShares(StockCategoryMarketShares.get(result.legacyWorkbook(), id));
     }
 
     public long correctSales(String group, int id, SalesCorrection body, String actor) throws SQLException {
@@ -160,7 +163,8 @@ public final class StockCategoryTable {
         return result;
     }
 
-    private record Loaded(Category header, Source source) {}
+    private record Loaded(Category header, Source source, boolean missingShareField) {}
+    private record LoadedReport(Report report, String legacyWorkbook) {}
 
     private static Category header(ResultSet r) throws SQLException {
         return new Category(r.getString("vendor_group"), r.getInt("sheet_id"), r.getString("title"), r.getInt("position"));
@@ -168,19 +172,22 @@ public final class StockCategoryTable {
 
     private static Loaded load(Connection c, String group, int id) throws SQLException {
         try (var s = c.prepareStatement("""
-                SELECT vendor_group, sheet_id, title, position, source::text FROM stock_category
+                SELECT vendor_group, sheet_id, title, position, source::text,
+                       (source->>'sheetMarketShare') IS NULL AS missing_share_field
+                FROM stock_category
                 WHERE vendor_group = ? AND sheet_id = ?
                 """)) {
             s.setString(1, group);
             s.setInt(2, id);
             try (var r = s.executeQuery()) {
                 if (!r.next()) throw new NotFound();
-                return new Loaded(header(r), StockCategoryReport.parseSource(r.getString("source")));
+                return new Loaded(header(r), StockCategoryReport.parseSource(r.getString("source")),
+                        r.getBoolean("missing_share_field"));
             }
         }
     }
 
-    static Report report(Connection c, String group, int id, String fromText, String toText, LocalDate today)
+    private static LoadedReport readReport(Connection c, String group, int id, String fromText, String toText, LocalDate today)
             throws SQLException {
         var loaded = load(c, group, id);
         var source = loaded.source();
@@ -226,8 +233,9 @@ public final class StockCategoryTable {
                 }
             }
         }
-        return StockCategoryReport.calculate(loaded.header(), source, today, from, to, coverage, actuals, observations,
+        var report = StockCategoryReport.calculate(loaded.header(), source, today, from, to, coverage, actuals, observations,
                 shipments(c, group, id, first, to));
+        return new LoadedReport(report, loaded.missingShareField() && to.isAfter(current) ? source.spreadsheetId() : null);
     }
 
     private static Map<String, Map<YearMonth, List<Shipment>>> shipments(Connection c, String group, int id,
@@ -291,7 +299,7 @@ public final class StockCategoryTable {
         if (input.quantity() != null && expected == null)
             throw new IllegalArgumentException("Poți modifica doar un stoc final cunoscut.");
 
-        var report = report(c, group, id, input.month(), input.month(), today);
+        var report = readReport(c, group, id, input.month(), input.month(), today).report();
         var point = report.products().stream().filter(p -> input.pnk().equals(p.pnk()))
                 .findFirst().orElseThrow(NotFound::new).months().getFirst();
         // New shipments, sales and preceding months can change this balance without changing its row revision.

@@ -179,7 +179,7 @@ function worksheet(report, months, detailed, editors) {
     return row;
   }
   const market = totalRow('Piață', 'Volumul categoriei din „' + report.group + '. Stocuri”, rândul 3 (Tot. cat. sales/month).');
-  const share = totalRow('Cota noastră de piață', 'Vânzările grupului / volumul lunar al pieței. ≈ indică o estimare.');
+  const share = totalRow('Cota noastră de piață', 'Vânzări finalizate / piața lunii. ≈ indică estimarea din foaia de stocuri.');
   const stock = totalRow('Stoc total');
   for (const month of months) {
     const rows = products.map(({points}) => ({point: points.get(month.month)}));
@@ -202,15 +202,19 @@ function worksheet(report, months, detailed, editors) {
     }
     totalCell(market, 'marketUnits').textContent = units(month.marketUnits);
     const shareCell = totalCell(share, 'marketShare');
-    const future = month.month > current;
     const demand = totalFor(rows, 'usedSales');
-    const sales = future ? demand : totalFor(rows, 'actualSales');
-    const covered = report.coverageStart && report.coverageStart <= month.month + '-01';
-    if ((future || covered) && sales != null && month.marketUnits > 0) {
-      shareCell.textContent = (future ? '≈ ' : '') + formatShare.format(sales / month.marketUnits);
-      shareCell.title = units(sales) + (future ? ' buc. estimate / ' : ' buc. finalizate / ') + units(month.marketUnits) + ' buc. în piață';
-    } else {
-      shareCell.textContent = '—';
+    shareCell.textContent = '—';
+    if (month.month > current) {
+      if (month.sheetMarketShare != null) {
+        shareCell.textContent = '≈ ' + formatShare.format(month.sheetMarketShare);
+        shareCell.title = 'Estimare din foaia de stocuri · Marketshare';
+      }
+    } else if (report.coverageStart && report.coverageStart <= month.month + '-01' && month.marketUnits > 0) {
+      const actual = totalFor(rows, 'actualSales');
+      if (actual != null) {
+        shareCell.textContent = formatShare.format(actual / month.marketUnits);
+        shareCell.title = units(actual) + ' buc. finalizate / ' + units(month.marketUnits) + ' buc. în piață';
+      }
     }
     const totalStock = 'stockTotalExact' in month ? month.stockTotalExact : totalFor(rows, 'stockEom');
     closing(totalCell(stock, 'stockEom'), totalStock, demand, month.month);

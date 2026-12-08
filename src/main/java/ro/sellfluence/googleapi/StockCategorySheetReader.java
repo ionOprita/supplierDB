@@ -1,6 +1,7 @@
 package ro.sellfluence.googleapi;
 
 import com.google.api.services.sheets.v4.model.CellData;
+import com.google.api.services.sheets.v4.model.ExtendedValue;
 import com.google.api.services.sheets.v4.model.RowData;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Source;
@@ -28,6 +29,11 @@ public final class StockCategorySheetReader {
     public record Capture(String group, String spreadsheetId, List<Tab> categories) {}
     public record Tab(int sheetId, String title, int position, Source source) {}
     record Settings(LocalDate first, int startAfterDays, BigDecimal delay) {}
+
+    public static Map<String, BigDecimal> readMarketShares(String spreadsheetId, int sheetId) throws IOException {
+        var book = SheetsAPI.getReadOnlySpreadSheetById(defaultGoogleApp, spreadsheetId);
+        return marketShares(book.readCategoryHeaders(sheetId));
+    }
 
     public static Capture read(String group, LocalDate today) throws IOException {
         String name = group + ". Stocuri";
@@ -151,19 +157,40 @@ public final class StockCategorySheetReader {
         var row = at(rows, sheetRow - 2);
         return row == null ? null : at(row.getValues(), sheetColumn - 2);
     }
-    private static Object effective(CellData cell) {
-        if (cell == null || cell.getEffectiveValue() == null) return null;
-        var v = cell.getEffectiveValue();
+    private static ExtendedValue effectiveValue(List<RowData> rows, int row, int col) {
+        var cell = cell(rows, row, col);
+        return cell == null ? null : cell.getEffectiveValue();
+    }
+    private static Object value(List<RowData> rows, int row, int col) {
+        var v = effectiveValue(rows, row, col);
+        if (v == null) return null;
         if (v.getErrorValue() != null) throw new IllegalArgumentException("Sheet error: " + v.getErrorValue().getType());
         if (v.getNumberValue() != null) return v.getNumberValue();
         if (v.getBoolValue() != null) return v.getBoolValue();
         return v.getStringValue();
     }
-    private static Object value(List<RowData> rows, int row, int col) {
-        return effective(cell(rows, row, col));
-    }
     private static BigDecimal nonzero(BigDecimal value) {
         return value == null || value.signum() == 0 ? null : value;
+    }
+
+    static Map<String, BigDecimal> marketShares(List<RowData> rows) {
+        var shareHeader = effectiveValue(rows, 6, 6);
+        String label = shareHeader == null ? null : shareHeader.getStringValue();
+        if (label == null || !label.strip().matches("(?i)(?:.+\\s+)?marketshare")) return Map.of();
+        expect(value(rows, 2, 6), "Data");
+        var result = new LinkedHashMap<String, BigDecimal>();
+        int lastColumn = rows.getFirst().getValues().size() + 1;
+        for (int c = 7; c <= lastColumn; c += 6) {
+            var serial = value(rows, 2, c);
+            if (blank(serial)) continue;
+            var month = date(serial);
+            if (month.getDayOfMonth() != 1) throw new IllegalArgumentException("Invalid month at " + toColumnName(c) + "2");
+            var share = effectiveValue(rows, 6, c);
+            // The numeric result is already a ratio. Blanks, placeholders and formula errors have no estimate.
+            if (share != null && share.getNumberValue() != null)
+                result.put(YearMonth.from(month).toString(), number(share.getNumberValue()));
+        }
+        return result;
     }
 
     static Tab category(SheetGrid tab, List<List<Object>> index, SheetsAPI.CategoryGrid grid,
@@ -228,6 +255,6 @@ public final class StockCategorySheetReader {
             products.add(new SourceProduct(name, text(value(rows, row, 3)), pnk, Boolean.TRUE.equals(withdrawn), movements));
         }
         return new Tab(tab.sheetId(), title, grid.position(), new Source(null, months.getFirst(), months.getLast(),
-                settings.startAfterDays(), settings.delay(), market, products));
+                settings.startAfterDays(), settings.delay(), market, products, marketShares(rows)));
     }
 }

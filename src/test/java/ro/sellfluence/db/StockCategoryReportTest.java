@@ -39,6 +39,7 @@ class StockCategoryReportTest {
         var report = StockCategoryReport.calculate(CATEGORY, source, DEC.atDay(10), NOV, DEC, NOV.atDay(1),
                 Map.of(), Map.of(), Map.of());
         assertEquals("4.5", report.months().getFirst().stockTotalExact());
+        assertNull(report.months().getFirst().sheetMarketShare());
         assertNotNull(report.products().getFirst().months().getLast().stockEom());
         assertNull(report.products().getLast().months().getLast().stockEom());
         assertNull(report.months().getLast().stockTotalExact());
@@ -47,6 +48,19 @@ class StockCategoryReportTest {
         var emptyReport = StockCategoryReport.calculate(CATEGORY, empty, DEC.atDay(10), NOV, DEC, NOV.atDay(1),
                 Map.of(), Map.of(), Map.of());
         assertNull(emptyReport.months().getFirst().stockTotalExact());
+    }
+
+    @Test
+    void returnsTheImportedMarketShareForItsOwnMonthWithoutRecalculatingIt() {
+        var source = StockCategoryReport.parseSource("""
+                {"firstMonth":"2026-11","lastMonth":"2027-01","startAfterDays":0,"delayDays":0,"marketUnits":{},
+                 "sheetMarketShare":{"2026-12":0,"2027-01":0.16789},"products":[]}
+                """);
+        var report = StockCategoryReport.calculate(CATEGORY, source, NOV.atDay(10), NOV, JAN, null,
+                Map.of(), Map.of(), Map.of());
+        assertNull(report.months().getFirst().sheetMarketShare());
+        assertEquals(BigDecimal.ZERO, report.months().get(1).sheetMarketShare());
+        assertEquals(new BigDecimal("0.16789"), report.months().getLast().sheetMarketShare());
     }
 
     @Test
