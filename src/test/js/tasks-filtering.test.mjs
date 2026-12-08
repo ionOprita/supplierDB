@@ -316,16 +316,22 @@ test('pending and tracked runs retain lane blocking and completion feedback whil
   });
 });
 
-test('only the stoppable task gets icon controls and can stop an active run', async () => {
+test('stoppable tasks get icon controls and only the active run can be stopped', async () => {
   const taskName = 'Fetch new orders from eMAG and update GMV in DB';
-  const taskNames = [taskName, 'Other eMAG task'];
+  const siblingTaskName = 'Fetch RMAs from eMAG and update GMV in DB';
+  const otherLaneTaskName = 'Fetch Google data';
+  const taskNames = [taskName, siblingTaskName];
+  const lanes = activeTaskName => [
+    lane('emagApiLane', taskNames, activeTaskName),
+    lane('googleApiLane', [otherLaneTaskName])
+  ];
   await withTable({
-    rows: taskNames.map(name => ({ name })),
-    lanes: [lane('emagApiLane', taskNames)],
-    stoppableTaskNames: [taskName],
+    rows: [...taskNames, otherLaneTaskName].map(name => ({ name })),
+    lanes: lanes(),
+    stoppableTaskNames: taskNames,
     onPost(url) {
       if (url.endsWith('/run')) {
-        this.lanes = [lane('emagApiLane', taskNames, taskName)];
+        this.lanes = lanes(taskName);
         this.rows[0] = { name: taskName, started };
       } else if (url.endsWith('/stop')) {
         this.stoppingTaskNames = [taskName];
@@ -336,21 +342,30 @@ test('only the stoppable task gets icon controls and can stop an active run', as
     }
   }, async ({ elements, state, requests, buttonFor, autoRefresh }) => {
     const runButton = buttonFor(taskName, 'task-run-button');
-    const pauseButton = buttonFor(taskName, 'task-pause-button');
     const stopButton = () => buttonFor(taskName, 'task-stop-button');
-    for (const [button, label] of [[runButton, 'Run'], [pauseButton, 'Pause for 1 hour'], [stopButton(), 'Stop']]) {
-      assert.equal(button.attributes.get('aria-label'), label);
-      assert.equal(button.textContent, '');
-      assert.equal(button.classes.has('task-action-icon'), true);
+    const siblingStopButton = () => buttonFor(siblingTaskName, 'task-stop-button');
+    for (const name of taskNames) {
+      for (const [buttonClass, label] of [
+        ['task-run-button', 'Run'],
+        ['task-pause-button', 'Pause for 1 hour'],
+        ['task-stop-button', 'Stop']
+      ]) {
+        const button = buttonFor(name, buttonClass);
+        assert.equal(button.attributes.get('aria-label'), label);
+        assert.equal(button.textContent, '');
+        assert.equal(button.classes.has('task-action-icon'), true);
+      }
     }
     assert.equal(stopButton().disabled, true);
-    assert.equal(buttonFor('Other eMAG task', 'task-stop-button'), undefined);
-    assert.equal(buttonFor('Other eMAG task', 'task-run-button').textContent, 'Run');
-    assert.equal(buttonFor('Other eMAG task', 'task-pause-button').textContent, 'Pause for 1 hour');
+    assert.equal(siblingStopButton().disabled, true);
+    assert.equal(buttonFor(otherLaneTaskName, 'task-stop-button'), undefined);
+    assert.equal(buttonFor(otherLaneTaskName, 'task-run-button').textContent, 'Run');
+    assert.equal(buttonFor(otherLaneTaskName, 'task-pause-button').textContent, 'Pause for 1 hour');
 
     await runButton.fire('click');
     assert.equal(buttonFor(taskName, 'task-run-button').disabled, true);
     assert.equal(stopButton().disabled, false);
+    assert.equal(siblingStopButton().disabled, true);
     await stopButton().fire('click');
     assert.deepEqual(requests.filter(request => request.method === 'POST').map(request => request.url), [
       `/admin/tasks/${encodeURIComponent(taskName)}/run`, `/admin/tasks/${encodeURIComponent(taskName)}/stop`
@@ -360,7 +375,7 @@ test('only the stoppable task gets icon controls and can stop an active run', as
     assert.match(elements.taskActionStatus.textContent, /Stop requested/);
 
     state.rows[0] = { name: taskName, started, terminated, error: 'Stopped on request.' };
-    state.lanes = [lane('emagApiLane', taskNames)];
+    state.lanes = lanes();
     state.stoppingTaskNames = [];
     await autoRefresh();
     assert.equal(stopButton().disabled, true);
@@ -368,6 +383,11 @@ test('only the stoppable task gets icon controls and can stop an active run', as
     assert.equal(elements.tasksBody.rows[0].cells[2].textContent, 'STOPPED');
     assert.match(elements.taskActionStatus.textContent, /was stopped/);
     assert.equal(elements.taskActionStatus.classes.has('is-error'), false);
+
+    state.lanes = lanes(siblingTaskName);
+    await autoRefresh();
+    assert.equal(stopButton().disabled, true);
+    assert.equal(siblingStopButton().disabled, false);
   });
 });
 

@@ -1,6 +1,7 @@
 package ro.sellfluence.apphelper;
 
 import org.jspecify.annotations.Nullable;
+import ro.sellfluence.apphelper.BackgroundJob.TaskStoppedException;
 import ro.sellfluence.db.EmagFetchLog;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.emagapi.EmagAccounts;
@@ -36,10 +37,17 @@ public class FetchEmagAPI {
     private static final LocalDate today = LocalDate.now();
 
     public static Boolean fetchRMAs(EmagMirrorDB mirrorDB) {
+        return fetchRMAs(mirrorDB, null);
+    }
+
+    static Boolean fetchRMAs(EmagMirrorDB mirrorDB, @Nullable Runnable stopCheckpoint) {
+        checkStop(stopCheckpoint);
         for (UserPassword emagAccount : EmagAccounts.getAccounts(mirrorDB)) {
+            checkStop(stopCheckpoint);
             System.out.println(emagAccount);
             try {
-                transferRMAsToDatabase(emagAccount, mirrorDB, LocalDate.now().minusMonths(6).atStartOfDay(), null);
+                transferRMAsToDatabase(emagAccount, mirrorDB, LocalDate.now().minusMonths(6).atStartOfDay(),
+                        null, stopCheckpoint);
             } catch (IOException | InterruptedException e) {
                 throw new RuntimeException(e);
             }
@@ -48,10 +56,17 @@ public class FetchEmagAPI {
     }
 
     public static boolean fetchStornoOrders(EmagMirrorDB mirrorDB) {
+        return fetchStornoOrders(mirrorDB, null);
+    }
+
+    static boolean fetchStornoOrders(EmagMirrorDB mirrorDB, @Nullable Runnable stopCheckpoint) {
+        checkStop(stopCheckpoint);
         for (UserPassword emagAccount : EmagAccounts.getAccounts(mirrorDB)) {
+            checkStop(stopCheckpoint);
             System.out.println(emagAccount);
             try {
-                transferOrdersToDatabase(emagAccount, mirrorDB, null, null, LocalDate.now().minusMonths(6).atStartOfDay(), null, List.of(5), null);
+                transferOrdersToDatabase(emagAccount, mirrorDB, null, null, LocalDate.now().minusMonths(6).atStartOfDay(),
+                        null, List.of(5), null, stopCheckpoint);
             } catch (IOException | InterruptedException e) {
                 throw new RuntimeException(e);
             }
@@ -69,6 +84,7 @@ public class FetchEmagAPI {
     }
 
     static boolean fetchNewOrders(EmagMirrorDB mirrorDB, @Nullable Runnable stopCheckpoint) {
+        checkStop(stopCheckpoint);
         for (UserPassword emagAccount : EmagAccounts.getAccounts(mirrorDB)) {
             checkStop(stopCheckpoint);
             try {
@@ -97,14 +113,23 @@ public class FetchEmagAPI {
     }
 
     public static boolean fetchOrdersNotFinalizedInDB(EmagMirrorDB mirrorDB, boolean newOnly) {
+        return fetchOrdersNotFinalizedInDB(mirrorDB, newOnly, null);
+    }
+
+    static boolean fetchOrdersNotFinalizedInDB(EmagMirrorDB mirrorDB, boolean newOnly,
+                                               @Nullable Runnable stopCheckpoint) {
+        checkStop(stopCheckpoint);
         try {
             var ordersInProgress = mirrorDB.readOrderIdForOpenOrdersByVendor(newOnly);
+            checkStop(stopCheckpoint);
             for (UserPassword emagAccount : EmagAccounts.getAccounts(mirrorDB)) {
+                checkStop(stopCheckpoint);
                 consoleLogger.log(INFO, "Fetch not finalized orders for %s.".formatted(emagAccount));
                 List<String> orderIds = ordersInProgress.get(emagAccount.getUsername());
                 if (orderIds != null) {
                     for (String orderId : orderIds) {
-                        transferOrdersToDatabase(emagAccount, mirrorDB, null, null, null, null, null, orderId);
+                        transferOrdersToDatabase(emagAccount, mirrorDB, null, null, null, null, null, orderId,
+                                stopCheckpoint);
                     }
                 }
             }
@@ -121,16 +146,21 @@ public class FetchEmagAPI {
      * @param mirrorDB to which to store the orders.
      */
     public static void fetchAndStoreToDBProbabilistic(EmagMirrorDB mirrorDB) throws SQLException {
+        fetchAndStoreToDBProbabilistic(mirrorDB, null);
+    }
+
+    static void fetchAndStoreToDBProbabilistic(EmagMirrorDB mirrorDB, @Nullable Runnable stopCheckpoint)
+            throws SQLException {
+        checkStop(stopCheckpoint);
         var oldestDay = today.minusYears(2);
         cleanupFetchLogs(mirrorDB, oldestDay);
 
-                    var day = today;
-                    while (day.isAfter(oldestDay)) {
-                        fetchAllForDay(day, mirrorDB);
-                        day = day.minusDays(1);
-                    }
+        for (var day = today; day.isAfter(oldestDay); day = day.minusDays(1)) {
+            checkStop(stopCheckpoint);
+            fetchAllForDay(day, mirrorDB, stopCheckpoint);
+        }
 
-
+        checkStop(stopCheckpoint);
         timeE(
                 "Refresh return-rate materialized views",
                 mirrorDB::refreshReturnRateMaterializedViews
@@ -152,37 +182,55 @@ public class FetchEmagAPI {
         }
     }
 
-    private static boolean fetchAllForDay(LocalDate day, EmagMirrorDB mirrorDB) throws SQLException {
+    private static void fetchAllForDay(LocalDate day, EmagMirrorDB mirrorDB, @Nullable Runnable stopCheckpoint)
+            throws SQLException {
         var startTime = day.atStartOfDay();
         var endTime = startTime.plusDays(1);
-        var dayWasFullyFetched = true;
         for (UserPassword account : EmagAccounts.getAccounts(mirrorDB)) {
+            checkStop(stopCheckpoint);
             // Check in the database when it was last fetched.
             var fetchStatus = mirrorDB.getFetchStatus(account.getUsername(), day).orElse(null);
-            dayWasFullyFetched = dayWasFullyFetched && isDone(fetchStatus);
-            if (needsFetch(fetchStatus)) {
-                consoleLogger.log(INFO, "Fetch from %s for %s–%s".formatted(account, startTime, endTime));
-                var fetchStartTime = LocalDateTime.now();
-                Exception exception = null;
-                var ordersTransferred = 0;
-                var rmasTransferred = 0;
-                try {
-                    ordersTransferred = transferOrdersToDatabase(account, mirrorDB, startTime, endTime, null, null, null, null);
-                    rmasTransferred = transferRMAsToDatabase(account, mirrorDB, startTime, endTime);
-                } catch (Exception e) {
-                    warnLogger.log(WARNING, "Some error occurred", e);
-                    exception = e;
-                } finally {
-                    var fetchEndTime = LocalDateTime.now();
-                    var error = (exception != null) ? exception.getMessage() : null;
-                    mirrorDB.addEmagLog(account.getUsername(), day, fetchEndTime, error);
-                    consoleLogger.log(FINE, "Transferred %d orders and %d RMAs in %.2f seconds".formatted(ordersTransferred, rmasTransferred, fetchStartTime.until(fetchEndTime, MILLIS) / 1000.0));
-                    if (exception != null) throw new RuntimeException(exception);
+            if (!needsFetch(fetchStatus)) {
+                continue;
+            }
+
+            consoleLogger.log(INFO, "Fetch from %s for %s–%s".formatted(account, startTime, endTime));
+            var fetchStartTime = LocalDateTime.now();
+            Exception exception = null;
+            var ordersTransferred = 0;
+            var rmasTransferred = 0;
+            try {
+                ordersTransferred = transferOrdersToDatabase(account, mirrorDB, startTime, endTime, null, null,
+                        null, null, stopCheckpoint);
+                rmasTransferred = transferRMAsToDatabase(account, mirrorDB, startTime, endTime, stopCheckpoint);
+            } catch (TaskStoppedException stopped) {
+                exception = stopped;
+            } catch (Exception e) {
+                warnLogger.log(WARNING, "Some error occurred", e);
+                exception = e;
+            }
+
+            var fetchEndTime = LocalDateTime.now();
+            try {
+                // A stopped account/day must remain eligible for refetch even if it had succeeded before.
+                mirrorDB.addEmagLog(account.getUsername(), day, fetchEndTime,
+                        exception == null ? null : exception.getMessage());
+            } catch (SQLException e) {
+                if (!(exception instanceof TaskStoppedException)) {
+                    throw e;
                 }
-                // If emag connection issues get high, maybe add in again Thread.sleep(1_000);
+                warnLogger.log(WARNING, "Could not record a stopped eMAG fetch for %s on %s"
+                        .formatted(account, day), e);
+            }
+            consoleLogger.log(FINE, "Transferred %d orders and %d RMAs in %.2f seconds".formatted(
+                    ordersTransferred, rmasTransferred, fetchStartTime.until(fetchEndTime, MILLIS) / 1000.0));
+            if (exception instanceof TaskStoppedException stopped) {
+                throw stopped;
+            }
+            if (exception != null) {
+                throw new RuntimeException(exception);
             }
         }
-        return dayWasFullyFetched;
     }
 
     /**
@@ -244,16 +292,12 @@ public class FetchEmagAPI {
         return probability;
     }
 
-    private static int transferOrdersToDatabase(UserPassword account, EmagMirrorDB mirrorDB, LocalDateTime createdAfter, LocalDateTime createdBefore, LocalDateTime modifiedAfter, LocalDateTime modifiedBefore, List<Integer> statusList, String orderId) throws IOException, InterruptedException {
-        return transferOrdersToDatabase(account, mirrorDB, createdAfter, createdBefore, modifiedAfter,
-                modifiedBefore, statusList, orderId, null);
-    }
-
     private static int transferOrdersToDatabase(UserPassword account, EmagMirrorDB mirrorDB,
                                                 LocalDateTime createdAfter, LocalDateTime createdBefore,
                                                 LocalDateTime modifiedAfter, LocalDateTime modifiedBefore,
                                                 List<Integer> statusList, String orderId,
                                                 @Nullable Runnable stopCheckpoint) throws IOException, InterruptedException {
+        checkStop(stopCheckpoint);
         var orders = readFromEmag(account, createdAfter, createdBefore, modifiedAfter, modifiedBefore,
                 statusList, orderId, stopCheckpoint);
         if (orders != null) {
@@ -276,18 +320,20 @@ public class FetchEmagAPI {
         }
     }
 
-    private static int transferRMAsToDatabase(UserPassword account, EmagMirrorDB mirrorDB, LocalDateTime startTime, LocalDateTime endTime) throws IOException, InterruptedException {
-        var rmas = readRMAFromEmag(account, startTime, endTime);
+    private static int transferRMAsToDatabase(UserPassword account, EmagMirrorDB mirrorDB, LocalDateTime startTime,
+                                               LocalDateTime endTime, @Nullable Runnable stopCheckpoint)
+            throws IOException, InterruptedException {
+        checkStop(stopCheckpoint);
+        var rmas = readRMAFromEmag(account, startTime, endTime, stopCheckpoint);
         if (rmas != null) {
-            rmas.forEach(rma ->
-                    {
-                        try {
-                            mirrorDB.addRMA(rma);
-                        } catch (SQLException e) {
-                            throw new RuntimeException("Error inserting RMA request " + rma, e);
-                        }
-                    }
-            );
+            for (var rma : rmas) {
+                checkStop(stopCheckpoint);
+                try {
+                    mirrorDB.addRMA(rma);
+                } catch (SQLException e) {
+                    throw new RuntimeException("Error inserting RMA request " + rma, e);
+                }
+            }
             return rmas.size();
         }
         return 0;
@@ -309,7 +355,9 @@ public class FetchEmagAPI {
         return emag.readRequest("order", filter, null, OrderResult.class, stopCheckpoint);
     }
 
-    private static List<RMAResult> readRMAFromEmag(UserPassword emagCredentials, LocalDateTime startTime, LocalDateTime endTime) throws IOException, InterruptedException {
+    private static List<RMAResult> readRMAFromEmag(UserPassword emagCredentials, LocalDateTime startTime,
+                                                   LocalDateTime endTime, @Nullable Runnable stopCheckpoint)
+            throws IOException, InterruptedException {
         var emag = new EmagApi(emagCredentials);
         var filter = new HashMap<String, Object>();
         if (startTime != null) {
@@ -318,10 +366,6 @@ public class FetchEmagAPI {
         if (endTime != null) {
             filter.put("date_end", endTime);
         }
-        return emag.readRequest("rma",
-                filter,
-                null,
-                RMAResult.class);
-
+        return emag.readRequest("rma", filter, null, RMAResult.class, stopCheckpoint);
     }
 }

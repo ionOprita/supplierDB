@@ -401,17 +401,17 @@ class BackgroundJobTest {
     }
 
     @Test
-    void stoppingAnActiveOrderFetchReleasesItsLaneAndUsesTheFailureRetryInterval() throws Exception {
+    void stoppingAnActiveOrderFetchReleasesItsLaneAndUsesTheStopRetryInterval() throws Exception {
         var enteredCheckpoint = new CountDownLatch(1);
         var releaseCheckpoint = new CountDownLatch(1);
         var completed = new AtomicInteger();
-        var orders = BackgroundJob.newOrdersTask(checkpoint -> {
+        var orders = stoppableEmagTask("orders", checkpoint -> {
             enteredCheckpoint.countDown();
             releaseCheckpoint.await();
             checkpoint.run();
             completed.incrementAndGet();
         });
-        var sameLane = task("next orders", orders.lane(), () -> {});
+        var sameLane = stoppableEmagTask("next orders", Runnable::run);
         var otherLane = task("sheets", "google", () -> {});
         var store = new FakeTaskStore();
         var executor = new HoldingExecutor();
@@ -425,6 +425,7 @@ class BackgroundJobTest {
             try {
                 assertTrue(enteredCheckpoint.await(2, TimeUnit.SECONDS));
                 assertEquals(BackgroundJob.StopResult.UNKNOWN_TASK, job.requestStop(otherLane.name()));
+                assertEquals(BackgroundJob.StopResult.NOT_RUNNING, job.requestStop(sameLane.name()));
                 assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(orders.name()));
                 assertEquals(Set.of(orders.name()), Set.copyOf(job.stoppingTaskNames()));
                 assertEquals(BUSY, job.requestRun(sameLane.name()).status());
@@ -448,30 +449,61 @@ class BackgroundJobTest {
         var successful = completedAttempt(orders.name(), NOW, NOW.plusMinutes(5), "");
         assertEligibleAt(orders, successful, NOW.plusHours(4).minusNanos(1), false);
         assertEligibleAt(orders, successful, NOW.plusHours(4), true);
+        var failed = completedAttempt(orders.name(), NOW, NOW.plusMinutes(5), "timeout");
+        assertEligibleAt(orders, failed, NOW.plusHours(1), false);
+        assertEligibleAt(orders, failed, NOW.plusHours(4), true);
 
         assertEquals(ACCEPTED, job.requestRun(orders.name()).status());
         executor.runAll();
         assertEquals(1, completed.get());
         assertEquals("", store.completedTaskErrors.get(orders.name()));
+
+        assertEquals(ACCEPTED, job.requestRun(sameLane.name()).status());
+        executor.runAll();
+        assertEquals("", store.completedTaskErrors.get(sameLane.name()));
     }
 
     @Test
-    void shutdownSignalsAQueuedOrderFetch() {
-        var completed = new AtomicInteger();
-        var orders = BackgroundJob.newOrdersTask(checkpoint -> {
-            checkpoint.run();
-            completed.incrementAndGet();
-        });
-        var executor = new HoldingExecutor();
-        var store = new FakeTaskStore();
-        var job = new BackgroundJob(store, executor, clockAt(NOW), List.of(orders));
+    void shutdownSignalsAllEmagApiTaskTypesWhenQueued() {
+        var definitions = BackgroundJob.emagApiTaskDefinitions(null);
+        assertEquals(6, definitions.size());
+        for (var definition : definitions) {
+            var executor = new HoldingExecutor();
+            var store = new FakeTaskStore();
+            var job = new BackgroundJob(store, executor, clockAt(NOW), definitions);
 
-        assertEquals(ACCEPTED, job.requestRun(orders.name()).status());
-        job.shutdown();
-        executor.runAll();
+            assertEquals(BackgroundJob.emagApiLane, definition.lane());
+            assertTrue(job.stoppableTaskNames().contains(definition.name()));
+            assertEquals(ACCEPTED, job.requestRun(definition.name()).status());
+            job.shutdown();
+            executor.runAll();
 
-        assertEquals(0, completed.get());
-        assertEquals("Stopped on request.", store.completedTaskErrors.get(orders.name()));
+            assertEquals("Stopped on request.", store.completedTaskErrors.get(definition.name()));
+            assertTrue(store.completedTaskExceptions.isEmpty());
+        }
+    }
+
+    @Test
+    void emagApiStopsRetryAfterAnHourWithTheExistingSchedulingWindow() {
+        var definitions = BackgroundJob.emagApiTaskDefinitions(null);
+        assertEquals(List.of(4L, 4L, 24L, 4L, 4L, 168L),
+                definitions.stream().map(definition -> definition.interval().toHours()).toList());
+        assertEquals(List.of(1L, 4L, 24L, 4L, 4L, 24L),
+                definitions.stream().map(definition -> definition.failureRetryInterval().toHours()).toList());
+        for (var definition : definitions) {
+            var stopped = completedAttempt(definition.name(), NOW, NOW.plusMinutes(5), "Stopped on request.");
+            assertEligibleAt(definition, stopped, NOW.plusHours(1).minusNanos(1), false);
+            assertEligibleAt(definition, stopped, NOW.plusHours(1), true);
+        }
+
+        var allOpenOrders = definitions.stream()
+                .filter(definition -> definition.name().equals("Fetch not finalized orders and update GMV in DB"))
+                .findFirst().orElseThrow();
+        var morningStart = NOW.withHour(6);
+        var stopped = completedAttempt(allOpenOrders.name(), morningStart, morningStart.plusMinutes(5),
+                "Stopped on request.");
+        assertEligibleAt(allOpenOrders, stopped, morningStart.plusHours(1), false);
+        assertEligibleAt(allOpenOrders, stopped, morningStart.withHour(19), true);
     }
 
     @Test
@@ -900,6 +932,11 @@ class BackgroundJobTest {
             BackgroundJob.CheckedAction action
     ) {
         return new BackgroundJob.TaskDefinition(name, lane, Duration.ZERO, _ -> true, action);
+    }
+
+    private static BackgroundJob.TaskDefinition stoppableEmagTask(String name, BackgroundJob.StoppableAction action) {
+        return new BackgroundJob.TaskDefinition(name, BackgroundJob.emagApiLane, Duration.ofHours(4),
+                Duration.ofHours(4), _ -> true, null, true, action);
     }
 
     private static BackgroundJob.TaskDefinition scheduledTask(

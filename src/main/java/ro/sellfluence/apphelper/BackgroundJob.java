@@ -65,6 +65,7 @@ public class BackgroundJob {
     private static final Duration executeEveryFourHours = Duration.ofHours(4);
     private static final Duration executeDaily = Duration.ofDays(1);
     private static final Duration executeWeekly = Duration.ofDays(7);
+    private static final String stoppedTaskMessage = "Stopped on request.";
     private static final Predicate<LocalDateTime> runAlways = _ -> true;
     private static final Predicate<LocalDateTime> runOnlyInTheMorning = time -> time.getHour() < 7;
     private static final Predicate<LocalDateTime> runOnlyInTheEvening = time -> time.getHour() >= 19;
@@ -224,7 +225,7 @@ public class BackgroundJob {
 
     /**
      * Immutable scheduling definition. Definition order is the priority order within a lane.
-     * Both intervals are measured from the latest attempt's start, using its outcome to select the interval.
+     * Intervals are measured from the latest attempt's start. A cooperative stop uses a one-hour interval.
      */
     record TaskDefinition(
             String name,
@@ -297,48 +298,7 @@ public class BackgroundJob {
                 "Populate products from sheets", googleApiLane, executeHourly, runAlways,
                 () -> PopulateProductsTableFromSheets.updateProductTable(db)
         ));
-        definitions.add(newOrdersTask(checkpoint -> {
-            FetchEmagAPI.fetchNewOrders(db, checkpoint);
-            checkpoint.run();
-            db.updateGMVTable();
-        }));
-        definitions.add(new TaskDefinition(
-                "Fetch not finalized orders from last 30 days eMAG and update GMV in DB",
-                emagApiLane, executeEveryFourHours, runAlways,
-                () -> {
-                    FetchEmagAPI.fetchOrdersNotFinalizedInDB(db, true);
-                    db.updateGMVTable();
-                }
-        ));
-        definitions.add(new TaskDefinition(
-                "Fetch not finalized orders and update GMV in DB", emagApiLane, executeDaily,
-                runOnlyOutOfOfficeHours,
-                () -> {
-                    FetchEmagAPI.fetchOrdersNotFinalizedInDB(db, false);
-                    db.updateGMVTable();
-                }
-        ));
-        definitions.add(new TaskDefinition(
-                "Fetch storno orders from eMAG and update GMV in DB", emagApiLane, executeEveryFourHours, runAlways,
-                () -> {
-                    FetchEmagAPI.fetchStornoOrders(db);
-                    db.updateGMVTable();
-                }
-        ));
-        definitions.add(new TaskDefinition(
-                "Fetch RMAs from eMAG and update GMV in DB", emagApiLane, executeEveryFourHours, runAlways,
-                () -> {
-                    FetchEmagAPI.fetchRMAs(db);
-                    db.updateGMVTable();
-                }
-        ));
-        definitions.add(new TaskDefinition(
-                "Refetch some from eMAG and update GMV in DB", emagApiLane, executeWeekly, executeDaily, runAlways, null,
-                () -> {
-                    FetchEmagAPI.fetchAndStoreToDBProbabilistic(db);
-                    db.updateGMVTable();
-                }
-        ));
+        definitions.addAll(emagApiTaskDefinitions(db));
         definitions.add(new TaskDefinition(
                 "Update employee sheet tabs in product table",
                 googleApiLane,
@@ -373,10 +333,38 @@ public class BackgroundJob {
         return List.copyOf(definitions);
     }
 
-    static TaskDefinition newOrdersTask(StoppableAction action) {
+    static List<TaskDefinition> emagApiTaskDefinitions(EmagMirrorDB db) {
+        return List.of(
+                emagApiTask(db, "Fetch new orders from eMAG and update GMV in DB",
+                        executeEveryFourHours, executeHourly, runAlways,
+                        checkpoint -> FetchEmagAPI.fetchNewOrders(db, checkpoint)),
+                emagApiTask(db, "Fetch not finalized orders from last 30 days eMAG and update GMV in DB",
+                        executeEveryFourHours, executeEveryFourHours, runAlways,
+                        checkpoint -> FetchEmagAPI.fetchOrdersNotFinalizedInDB(db, true, checkpoint)),
+                emagApiTask(db, "Fetch not finalized orders and update GMV in DB",
+                        executeDaily, executeDaily, runOnlyOutOfOfficeHours,
+                        checkpoint -> FetchEmagAPI.fetchOrdersNotFinalizedInDB(db, false, checkpoint)),
+                emagApiTask(db, "Fetch storno orders from eMAG and update GMV in DB",
+                        executeEveryFourHours, executeEveryFourHours, runAlways,
+                        checkpoint -> FetchEmagAPI.fetchStornoOrders(db, checkpoint)),
+                emagApiTask(db, "Fetch RMAs from eMAG and update GMV in DB",
+                        executeEveryFourHours, executeEveryFourHours, runAlways,
+                        checkpoint -> FetchEmagAPI.fetchRMAs(db, checkpoint)),
+                emagApiTask(db, "Refetch some from eMAG and update GMV in DB",
+                        executeWeekly, executeDaily, runAlways,
+                        checkpoint -> FetchEmagAPI.fetchAndStoreToDBProbabilistic(db, checkpoint))
+        );
+    }
+
+    private static TaskDefinition emagApiTask(EmagMirrorDB db, String name, Duration interval,
+                                              Duration failureRetryInterval, Predicate<LocalDateTime> timePredicate,
+                                              StoppableAction fetch) {
         return new TaskDefinition(
-                "Fetch new orders from eMAG and update GMV in DB", emagApiLane, executeEveryFourHours,
-                executeHourly, runAlways, null, true, action
+                name, emagApiLane, interval, failureRetryInterval, timePredicate, null, true, checkpoint -> {
+                    fetch.run(checkpoint);
+                    checkpoint.run();
+                    db.updateGMVTable();
+                }
         );
     }
 
@@ -572,6 +560,9 @@ public class BackgroundJob {
     private static boolean intervalElapsed(TaskDefinition definition, @Nullable Task taskInfo, LocalDateTime now) {
         if (taskInfo == null || taskInfo.started() == null) {
             return true;
+        }
+        if (definition.stoppable() && stoppedTaskMessage.equals(taskInfo.error())) {
+            return !taskInfo.started().plus(executeHourly).isAfter(now);
         }
         var interval = wasSuccessful(taskInfo) ? definition.interval() : definition.failureRetryInterval();
         return !taskInfo.started().plus(interval).isAfter(now);
@@ -790,7 +781,7 @@ public class BackgroundJob {
             logger.info(() -> "Task \"" + taskName + "\" completed successfully.");
         } catch (TaskStoppedException e) {
             try {
-                taskStore.endTask(taskName, "Stopped on request.");
+                taskStore.endTask(taskName, e.getMessage());
                 logger.info(() -> "Task \"" + taskName + "\" stopped on request.");
             } catch (SQLException databaseException) {
                 logger.log(WARNING, "Could not record stop for task \"" + taskName + "\".", databaseException);
@@ -874,7 +865,10 @@ public class BackgroundJob {
         }
     }
 
-    private static final class TaskStoppedException extends RuntimeException {
+    static final class TaskStoppedException extends RuntimeException {
+        private TaskStoppedException() {
+            super(stoppedTaskMessage);
+        }
     }
 
     private record ManualClaimAttempt(
