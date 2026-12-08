@@ -401,6 +401,80 @@ class BackgroundJobTest {
     }
 
     @Test
+    void stoppingAnActiveOrderFetchReleasesItsLaneAndUsesTheFailureRetryInterval() throws Exception {
+        var enteredCheckpoint = new CountDownLatch(1);
+        var releaseCheckpoint = new CountDownLatch(1);
+        var completed = new AtomicInteger();
+        var orders = BackgroundJob.newOrdersTask(checkpoint -> {
+            enteredCheckpoint.countDown();
+            releaseCheckpoint.await();
+            checkpoint.run();
+            completed.incrementAndGet();
+        });
+        var sameLane = task("next orders", orders.lane(), () -> {});
+        var otherLane = task("sheets", "google", () -> {});
+        var store = new FakeTaskStore();
+        var executor = new HoldingExecutor();
+        var job = new BackgroundJob(store, executor, clockAt(NOW), List.of(orders, sameLane, otherLane));
+
+        assertEquals(BackgroundJob.StopResult.NOT_RUNNING, job.requestStop(orders.name()));
+        assertEquals(ACCEPTED, job.requestRun(orders.name()).status());
+        assertEquals(ACCEPTED, job.requestRun(otherLane.name()).status());
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var run = worker.submit(executor::runAll);
+            try {
+                assertTrue(enteredCheckpoint.await(2, TimeUnit.SECONDS));
+                assertEquals(BackgroundJob.StopResult.UNKNOWN_TASK, job.requestStop(otherLane.name()));
+                assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(orders.name()));
+                assertEquals(Set.of(orders.name()), Set.copyOf(job.stoppingTaskNames()));
+                assertEquals(BUSY, job.requestRun(sameLane.name()).status());
+            } finally {
+                releaseCheckpoint.countDown();
+            }
+            run.get(2, TimeUnit.SECONDS);
+        }
+
+        assertEquals(0, completed.get());
+        var stopError = store.completedTaskErrors.get(orders.name());
+        assertEquals("Stopped on request.", stopError);
+        assertEquals("", store.completedTaskErrors.get(otherLane.name()));
+        assertEquals(List.of(orders.name()), store.failedTaskNames);
+        assertTrue(job.stoppingTaskNames().isEmpty());
+        assertTrue(activeTasks(job).isEmpty());
+
+        var stopped = completedAttempt(orders.name(), NOW, NOW.plusMinutes(5), stopError);
+        assertEligibleAt(orders, stopped, NOW.plusHours(1).minusNanos(1), false);
+        assertEligibleAt(orders, stopped, NOW.plusHours(1), true);
+        var successful = completedAttempt(orders.name(), NOW, NOW.plusMinutes(5), "");
+        assertEligibleAt(orders, successful, NOW.plusHours(4).minusNanos(1), false);
+        assertEligibleAt(orders, successful, NOW.plusHours(4), true);
+
+        assertEquals(ACCEPTED, job.requestRun(orders.name()).status());
+        executor.runAll();
+        assertEquals(1, completed.get());
+        assertEquals("", store.completedTaskErrors.get(orders.name()));
+    }
+
+    @Test
+    void shutdownSignalsAQueuedOrderFetch() {
+        var completed = new AtomicInteger();
+        var orders = BackgroundJob.newOrdersTask(checkpoint -> {
+            checkpoint.run();
+            completed.incrementAndGet();
+        });
+        var executor = new HoldingExecutor();
+        var store = new FakeTaskStore();
+        var job = new BackgroundJob(store, executor, clockAt(NOW), List.of(orders));
+
+        assertEquals(ACCEPTED, job.requestRun(orders.name()).status());
+        job.shutdown();
+        executor.runAll();
+
+        assertEquals(0, completed.get());
+        assertEquals("Stopped on request.", store.completedTaskErrors.get(orders.name()));
+    }
+
+    @Test
     void partialAdsFailurePersistsOnlyItsSummaryAndRetriesAfterAnHour() {
         var issues = List.of(
                 "Skipped campaign 504644 adset 638998 for dates 2026-09-30-2026-10-01.",

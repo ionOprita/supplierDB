@@ -178,7 +178,7 @@ public class BackgroundJob {
                         var claim = activeClaims.get(entry.getKey());
                         return new LaneStatus(
                                 entry.getKey(),
-                                claim == null ? null : claim.taskName,
+                                claim == null ? null : claim.definition.name(),
                                 entry.getValue().stream().map(TaskDefinition::name).toList()
                         );
                     })
@@ -191,9 +191,20 @@ public class BackgroundJob {
         UNKNOWN_TASK
     }
 
+    public enum StopResult {
+        ACCEPTED,
+        NOT_RUNNING,
+        UNKNOWN_TASK
+    }
+
     @FunctionalInterface
     interface CheckedAction {
         void run() throws Exception;
+    }
+
+    @FunctionalInterface
+    interface StoppableAction {
+        void run(Runnable checkpoint) throws Exception;
     }
 
     /**
@@ -222,7 +233,8 @@ public class BackgroundJob {
             Duration failureRetryInterval,
             Predicate<LocalDateTime> timePredicate,
             @Nullable String prerequisiteTaskName,
-            CheckedAction action
+            boolean stoppable,
+            StoppableAction action
     ) {
         TaskDefinition {
             if (name.isBlank()) {
@@ -242,10 +254,28 @@ public class BackgroundJob {
                 String name,
                 String lane,
                 Duration interval,
+                Duration failureRetryInterval,
+                Predicate<LocalDateTime> timePredicate,
+                @Nullable String prerequisiteTaskName,
+                CheckedAction action
+        ) {
+            this(name, lane, interval, failureRetryInterval, timePredicate, prerequisiteTaskName,
+                    false, adaptAction(action));
+        }
+
+        TaskDefinition(
+                String name,
+                String lane,
+                Duration interval,
                 Predicate<LocalDateTime> timePredicate,
                 CheckedAction action
         ) {
             this(name, lane, interval, interval, timePredicate, null, action);
+        }
+
+        private static StoppableAction adaptAction(CheckedAction action) {
+            Objects.requireNonNull(action, "action");
+            return _ -> action.run();
         }
     }
 
@@ -267,13 +297,11 @@ public class BackgroundJob {
                 "Populate products from sheets", googleApiLane, executeHourly, runAlways,
                 () -> PopulateProductsTableFromSheets.updateProductTable(db)
         ));
-        definitions.add(new TaskDefinition(
-                "Fetch new orders from eMAG and update GMV in DB", emagApiLane, executeEveryFourHours, runAlways,
-                () -> {
-                    FetchEmagAPI.fetchNewOrders(db);
-                    db.updateGMVTable();
-                }
-        ));
+        definitions.add(newOrdersTask(checkpoint -> {
+            FetchEmagAPI.fetchNewOrders(db, checkpoint);
+            checkpoint.run();
+            db.updateGMVTable();
+        }));
         definitions.add(new TaskDefinition(
                 "Fetch not finalized orders from last 30 days eMAG and update GMV in DB",
                 emagApiLane, executeEveryFourHours, runAlways,
@@ -343,6 +371,13 @@ public class BackgroundJob {
         definitions.add(reviewsTask(() -> FetchReviews.fetchReviews(db, clock)));
         definitions.addAll(dashboardTaskDefinitions(db, clock, dashboardAliases));
         return List.copyOf(definitions);
+    }
+
+    static TaskDefinition newOrdersTask(StoppableAction action) {
+        return new TaskDefinition(
+                "Fetch new orders from eMAG and update GMV in DB", emagApiLane, executeEveryFourHours,
+                executeHourly, runAlways, null, true, action
+        );
     }
 
     static List<TaskDefinition> dashboardTaskDefinitions(EmagMirrorDB db, Clock clock, List<String> aliases) {
@@ -587,6 +622,35 @@ public class BackgroundJob {
         return PauseResult.UPDATED;
     }
 
+    public List<String> stoppableTaskNames() {
+        return taskDefinitions.stream().filter(TaskDefinition::stoppable).map(TaskDefinition::name).toList();
+    }
+
+    public List<String> stoppingTaskNames() {
+        synchronized (taskControlLock) {
+            return activeClaims.values().stream()
+                    .filter(claim -> claim.stopRequested)
+                    .map(claim -> claim.definition.name())
+                    .toList();
+        }
+    }
+
+    /** Request a stop for the current attempt, including work already claimed but still queued. */
+    public StopResult requestStop(String taskName) {
+        var definition = taskDefinitionsByName.get(taskName);
+        if (definition == null || !definition.stoppable()) {
+            return StopResult.UNKNOWN_TASK;
+        }
+        synchronized (taskControlLock) {
+            var claim = activeClaims.get(definition.lane());
+            if (claim == null || claim.definition != definition || claim.finishing) {
+                return StopResult.NOT_RUNNING;
+            }
+            claim.stopRequested = true;
+            return StopResult.ACCEPTED;
+        }
+    }
+
     /**
      * Set the same one-hour deadline for every configured task atomically. Already claimed tasks may finish,
      * and manual runs remain available.
@@ -670,9 +734,9 @@ public class BackgroundJob {
             }
             var existingClaim = activeClaims.get(definition.lane());
             if (existingClaim != null) {
-                return new ManualClaimAttempt(null, existingClaim.taskName, false);
+                return new ManualClaimAttempt(null, existingClaim.definition.name(), false);
             }
-            var claim = new LaneClaim(definition.lane(), definition.name());
+            var claim = new LaneClaim(definition);
             activeClaims.put(definition.lane(), claim);
             return new ManualClaimAttempt(claim, null, false);
         }
@@ -685,7 +749,7 @@ public class BackgroundJob {
                     || isTaskPaused(definition.name())) {
                 return null;
             }
-            var claim = new LaneClaim(definition.lane(), definition.name());
+            var claim = new LaneClaim(definition);
             activeClaims.put(definition.lane(), claim);
             return claim;
         }
@@ -712,10 +776,25 @@ public class BackgroundJob {
         var taskName = definition.name();
         logger.info(() -> "Task \"" + taskName + "\" is starting in lane \"" + definition.lane() + "\".");
         try {
-            taskStore.startTask(taskName);
-            definition.action().run();
+            try {
+                taskStore.startTask(taskName);
+                claim.checkpoint();
+                definition.action().run(claim::checkpoint);
+            } finally {
+                synchronized (taskControlLock) {
+                    claim.finishing = true;
+                }
+            }
+            claim.checkpoint();
             taskStore.endTask(taskName, "");
             logger.info(() -> "Task \"" + taskName + "\" completed successfully.");
+        } catch (TaskStoppedException e) {
+            try {
+                taskStore.endTask(taskName, "Stopped on request.");
+                logger.info(() -> "Task \"" + taskName + "\" stopped on request.");
+            } catch (SQLException databaseException) {
+                logger.log(WARNING, "Could not record stop for task \"" + taskName + "\".", databaseException);
+            }
         } catch (Exception e) {
             try {
                 if (e instanceof AdsPartialFailureException) {
@@ -740,7 +819,7 @@ public class BackgroundJob {
 
     private void releaseClaim(LaneClaim claim) {
         synchronized (taskControlLock) {
-            activeClaims.remove(claim.lane, claim);
+            activeClaims.remove(claim.definition.lane(), claim);
         }
     }
 
@@ -750,12 +829,18 @@ public class BackgroundJob {
     }
 
     /**
-     * Prevent new submissions and release scheduler claims. An owned worker pool gets up to ten seconds to finish
-     * before its tasks are interrupted. Injected executors remain the caller's responsibility.
+     * Prevent new submissions, signal stoppable attempts and release scheduler claims.
+     * An owned worker pool gets up to ten seconds to finish before its tasks are interrupted.
+     * Injected executors remain the caller's responsibility.
      */
     public void shutdown() {
         synchronized (taskControlLock) {
             running.set(false);
+            for (var claim : activeClaims.values()) {
+                if (claim.definition.stoppable() && !claim.finishing) {
+                    claim.stopRequested = true;
+                }
+            }
             activeClaims.clear();
         }
         logger.info("BackgroundJob: Shutdown requested");
@@ -773,7 +858,23 @@ public class BackgroundJob {
         }
     }
 
-    private record LaneClaim(String lane, String taskName) {
+    private static final class LaneClaim {
+        private final TaskDefinition definition;
+        private volatile boolean stopRequested;
+        private boolean finishing;
+
+        private LaneClaim(TaskDefinition definition) {
+            this.definition = definition;
+        }
+
+        private void checkpoint() {
+            if (stopRequested) {
+                throw new TaskStoppedException();
+            }
+        }
+    }
+
+    private static final class TaskStoppedException extends RuntimeException {
     }
 
     private record ManualClaimAttempt(
