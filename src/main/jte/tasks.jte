@@ -27,6 +27,7 @@
           <option value="emagDashboardLane">eMAG Dashboard</option>
           <option value="emagReviewsLane">eMAG Reviews</option>
           <option value="googleApiLane">Google API</option>
+          <option value="localLane">Local</option>
         </select>
       </div>
       @if(userRole.equals("admin"))

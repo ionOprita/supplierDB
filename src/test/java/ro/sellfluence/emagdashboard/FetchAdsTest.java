@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -81,6 +82,41 @@ class FetchAdsTest {
         }
         assertThrows(IllegalArgumentException.class,
                 () -> FetchAds.cacheDirectoryForAlias(tempDirectory, null));
+    }
+
+    @Test
+    void cacheCleanupStopsBetweenPagesAndResumesWithoutTouchingOtherFiles() throws IOException {
+        var account = Files.createDirectory(tempDirectory.resolve("account"));
+        var firstPage = Files.writeString(account.resolve("report-page-1.json"), "page one");
+        var secondPage = Files.writeString(account.resolve("report-page-2.json"), "page two");
+        var incomplete = Files.writeString(account.resolve("report-page-1.json.incomplete"), "");
+        var temporary = Files.writeString(account.resolve(".ads-page.tmp"), "page being written");
+        var other = Files.createDirectory(tempDirectory.resolve("other"));
+        var otherPage = Files.writeString(other.resolve("report-page-1.json"), "page for another account");
+        var checkpointCalls = new AtomicInteger();
+        var stopped = new CancellationException("Stop after one cache deletion");
+
+        var failure = assertThrows(CancellationException.class, () -> FetchAds.deleteAdsCache(
+                tempDirectory, "account", () -> {
+                    if (checkpointCalls.incrementAndGet() == 3) throw stopped;
+                }));
+
+        assertSame(stopped, failure);
+        assertNotEquals(Files.exists(firstPage), Files.exists(secondPage));
+        FetchAds.deleteAdsCache(tempDirectory, "account", () -> {});
+        FetchAds.deleteAdsCache(tempDirectory, "account", () -> {});
+        assertFalse(Files.exists(firstPage));
+        assertFalse(Files.exists(secondPage));
+        assertTrue(Files.exists(incomplete));
+        assertTrue(Files.exists(temporary));
+        assertTrue(Files.exists(otherPage));
+    }
+
+    @Test
+    void cacheCleanupSucceedsWhenAccountHasNoCacheDirectory() {
+        FetchAds.deleteAdsCache(tempDirectory, "missing", () -> {});
+
+        assertFalse(Files.exists(tempDirectory.resolve("missing")));
     }
 
     @Test

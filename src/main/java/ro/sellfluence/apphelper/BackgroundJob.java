@@ -417,7 +417,8 @@ public class BackgroundJob {
                 executeHourly,
                 runOnlyInTheEvening,
                 null,
-                () -> FetchAds.deleteAdsCache(alias)
+                true,
+                checkpoint -> FetchAds.deleteAdsCache(alias, checkpoint)
         ));
     }
 

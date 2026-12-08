@@ -647,20 +647,19 @@ class BackgroundJobTest {
     }
 
     @Test
-    void allDashboardFetchesAcceptIndividualStopsWithCacheCleanupOutsideTheDashboardLane() {
+    void dashboardFetchesAndLocalCacheCleanupsAcceptIndividualStops() {
         var definitions = BackgroundJob.dashboardTaskDefinitions(null, clockAt(NOW), List.of("sellfusion", "second"));
         var executor = new HoldingExecutor();
         var store = new FakeTaskStore();
         var job = new BackgroundJob(store, executor, clockAt(NOW), definitions);
-        var dashboardFetches = definitions.stream()
-                .filter(definition -> !definition.lane().equals(BackgroundJob.localLane))
+        var cleanupTasks = definitions.stream()
+                .filter(definition -> definition.lane().equals(BackgroundJob.localLane))
                 .map(BackgroundJob.TaskDefinition::name).toList();
 
-        assertEquals(10, dashboardFetches.size());
-        assertEquals(dashboardFetches, job.stoppableTaskNames());
-        assertEquals(BackgroundJob.StopResult.UNKNOWN_TASK, job.requestStop("Delete cached files for sellfusion"));
+        assertEquals(List.of("Delete cached files for sellfusion", "Delete cached files for second"), cleanupTasks);
+        assertEquals(definitions.stream().map(BackgroundJob.TaskDefinition::name).toList(), job.stoppableTaskNames());
 
-        for (var taskName : dashboardFetches) {
+        for (var taskName : job.stoppableTaskNames()) {
             assertEquals(ACCEPTED, job.requestRun(taskName).status());
             assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(taskName));
             assertEquals(List.of(taskName), job.stoppingTaskNames());
@@ -669,6 +668,23 @@ class BackgroundJobTest {
             assertTrue(job.stoppingTaskNames().isEmpty());
         }
         assertTrue(store.completedTaskExceptions.isEmpty());
+    }
+
+    @Test
+    void stoppedLocalCleanupRetriesAfterAnHourWithinTheEveningWindow() {
+        var start = NOW.withHour(20);
+        var definition = BackgroundJob.dashboardTaskDefinitions(null, clockAt(start), List.of("sellfusion")).stream()
+                .filter(task -> task.lane().equals(BackgroundJob.localLane))
+                .findFirst().orElseThrow();
+        var stopped = completedAttempt(definition.name(), start, start.plusMinutes(5), "Stopped on request.");
+        assertEligibleAt(definition, stopped, start.plusHours(1).minusNanos(1), false);
+        assertEligibleAt(definition, stopped, start.plusHours(1), true);
+        assertEquals(Duration.ofDays(1), definition.interval());
+
+        var lateStart = start.withHour(23).withMinute(30);
+        var stoppedLate = completedAttempt(definition.name(), lateStart, lateStart.plusMinutes(5), "Stopped on request.");
+        assertEligibleAt(definition, stoppedLate, lateStart.plusHours(1), false);
+        assertEligibleAt(definition, stoppedLate, lateStart.plusDays(1).withHour(19).withMinute(0), true);
     }
 
     @Test

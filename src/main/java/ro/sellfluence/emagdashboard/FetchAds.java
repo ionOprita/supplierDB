@@ -352,14 +352,27 @@ public class FetchAds {
      * @param alias account.
      */
     public static void deleteAdsCache(String alias) {
-        var aliasCacheDirectory = cacheDirectoryForAlias(cacheDirectory, alias);
+        deleteAdsCache(alias, noStopCheckpoint);
+    }
+
+    public static void deleteAdsCache(String alias, Runnable checkpoint) {
+        deleteAdsCache(cacheDirectory, alias, checkpoint);
+    }
+
+    static void deleteAdsCache(Path root, String alias, Runnable checkpoint) {
+        var aliasCacheDirectory = cacheDirectoryForAlias(root, alias);
+        checkpoint.run();
         try (var stream = Files.newDirectoryStream(aliasCacheDirectory, "*.json")) {
             for (Path path : stream) {
+                checkpoint.run();
                 Files.deleteIfExists(path);
             }
+        } catch (NoSuchFileException ignored) {
+            // An account without a cache directory has nothing to delete.
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+        checkpoint.run();
     }
 
     public static Path cacheDirectoryForAlias(Path root, String alias) {

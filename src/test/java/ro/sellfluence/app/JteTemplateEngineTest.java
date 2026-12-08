@@ -125,6 +125,10 @@ class JteTemplateEngineTest {
             ), output);
 
             var html = output.toString();
+            var laneFilterIndex = html.indexOf("id=\"taskLaneFilter\"");
+            var localLaneIndex = html.indexOf("<option value=\"localLane\">Local</option>");
+            assertTrue(laneFilterIndex >= 0 && localLaneIndex > laneFilterIndex
+                    && localLaneIndex < html.indexOf("</select>", laneFilterIndex));
             var dialogIndex = html.indexOf("<dialog id=\"taskErrorDialog\"");
             assertTrue(dialogIndex > html.indexOf("</table>"));
             assertTrue(html.contains("aria-labelledby=\"taskErrorTitle\""));
@@ -135,7 +139,7 @@ class JteTemplateEngineTest {
             if (role.equals("admin")) {
                 var buttonIndex = html.indexOf("id=\"pauseAllBtn\"");
                 var resumeButtonIndex = html.indexOf("id=\"resumeAllBtn\"");
-                assertTrue(buttonIndex > html.indexOf("id=\"taskLaneFilter\""));
+                assertTrue(buttonIndex > laneFilterIndex);
                 assertTrue(resumeButtonIndex > buttonIndex);
                 assertTrue(resumeButtonIndex < html.indexOf("id=\"refreshBtn\""));
                 assertTrue(html.contains(">Pause all for 1 hour</button>"));

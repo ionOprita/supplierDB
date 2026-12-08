@@ -146,6 +146,7 @@ async function withTable(initialState, callback) {
 }
 
 test('combines local name, status, and lane filters and clears only the name', async () => {
+  const localTask = 'Delete cached files for alpha';
   const rows = [
     failedTask('Fetch reviews'),
     { name: 'REfetch Orders', started },
@@ -153,7 +154,8 @@ test('combines local name, status, and lane filters and clears only the name', a
     failedTask('Fetch ads beta'),
     failedTask('Fetch Google data'),
     failedTask('Historical task'),
-    failedTask('Fetch public reviews')
+    failedTask('Fetch public reviews'),
+    { name: localTask, started }
   ];
   await withTable({
     rows,
@@ -163,9 +165,11 @@ test('combines local name, status, and lane filters and clears only the name', a
       lane('emagDashboardLane:alpha', ['Fetch ads alpha']),
       lane('emagDashboardLane:beta', ['Fetch ads beta']),
       lane('googleApiLane', ['Fetch Google data']),
-      lane('emagReviewsLane', ['Fetch public reviews'])
-    ]
-  }, async ({ elements, requests, names, setFilter }) => {
+      lane('emagReviewsLane', ['Fetch public reviews']),
+      lane('localLane', [localTask], localTask)
+    ],
+    stoppableTaskNames: [localTask]
+  }, async ({ elements, requests, names, setFilter, buttonFor }) => {
     assert.deepEqual(names(), rows.map(row => row.name));
     const loadedRequestCount = requests.length;
 
@@ -195,6 +199,12 @@ test('combines local name, status, and lane filters and clears only the name', a
     assert.deepEqual(names(), ['Fetch Google data']);
     setFilter('taskLaneFilter', 'emagReviewsLane');
     assert.deepEqual(names(), ['Fetch public reviews']);
+    setFilter('taskLaneFilter', 'localLane');
+    assert.deepEqual(names(), [localTask]);
+    const stopButton = buttonFor(localTask, 'task-stop-button');
+    assert.equal(stopButton.attributes.get('aria-label'), 'Stop');
+    assert.equal(stopButton.classes.has('task-action-icon'), true);
+    assert.equal(stopButton.disabled, false);
     setFilter('taskLaneFilter', '');
     assert.deepEqual(names(), rows.map(row => row.name), 'All includes tasks without configured lane metadata');
     assert.equal(requests.length, loadedRequestCount, 'Changing or clearing filters sends no requests');
