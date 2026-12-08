@@ -15,6 +15,11 @@ export const productHeaderRows = [
   {"sourceRow": 9, "label": "Am retras produsul?"}
 ];
 
+export const detailedOnlyRows = new Set([
+  48, 49, 50, 51, 52, 56, 57, 58, 59, 60, 61, 64, 65, 66, 67, 68, 69,
+  81, 82, 89, 94, 95, 96, 97, 98, 102, 103
+]);
+
 export const categoryRows = [
   {"sourceRow": 10, "label": "Precedent - Nr. import", "section": "", "kind": "metric"},
   {"sourceRow": 11, "label": "Precedent - Metoda transp. import", "section": "", "kind": "metric"},
@@ -69,16 +74,12 @@ export const categoryRows = [
   {"sourceRow": 60, "label": "Cost casare FBE / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 61, "label": "Cost depozitare FBE / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 62, "label": "Cost eMAG ads / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
-  {"sourceRow": 63, "label": "Cost Google ads / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 64, "label": "Cost SM ads/ unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 65, "label": "Cost obtinere review (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 66, "label": "Cost EEE / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 67, "label": "Cost BAT / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 68, "label": "Cost Ambalaje / unit. (fara TVA) [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 69, "label": "Cost expediere SMS (fara TVA) [RON]", "section": "", "kind": "metric"},
-  {"sourceRow": 70, "label": "Firma de pe care vindem", "section": "", "kind": "metric"},
-  {"sourceRow": 71, "label": "Impozit profit / venit [%]", "section": "", "kind": "metric"},
-  {"sourceRow": 72, "label": "Platitor de TVA", "section": "", "kind": "metric"},
   {"sourceRow": 73, "label": "", "section": "", "kind": "spacer"},
   {"sourceRow": 74, "label": "Toate valorile sunt afisate in [RON]", "section": "", "kind": "note"},
   {"sourceRow": 75, "label": "Pret produs (cu TVA)", "section": "Calcul costuri:", "kind": "metric"},

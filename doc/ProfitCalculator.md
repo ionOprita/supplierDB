@@ -2,6 +2,8 @@
 
 **Profit Calculator → By Category** shows one product per column. Choose a vendor group and a product category. Active products appear first. Each row number below matches the **Actual** area of the [reference worksheet](https://docs.google.com/spreadsheets/d/16VK84fOII89oJBZur5tfH-HhOvLGzTrb-7UMVlzm5L0/edit#gid=1896630135).
 
+The page opens in detailed view. Use **Simplified view** to collapse selected reference and cost rows. Both views use the same calculation inputs and editable overrides.
+
 Page loads and previews read PostgreSQL. **Date Calcul** holds group settings and a shared turnover-tax VAT rate. **FBE Tariffs** holds one current tariff grid for all groups. **Calc. Expunere & Profit** currently offers a group selector only.
 
 A product needs a nonblank PNK and must be active for its reference values and calculated results to appear. Retracted products and products without a PNK still have columns and editable overrides. A blank result means that the value is unavailable. Calculated monetary amounts display in RON to two decimal places. Enter `14` for 14% in the UI. The database stores `0.14`.
@@ -16,7 +18,6 @@ A product needs a nonblank PNK and must be active for its reference values and c
 | 42, 43 | Purchase and freight price per unit | Two independent nonnegative USD overrides. Clearing either removes that amount from its calculation. |
 | 44 | USD/RON exchange rate | Positive RON per USD, entered manually. A missing rate leaves both conversions blank. |
 | 45 | Fulfillment source | Manual choice of `eMAG` or `Minulescu`. Clearing it leaves source-dependent costs blank unless another input determines zero. |
-| 70–72 | Selling company, tax regime, VAT-payer status | Company is `vendor.company_name` through the product's vendor. Row 71 displays `product.income_profit_tax` as text, usually `Profit` or `Venit`. Row 72 shows a read-only checkbox for a known boolean and a blank for unknown. |
 
 Overrides are shared per product code. Edits preview immediately. **Review changes → Save** commits the reviewed batch, and **Revert** reloads saved values. A conflicting revision returns HTTP 409 and preserves the draft. Clearing a price or commission override restores its product default. Zero is a valid amount. [Override rules](../src/main/java/ro/sellfluence/api/ProfitCalculatorOverrides.java) · [Product master workbook](https://docs.google.com/spreadsheets/d/1q8lltfW6bMc3nEzoes7lrAn2Kp_W5UdH5VECtLaIejw/edit#gid=159482373)
 
@@ -33,14 +34,14 @@ Rows 53–54 use the last six completed Bucharest calendar months. Both switch t
 
 ## Per-unit costs
 
-In this table **group VAT** is the selected group's Date Calcul C9. Expense formulas use it even when the product's VAT-payer checkbox is clear. **Shared VAT** is the separate reference rate for turnover tax. Required operands must be known, except where a row explicitly determines zero. [Calculator formulas](../src/main/java/ro/sellfluence/api/ProfitCalculatorCategory.java) · [UI row mapping](../src/main/resources/static/js/profit-calculator-table.js)
+In this table **group VAT** is the selected group's Date Calcul C9. Expense formulas use it regardless of the product's VAT-payer status. **Shared VAT** is the separate reference rate for turnover tax. Required operands must be known, except where a row explicitly determines zero. [Calculator formulas](../src/main/java/ro/sellfluence/api/ProfitCalculatorCategory.java) · [UI row mapping](../src/main/resources/static/js/profit-calculator-table.js)
 
 | Row(s) | RON per unit | Calculation and exceptions |
 | --- | --- | --- |
 | 49/77, 50/78 | Purchase, freight | Purchase = USD purchase price (42) × exchange rate (44). Freight = USD freight price (43) × the same rate. Both rows of each pair display the same result. |
 | 56, 87 | Parcel preparation | 56 = saved warehouse cost C28, excluding VAT. For 87, `Minulescu` uses 56 directly. `eMAG` uses FBE processing fee 57 × (1 + group VAT). |
 | 57–60 | Four FBE reference fees, excluding VAT | Respectively processing, return, withdrawal and disposal. Each uses its own base and excess-weight surcharge from the selected tariff tier, regardless of fulfillment choice. See the tier rule below. |
-| 63, 64 | Google and social advertising | Both are fixed at zero for eligible products under the reference formula. They do not measure actual ad spend. |
+| 64 | Social advertising | The reference formula sets social and Google advertising costs to zero for eligible products. |
 | 81, 82, 102 | Transit financing, post-delivery financing, inflation | 81 and 82 give zero for an explicit zero monthly capital rate (C5). 102 gives zero for an explicit zero monthly inflation rate (C6). Other cases await import costs and timing. |
 | 83, 84 | Refusals, defective products | 83 = fee 57 × refusal rate 54 × (1 + group VAT). Zero refusals give zero even when the fee is unknown. Row 84 gives zero for a zero return rate and stays blank otherwise. |
 | 85 | Replacements | Replacement rate 55 × (packing C21 + 2 × courier C22 + withdrawal) × (1 + group VAT). Withdrawal is fee 59 for `eMAG` or zero for `Minulescu`. A known zero replacement rate gives zero independently. |

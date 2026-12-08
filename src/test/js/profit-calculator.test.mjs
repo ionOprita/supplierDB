@@ -156,6 +156,7 @@ test('exposure page shows the database group letters and selects the server defa
   assert.equal(page.group.value, 'S');
   assert.equal(page.group.disabled, false);
   assert.equal(page.category, undefined);
+  assert.equal(page.elements.has('profitCalculatorViewToggle'), false);
   assert.equal(window.location.searchParams.get('vendorGroup'), 'S');
   assert.deepEqual(page.calls.map(call => call.pathname), ['/app/profitCalculatorOptions']);
 });
@@ -268,56 +269,71 @@ test('empty product results preserve labels and remove all product columns', asy
   assert.equal(page.wrap.attributes.get('aria-busy'), 'false');
 });
 
-test('the three confirmed fields display prices, literal tax regimes and disabled VAT states only', async t => {
+test('the detailed matrix displays reference prices but omits Google Ads, company and tax status rows', async t => {
   const page = await openPage(t, {categoryRequest: async () => ({products: [
-    {...product('first'), emagSalePriceRon: 1234.5, incomeProfitTax: 'Profit', vatPayer: true},
-    {...product('second'), emagSalePriceRon: 0, incomeProfitTax: 'Venit', vatPayer: false},
-    {...product('literal'), emagSalePriceRon: 9.99, incomeProfitTax: '<b>Profit</b>', vatPayer: null}
+    {...product('first'), emagSalePriceRon: 1234.5, incomeProfitTax: 'Profit', vatPayer: true,
+      companyName: 'Sellfusion SRL', calculated: {googleAdsCostRon: 0}},
+    {...product('second'), emagSalePriceRon: 0, incomeProfitTax: 'Venit', vatPayer: false}
   ]})});
   assert.equal(metricCell(page, 48).textContent, '1,234.50');
   assert.equal(metricCell(page, 48, 1).textContent, '0.00');
-  assert.equal(metricCell(page, 71).textContent, 'Profit');
-  assert.equal(metricCell(page, 71, 1).textContent, 'Venit');
-  assert.equal(metricCell(page, 71, 2).textContent, '<b>Profit</b>');
-  assert.equal(metricCell(page, 71, 2).children.length, 0);
-  for (const [index, checked] of [true, false].entries()) {
-    const input = metricCell(page, 72, index).children[0];
-    assert.equal(input.type, 'checkbox');
-    assert.equal(input.checked, checked);
-    assert.equal(input.disabled, true);
-  }
-  assert.equal(metricCell(page, 72, 2).children.length, 0);
-  assert.ok(page.body.children.filter(row => ![40, 41, 42, 43, 44, 45, 48, 71, 72].includes(Number(row.dataset.sourceRow)))
-    .every(row => row.children.slice(1).every(cell => !cell.textContent && !cell.children.length)));
+  assert.ok(page.body.children.every(row => ![63, 70, 71, 72].includes(Number(row.dataset.sourceRow))));
   assertCategorySummary(page, 'Hair trimmers');
 });
 
-test('missing source values and ineligible products keep all three metric cells empty', async t => {
-  const populated = {emagSalePriceRon: 169.99, incomeProfitTax: 'Profit', vatPayer: true};
+test('the view toggle hides only simplified rows and preserves the view across category changes', async t => {
+  const page = await openPage(t);
+  const toggle = page.elements.get('profitCalculatorViewToggle');
+  const hiddenRows = () => page.body.children.filter(row => row.hidden).map(row => Number(row.dataset.sourceRow));
+  const simplifiedRows = [48, 49, 50, 51, 52, 56, 57, 58, 59, 60, 61, 64, 65, 66, 67, 68, 69,
+    81, 82, 89, 94, 95, 96, 97, 98, 102, 103];
+  const detailedRows = page.body.children.map(row => Number(row.dataset.sourceRow));
+
+  assert.deepEqual(hiddenRows(), []);
+  toggle.dispatch('click');
+  assert.equal(toggle.attributes.get('aria-pressed'), 'true');
+  assert.deepEqual(hiddenRows(), simplifiedRows);
+  assert.deepEqual(page.body.children.map(row => Number(row.dataset.sourceRow)), detailedRows);
+  assert.equal(page.calls.length, 2, 'Switching views does not fetch data');
+
+  page.category.value = 'Personal care';
+  page.category.dispatch('change');
+  assert.deepEqual(hiddenRows(), simplifiedRows);
+  await setImmediate();
+  assert.deepEqual(hiddenRows(), simplifiedRows);
+  assertCategorySummary(page, 'Personal care');
+
+  toggle.dispatch('click');
+  assert.equal(toggle.attributes.get('aria-pressed'), 'false');
+  assert.deepEqual(hiddenRows(), []);
+  assert.deepEqual(page.body.children.map(row => Number(row.dataset.sourceRow)), detailedRows);
+  assert.equal(page.calls.length, 3, 'Only changing categories fetches data');
+});
+
+test('missing source values and ineligible products keep reference prices empty', async t => {
+  const populated = {emagSalePriceRon: 169.99};
   const page = await openPage(t, {categoryRequest: async () => ({products: [
-    {...product('nulls'), emagSalePriceRon: null, incomeProfitTax: null, vatPayer: null},
+    {...product('nulls'), emagSalePriceRon: null},
     product('missing-fields'),
     {...product('retracted', 'Retracted product', true), ...populated},
     {...product('missing-pnk'), ...populated, pnk: null},
     {...product('blank-pnk'), ...populated, pnk: ' \t\n'}
   ]})});
-  for (const sourceRow of [48, 71, 72]) {
-    for (let index = 0; index < 5; index++) {
-      const value = metricCell(page, sourceRow, index);
-      assert.equal(value.textContent, '');
-      assert.equal(value.children.length, 0);
-    }
+  for (let index = 0; index < 5; index++) {
+    const value = metricCell(page, 48, index);
+    assert.equal(value.textContent, '');
+    assert.equal(value.children.length, 0);
   }
 });
 
 test('category changes replace reference values, monthly units, return rates and FBE fees', async t => {
   const page = await openPage(t, {categoryRequest: url => ({products: [
     url.searchParams.get('category') === 'Hair trimmers'
-      ? {...product('old'), emagSalePriceRon: 169.99, incomeProfitTax: 'Profit', vatPayer: true,
+      ? {...product('old'), emagSalePriceRon: 169.99,
         calculated: {previousMonthGrossUnits: 1234, returnRate: 0.1, refusalRate: 0.025,
           fbeProcessingCostRon: 3.5, fbeReturnCostRon: 1.8,
           fbeWithdrawalCostRon: 2, fbeDisposalCostRon: 2}}
-      : {...product('new'), emagSalePriceRon: 89, incomeProfitTax: 'Venit', vatPayer: false,
+      : {...product('new'), emagSalePriceRon: 89,
         calculated: {previousMonthGrossUnits: 7, returnRate: null, refusalRate: 0,
           fbeProcessingCostRon: 5.5, fbeReturnCostRon: null,
           fbeWithdrawalCostRon: 3.2, fbeDisposalCostRon: 2.1}}
@@ -331,8 +347,6 @@ test('category changes replace reference values, monthly units, return rates and
   assert.ok(page.body.children.every(row => row.children.length === 1));
   await setImmediate();
   assert.equal(metricCell(page, 48).textContent, '89.00');
-  assert.equal(metricCell(page, 71).textContent, 'Venit');
-  assert.equal(metricCell(page, 72).children[0].checked, false);
   assert.equal(metricCell(page, 35).textContent, '7');
   assert.deepEqual(returnRateCells(page), ['', '0%']);
   assert.deepEqual(fbeFeeCells(page), ['5.50', '', '3.20', '2.10']);
@@ -430,8 +444,8 @@ test('per-product commission results display independently without a category-wi
 });
 
 test('confirmed zero costs display as amounts while unknown and ineligible results stay blank', async t => {
-  const costRows = [63, 64, 88, 100, 101, 105, 106];
-  const calculated = {googleAdsCostRon: 0, socialMediaAdsCostRon: 0, storageCostRon: 0,
+  const costRows = [64, 88, 100, 101, 105, 106];
+  const calculated = {socialMediaAdsCostRon: 0, storageCostRon: 0,
     turnoverTaxCostRon: 0, vatCostRon: 0, profitTaxCostRon: 0, dividendTaxCostRon: 0};
   const page = await openPage(t, {categoryRequest: async () => ({products: [
     {...product('known'), calculated},
@@ -449,7 +463,7 @@ test('confirmed zero costs display as amounts while unknown and ineligible resul
 });
 
 test('category changes clear zero costs before loading unknown results for the next category', async t => {
-  const calculated = {googleAdsCostRon: 0, socialMediaAdsCostRon: 0, storageCostRon: 0,
+  const calculated = {socialMediaAdsCostRon: 0, storageCostRon: 0,
     turnoverTaxCostRon: 0, vatCostRon: 0, profitTaxCostRon: 0, dividendTaxCostRon: 0};
   const page = await openPage(t, {categoryRequest: async url => ({products: [
     url.searchParams.get('category') === 'Hair trimmers'
@@ -461,7 +475,7 @@ test('category changes clear zero costs before loading unknown results for the n
   page.category.dispatch('change');
   assert.ok(page.body.children.every(row => row.children.length === 1));
   await setImmediate();
-  for (const row of [63, 64, 88, 100, 101, 105, 106]) assert.equal(metricCell(page, row).textContent, '');
+  for (const row of [64, 88, 100, 101, 105, 106]) assert.equal(metricCell(page, row).textContent, '');
 });
 
 test('a delayed category response cannot overwrite the latest selected category', async t => {
@@ -538,19 +552,18 @@ test('override parsing preserves decimal precision, percent units, zero and clea
 test('saved overrides remain editable for ineligible products while outputs stay empty', async t => {
   const page = await openPage(t, {categoryRequest: async () => ({products: [{
     ...product('old', 'Retracted', true), overrides: {salePriceRon: '123.45', commissionRate: '0.14', fulfillmentSource: 'eMAG'},
-    calculated: {effectiveSalePriceRon: 123.45}, companyName: 'Company'
+    calculated: {effectiveSalePriceRon: 123.45}
   }]})});
   for (const row of [40, 41, 42, 43, 44, 45]) assert.equal(overrideInput(page, row).disabled, false);
   assert.equal(overrideInput(page, 40).value, '123.45');
   assert.equal(overrideInput(page, 41).value, '14');
   assert.equal(overrideInput(page, 45).value, 'eMAG');
   assert.equal(metricCell(page, 75).textContent, '');
-  assert.equal(metricCell(page, 70).textContent, '');
 });
 
 test('previews use canonical strings and update results without replacing the focused input', async t => {
   t.mock.timers.enable({apis: ['setTimeout']});
-  const item = {...product('one'), overrideRevision: 3, emagSalePriceRon: 200, companyName: 'Sellfusion SRL',
+  const item = {...product('one'), overrideRevision: 3, emagSalePriceRon: 200,
     calculated: {effectiveSalePriceRon: 200, previousMonthGrossUnits: 22}, overrides: {}};
   const page = await openPage(t, {categoryRequest: async () => ({products: [item]}), previewRequest: async body => {
     assert.deepEqual(body.changes, [{productCode: 'one', expectedRevision: 3, values: {commissionRate: '0.1425'}}]);
@@ -566,10 +579,31 @@ test('previews use canonical strings and update results without replacing the fo
   assert.equal(overrideInput(page, 41).value, '14.25');
   assert.equal(metricCell(page, 76).textContent, '14.25%');
   assert.equal(metricCell(page, 86).textContent, '28.50');
-  assert.equal(metricCell(page, 70).textContent, 'Sellfusion SRL');
   assert.equal(metricCell(page, 35).textContent, '22');
   assert.equal(page.elements.get('profitOverrideReview').disabled, false);
   assertCategorySummary(page, 'Hair trimmers');
+});
+
+test('switching views preserves a draft and its preview results', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const item = {...product('one'), overrides: {purchasePriceUsd: '5', usdRonRate: '4.6'},
+    calculated: {purchaseCostRon: 23}};
+  const page = await openPage(t, {categoryRequest: async () => ({products: [item]}),
+    previewRequest: async () => ({products: [{...item, calculated: {purchaseCostRon: 46}}]})});
+  const toggle = page.elements.get('profitCalculatorViewToggle');
+  const purchasePrice = edit(page, 42, '10');
+
+  toggle.dispatch('click');
+  await advancePreview(t);
+  assert.equal(metricCell(page, 77).textContent, '46.00');
+  toggle.dispatch('click');
+
+  assert.equal(overrideInput(page, 42), purchasePrice);
+  assert.equal(overrideInput(page, 42).value, '10');
+  assert.equal(metricCell(page, 49).textContent, '46.00');
+  assert.equal(metricCell(page, 77).textContent, '46.00');
+  assert.equal(page.elements.get('profitOverrideReview').disabled, false);
+  assert.equal(page.posts.length, 1);
 });
 
 test('override-independent costs and rates retain the latest successful preview values', async t => {
@@ -755,7 +789,7 @@ test('fulfillment edits clear saved preparation and storage costs through pendin
   t.mock.timers.enable({apis: ['setTimeout']});
   const pending = deferred();
   const item = {...product('one'), overrideRevision: 2, overrides: {fulfillmentSource: 'Minulescu'},
-    calculated: {parcelPreparationCostRon: 2, storageCostRon: 0, googleAdsCostRon: 0}};
+    calculated: {parcelPreparationCostRon: 2, storageCostRon: 0, socialMediaAdsCostRon: 0}};
   let previews = 0;
   const page = await openPage(t, {categoryRequest: async () => ({products: [item]}), previewRequest: body => {
     assert.equal(body.changes[0].values.fulfillmentSource, previews++ === 0 ? 'eMAG' : null);
@@ -767,7 +801,7 @@ test('fulfillment edits clear saved preparation and storage costs through pendin
   edit(page, 45, 'eMAG');
   assert.equal(metricCell(page, 88).textContent, '', 'Saved zero is stale as soon as fulfillment changes');
   assert.equal(metricCell(page, 87).textContent, '');
-  assert.equal(metricCell(page, 63).textContent, '0.00', 'Unrelated results remain available');
+  assert.equal(metricCell(page, 64).textContent, '0.00', 'Unrelated results remain available');
   await advancePreview(t);
   assert.equal(metricCell(page, 88).textContent, '');
   pending.reject(new Error('Preview unavailable'));

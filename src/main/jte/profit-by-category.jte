@@ -2,7 +2,9 @@
 @param String userRole
 @param String pageTitle
 
-@template.layout(userName = userName, userRole = userRole, pageTitle = pageTitle, content = @`
+@template.layout(userName = userName, userRole = userRole, pageTitle = pageTitle, stickyTitleActions = @`
+    <button id="profitCalculatorViewToggle" type="button" aria-controls="profitCategoryTable" aria-pressed="false" disabled>Simplified view</button>
+`, content = @`
     <section id="profitCalculatorPage" aria-labelledby="title">
         <div class="page-actions profit-calculator-filters">
             <label for="profitVendorGroupSelect">Vendor group

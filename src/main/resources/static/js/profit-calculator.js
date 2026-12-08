@@ -26,6 +26,7 @@ export function initProfitCalculator() {
   const status = document.getElementById('profitCalculatorStatus');
   const retry = document.getElementById('profitCalculatorRetry');
   const tableWrap = document.getElementById('profitCategoryWrap');
+  const viewToggle = document.getElementById('profitCalculatorViewToggle');
   const reviewButton = document.getElementById('profitOverrideReview');
   const revertButton = document.getElementById('profitOverrideRevert');
   const editStatus = document.getElementById('profitOverrideStatus');
@@ -45,8 +46,7 @@ export function initProfitCalculator() {
   let previewPending = false;
   let previewError = false;
   let saving = false;
-
-  if (tableWrap) tableView = renderCategoryTable();
+  let simplified = false;
 
   function currentCodes() { return new Set(products.map(product => product.productCode)); }
 
@@ -162,10 +162,10 @@ export function initProfitCalculator() {
     previewTimer = setTimeout(() => preview(version), 200);
   }
 
-  function renderProducts() {
+  function renderProducts(category = categorySelect?.value) {
     tableView = renderCategoryTable(products, {
-      category: categorySelect?.value,
-      getOverrideValue: (product, field) => drafts.input(product, field), saving,
+      category, simplified, saving,
+      getOverrideValue: (product, field) => drafts.input(product, field),
       onOverrideInput(productCode, field, raw) {
         drafts.edit(productCode, field.key, raw);
         schedulePreview();
@@ -263,8 +263,7 @@ export function initProfitCalculator() {
     const vendorGroup = groupSelect.value;
     const category = categorySelect?.value;
     products = [];
-    tableView = renderCategoryTable([], {category: vendorGroup ? category : null});
-    refreshEditingControls();
+    renderProducts(vendorGroup ? category : null);
     retryAction = loadCategory;
     retry.hidden = true;
     retry.disabled = true;
@@ -308,7 +307,7 @@ export function initProfitCalculator() {
     retry.hidden = true;
     retry.disabled = true;
     if (tableWrap) {
-      renderCategoryTable();
+      renderProducts(null);
       tableWrap.setAttribute('aria-busy', 'true');
     }
     populateSelect(groupSelect, [], 'Loading vendor groups…');
@@ -352,6 +351,14 @@ export function initProfitCalculator() {
     updateUrl();
     loadCategory();
   });
+  if (viewToggle) {
+    viewToggle.disabled = false;
+    viewToggle.addEventListener('click', () => {
+      simplified = !simplified;
+      viewToggle.setAttribute('aria-pressed', String(simplified));
+      tableView?.setSimplified(simplified);
+    });
+  }
   retry.addEventListener('click', () => retryAction());
   reviewButton?.addEventListener('click', showReview);
   revertButton?.addEventListener('click', revertOverrides);

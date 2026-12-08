@@ -1890,12 +1890,37 @@ body.app-shell .app-main {
   background: var(--surface);
 }
 
-body.app-shell .app-main > #title {
-  margin: 0 0 24px;
+body.app-shell .app-main > #title,
+body.app-shell .app-page-heading > #title {
   font-size: clamp(23px, 2vw, 28px);
   font-weight: 750;
   letter-spacing: -.035em;
   line-height: 1.25;
+}
+
+body.app-shell .app-main > #title {
+  margin: 0 0 24px;
+}
+
+body.app-shell .app-page-heading {
+  position: sticky;
+  top: var(--app-header-height);
+  z-index: 10;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+body.app-shell .app-page-heading > #title {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 body.app-shell .app-main > p {
@@ -1968,6 +1993,17 @@ body.app-shell .profit-calculator-filters select {
 body.app-shell .profit-calculator-filters label:has(#profitCategorySelect) {
   flex: 0 1 auto;
   width: 360px;
+}
+
+body.app-shell #profitCalculatorViewToggle[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+body.app-shell #profitCalculatorViewToggle[aria-pressed="true"]:hover {
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
 }
 
 /* Spreadsheet-shaped profit calculator: products across, metrics down. */

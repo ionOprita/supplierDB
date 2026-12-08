@@ -1,4 +1,4 @@
-import {summaryRows, productHeaderRows, categoryRows} from './profit-calculator-layout.js';
+import {summaryRows, productHeaderRows, categoryRows, detailedOnlyRows} from './profit-calculator-layout.js';
 import {overrideFields, overrideInputValue} from './profit-calculator-overrides.js';
 
 const priceFormat = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -10,7 +10,7 @@ const calculatedFields = new Map([[26, 'effectiveSalePriceRon'], [35, 'previousM
   [50, 'transportCostRon'], [53, 'returnRate'], [54, 'refusalRate'], [55, 'replacementRate'],
   [56, 'warehousePreparationCostRon'],
   [57, 'fbeProcessingCostRon'], [58, 'fbeReturnCostRon'], [59, 'fbeWithdrawalCostRon'], [60, 'fbeDisposalCostRon'],
-  [63, 'googleAdsCostRon'], [64, 'socialMediaAdsCostRon'],
+  [64, 'socialMediaAdsCostRon'],
   [75, 'effectiveSalePriceRon'], [76, 'effectiveCommissionRate'], [77, 'purchaseCostRon'],
   [78, 'transportCostRon'], [81, 'transitFinancingCostRon'], [82, 'postDeliveryFinancingCostRon'],
   [83, 'refusalCostRon'], [84, 'defectiveProductCostRon'], [85, 'replacementCostRon'],
@@ -41,13 +41,6 @@ function populateMetric(value, definition, product) {
   if (definition.sourceRow === 48 && typeof product.emagSalePriceRon === 'number'
       && Number.isFinite(product.emagSalePriceRon)) {
     value.textContent = priceFormat.format(product.emagSalePriceRon);
-  } else if (definition.sourceRow === 71 && product.incomeProfitTax != null) {
-    value.textContent = product.incomeProfitTax;
-  } else if (definition.sourceRow === 72 && typeof product.vatPayer === 'boolean') {
-    value.appendChild(checkbox(product.vatPayer,
-      `${definition.label} ${product.name || product.pnk || product.productCode}`));
-  } else if (definition.sourceRow === 70 && product.companyName != null) {
-    value.textContent = product.companyName;
   } else {
     const amount = product.calculated?.[calculatedFields.get(definition.sourceRow)];
     if (definition.sourceRow === 35) {
@@ -66,6 +59,7 @@ export function renderCategoryTable(products = [], options = {}) {
   if (!summary || !head || !body) return;
   const controls = [];
   const metrics = new Map();
+  const detailedRows = [];
   summary.replaceChildren();
   head.replaceChildren();
   body.replaceChildren();
@@ -106,6 +100,10 @@ export function renderCategoryTable(products = [], options = {}) {
   for (const definition of categoryRows) {
     const row = document.createElement('tr');
     row.dataset.sourceRow = definition.sourceRow;
+    if (detailedOnlyRows.has(definition.sourceRow)) {
+      row.hidden = options.simplified === true;
+      detailedRows.push(row);
+    }
     if (definition.kind === 'spacer') row.className = 'profit-category-spacer';
     if (definition.kind === 'note') row.className = 'profit-category-note';
     const label = cell('th', 'profit-category-label');
@@ -156,6 +154,9 @@ export function renderCategoryTable(products = [], options = {}) {
   }
   return {
     controls,
+    setSimplified(simplified) {
+      for (const row of detailedRows) row.hidden = simplified;
+    },
     refreshInputs(drafts) {
       for (const control of controls) {
         const state = drafts.fieldState(control.productCode, control.field);
