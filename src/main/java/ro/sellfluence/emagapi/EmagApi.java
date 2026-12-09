@@ -72,10 +72,10 @@ public class EmagApi {
 
     private static final Logger logger = Logger.getLogger(EmagApi.class.getName());
 
-    private static final Logger communicationLogger = Logs.getFileLogger("emag_communication", INFO, 20, 100_000_000);
-    private static final Logger errorLogger = Logs.getConsoleAndFileLogger("emag_error", INFO, 20, 100_000_000);
+    private static final Logger communicationLogger = Logs.getFileLogger("emag_communication", INFO, 10, 10_000_000);
+    private static final Logger errorLogger = Logs.getConsoleAndFileLogger("emag_error", INFO, 10, 10_000_000);
 
-    private static final Logger jsonLogger = Logs.getFileLogger("emag_decoded_json", FINE, 20, 100_000_000);
+    private static final Logger jsonLogger = Logs.getFileLogger("emag_decoded_json", FINE, 10, 10_000_000);
 
     private static final int MAX_REQUEST_RETRIES = 4;
     private static final long INITIAL_RETRY_DELAY_MILLISECONDS = 10_000;
