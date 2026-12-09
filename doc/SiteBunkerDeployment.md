@@ -168,6 +168,8 @@ Configure the OpenSSH alias `supplierdb-deploy` for the VPS administrator. Use a
 
 Commit the revision to deploy. Run `bash scripts/deploy-to-vps.sh --check` from the repository root to preview. Run **DeployToVps** in IntelliJ to send the Git bundle. The tool waits for idle tasks, checks the release marker and systemd service, then verifies public HTTPS. An already-deployed revision completes without a restart. GitHub publication is separate.
 
+After the VPS health check passes, deployment trims cached Git worktrees in `/var/lib/supplierdb/releases` to 30, including the active and previous releases. It removes the oldest eligible worktrees first and skips worktrees with local changes or unexpected files. If those worktrees prevent cleanup from reaching the limit, the deploy reports a warning. The Git release refs and shared caches are kept.
+
 For a divergent live release the tool uses the previous deployment's source revision as its merge base. A conflict or unknown baseline stops promotion. Resolve it on a branch based on the displayed live commit. If a deployment fails after the marker advances, inspect the service and database before attempting recovery. A newly started version may already have migrated data. [Deployment script](../scripts/deploy-to-vps.sh)
 
 ## Operating checks
