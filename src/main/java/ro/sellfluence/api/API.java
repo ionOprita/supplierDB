@@ -227,6 +227,14 @@ public class API {
         mirrorDB.saveProfitCalculatorSharedSettings(request.expectedRevision(), request.turnoverTaxVatRate());
     }
 
+    public String getProfitCalculatorSimulation() throws SQLException {
+        return mirrorDB.readProfitCalculatorSimulation();
+    }
+
+    public void updateProfitCalculatorSimulation(String changes) throws SQLException {
+        mirrorDB.updateProfitCalculatorSimulation(changes);
+    }
+
     /** Retained compatibility endpoint for the most recent rolling observation. */
     public Optional<ProductVisits> getProductVisits(UUID vendorId, String productCode)
             throws SQLException {

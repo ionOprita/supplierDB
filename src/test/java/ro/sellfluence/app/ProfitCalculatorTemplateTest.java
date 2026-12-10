@@ -12,10 +12,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ProfitCalculatorTemplateTest {
     @Test
     void rendersProfitPagesInTheSharedNavigation() {
-        for (var page : new String[]{"profit-exposure", "profit-by-category", "profit-fbe-tariffs", "profit-date-calcul"}) {
+        for (var page : new String[]{
+                "profit-exposure", "profit-by-category", "profit-simulation", "profit-fbe-tariffs", "profit-date-calcul"
+        }) {
             var title = switch (page) {
                 case "profit-exposure" -> "Calc. Expunere & Profit";
                 case "profit-by-category" -> "By Category";
+                case "profit-simulation" -> "Simulation";
                 case "profit-fbe-tariffs" -> "FBE Tariffs";
                 default -> "Date Calcul";
             };
@@ -28,6 +31,7 @@ class ProfitCalculatorTemplateTest {
 
             assertTrue(html.contains("href=\"/private/profit-exposure\""));
             assertTrue(html.contains("href=\"/private/profit-by-category\""));
+            assertTrue(html.contains("href=\"/private/profit-simulation\">Simulation</a>"));
             assertTrue(html.contains("href=\"/private/profit-fbe-tariffs\""));
             assertTrue(html.indexOf("href=\"/private/profit-fbe-tariffs\"")
                     > html.indexOf("href=\"/private/profit-by-category\""));
@@ -40,6 +44,8 @@ class ProfitCalculatorTemplateTest {
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitCategorySummaryBody\""));
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitOverrideDialog\""));
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitOverrideReview\""));
+            assertEquals(page.equals("profit-simulation"), html.contains("<form id=\"profitSimulationInputs\""));
+            assertEquals(page.equals("profit-simulation"), html.contains("id=\"profitSimulationResults\""));
             assertEquals(page.equals("profit-fbe-tariffs"), html.contains("id=\"fbeTariffBody\""));
             assertEquals(page.equals("profit-date-calcul"), html.contains("id=\"dateCalculGroup\""));
             assertEquals(page.equals("profit-date-calcul"), html.contains("id=\"dateCalculGeneralFields\""));
@@ -49,6 +55,7 @@ class ProfitCalculatorTemplateTest {
             assertTrue(html.contains(switch (page) {
                 case "profit-fbe-tariffs" -> "src=\"/js/profit-fbe-tariffs.js\"";
                 case "profit-date-calcul" -> "src=\"/js/profit-date-calcul.js\"";
+                case "profit-simulation" -> "src=\"/js/profit-simulation.js\"";
                 default -> "src=\"/js/profit-calculator.js\"";
             }));
             assertFalse(html.contains("2. Trim."));

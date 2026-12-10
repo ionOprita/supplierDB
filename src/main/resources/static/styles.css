@@ -2364,6 +2364,43 @@ body.app-shell .date-calcul-error {
   font-size: 12px;
 }
 
+body.app-shell .profit-simulation {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+  align-items: start;
+  gap: 18px;
+}
+
+body.app-shell .profit-simulation > * {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+body.app-shell .profit-simulation fieldset {
+  margin: 0;
+}
+
+body.app-shell .profit-simulation legend {
+  font-weight: 600;
+}
+
+body.app-shell .profit-simulation select {
+  width: 100%;
+  min-width: 0;
+}
+
+body.app-shell .profit-simulation [data-error] {
+  display: block;
+  margin-top: 4px;
+  color: var(--danger, #b42318);
+  font-size: 12px;
+}
+
+body.app-shell .profit-simulation [data-error][hidden] {
+  display: none;
+}
+
 body.app-shell .current-rates-actions,
 body.app-shell .task-page-actions,
 body.app-shell .ads-campaigns-actions {
