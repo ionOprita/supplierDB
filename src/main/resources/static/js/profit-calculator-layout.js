@@ -4,7 +4,7 @@
 export const summaryRows = [
   {"sourceRow": 2, "label": "Category"},
   {"sourceRow": 3, "label": "Comision eMAG"},
-  {"sourceRow": 4, "label": "Expunere / luna ant."},
+  {"sourceRow": 4, "label": "Expunere / luna ant. (cost unitar curent)"},
   {"sourceRow": 5, "label": "Profit net / luna ant."},
   {"sourceRow": 6, "label": "ROI / luna ant."}
 ];
@@ -47,7 +47,7 @@ export const categoryRows = [
   {"sourceRow": 33, "label": "", "section": "", "kind": "spacer"},
   {"sourceRow": 34, "label": "", "section": "", "kind": "spacer"},
   {"sourceRow": 35, "label": "Nr. unitati vandute luna anterioara (ant.)", "section": "Profit / luna", "kind": "metric"},
-  {"sourceRow": 36, "label": "Total expunere luna anterioara [RON]", "section": "", "kind": "metric"},
+  {"sourceRow": 36, "label": "Total expunere luna anterioara la cost unitar curent [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 37, "label": "Total profit net luna anterioara [RON]", "section": "", "kind": "metric"},
   {"sourceRow": 38, "label": "", "section": "", "kind": "spacer"},
   {"sourceRow": 39, "label": "", "section": "", "kind": "spacer"},

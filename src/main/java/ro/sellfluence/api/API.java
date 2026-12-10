@@ -172,8 +172,7 @@ public class API {
 
     ProfitCalculatorCategory.Response getProfitCalculatorCategory(String vendorGroup, String category, Clock clock)
             throws SQLException {
-        var previousMonth = profitCalculatorPreviousMonth(clock);
-        var data = mirrorDB.readProfitCalculatorCategoryData(vendorGroup, category, previousMonth);
+        var data = mirrorDB.readProfitCalculatorCategoryData(vendorGroup, category, overviewDate(clock));
         return ProfitCalculatorCategory.create(vendorGroup, category, data);
     }
 
@@ -184,8 +183,7 @@ public class API {
 
     ProfitCalculatorCategory.Response previewProfitCalculatorCategory(
             ProfitCalculatorOverrides.Request request, Clock clock) throws SQLException {
-        var previousMonth = profitCalculatorPreviousMonth(clock);
-        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), previousMonth);
+        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), overviewDate(clock));
         return ProfitCalculatorCategory.preview(request.vendorGroup(), request.category(), data, request.changes());
     }
 

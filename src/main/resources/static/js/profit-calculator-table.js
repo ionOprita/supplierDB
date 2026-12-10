@@ -1,18 +1,33 @@
 import {summaryRows, productHeaderRows, categoryRows, detailedOnlyRows} from './profit-calculator-layout.js';
 import {overrideFields, overrideInputValue} from './profit-calculator-overrides.js';
+import {pageLink} from './importuri.js';
 
 const priceFormat = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const percentFormat = new Intl.NumberFormat('en-US', {style: 'percent', maximumFractionDigits: 4});
 const quantityFormat = new Intl.NumberFormat('en-US', {maximumFractionDigits: 0});
+const stockNumberFormat = new Intl.NumberFormat('en-US', {maximumFractionDigits: 4});
 const fieldsByRow = new Map(overrideFields.map(field => [field.row, field]));
 const percentageRows = new Set([53, 54, 55, 76]);
-const calculatedFields = new Map([[26, 'effectiveSalePriceRon'], [35, 'previousMonthGrossUnits'], [49, 'purchaseCostRon'],
-  [50, 'transportCostRon'], [53, 'returnRate'], [54, 'refusalRate'], [55, 'replacementRate'],
+const lotReferenceRows = new Map([[10, 'previous'], [12, 'current'], [20, 'next']]);
+const stockFields = new Map([
+  [11, stock => stock.previous?.method], [13, stock => stock.current?.method],
+  [14, stock => stock.transitDays], [15, stock => stock.daysSinceDelivery],
+  [16, stock => stock.daysUntilDepletion], [17, stock => stock.averageDaysInStock],
+  [18, stock => stock.current?.quantity], [19, stock => stock.remainingUnits],
+  [21, stock => stock.next?.method], [22, stock => stock.nextDaysSinceDelivery],
+  [23, stock => stock.next?.quantity]
+]);
+const monthlyExposureHint = "Last month's gross units sold valued at the current unit import cost, including any overrides.";
+const calculatedFields = new Map([[26, 'effectiveSalePriceRon'], [28, 'exposurePerUnitRon'],
+  [35, 'previousMonthGrossUnits'], [36, 'previousMonthExposureRon'], [49, 'purchaseCostRon'],
+  [50, 'transportCostRon'], [51, 'importVatCostRon'], [52, 'customsDutyCostRon'],
+  [53, 'returnRate'], [54, 'refusalRate'], [55, 'replacementRate'],
   [56, 'warehousePreparationCostRon'],
   [57, 'fbeProcessingCostRon'], [58, 'fbeReturnCostRon'], [59, 'fbeWithdrawalCostRon'], [60, 'fbeDisposalCostRon'],
   [64, 'socialMediaAdsCostRon'],
   [75, 'effectiveSalePriceRon'], [76, 'effectiveCommissionRate'], [77, 'purchaseCostRon'],
-  [78, 'transportCostRon'], [81, 'transitFinancingCostRon'], [82, 'postDeliveryFinancingCostRon'],
+  [78, 'transportCostRon'], [79, 'importVatCostRon'], [80, 'customsDutyCostRon'],
+  [81, 'transitFinancingCostRon'], [82, 'postDeliveryFinancingCostRon'],
   [83, 'refusalCostRon'], [84, 'defectiveProductCostRon'], [85, 'replacementCostRon'],
   [86, 'commissionCostRon'], [87, 'parcelPreparationCostRon'], [88, 'storageCostRon'],
   [89, 'geniusCostRon'], [91, 'accountingCostPerUnitRon'], [97, 'employeeCostPerUnitRon'],
@@ -36,17 +51,35 @@ function checkbox(checked, label) {
   return element;
 }
 
-function populateMetric(value, definition, product) {
+function populateMetric(value, definition, product, vendorGroup) {
   if (product.retracted === true || typeof product.pnk !== 'string' || !product.pnk.trim()) return;
-  if (definition.sourceRow === 48 && typeof product.emagSalePriceRon === 'number'
+  const row = definition.sourceRow;
+  const stock = product.calculated?.stock;
+  const lot = stock?.[lotReferenceRows.get(row)];
+  if (lotReferenceRows.has(row)) {
+    if (!lot?.reference) return;
+    if (lot.id && vendorGroup) {
+      const link = document.createElement('a');
+      link.textContent = lot.reference;
+      link.href = pageLink(vendorGroup, lot.id, product.pnk);
+      link.title = 'Open import dossier';
+      value.appendChild(link);
+    } else {
+      value.textContent = lot.reference;
+    }
+  } else if (stockFields.has(row)) {
+    const metric = stock && stockFields.get(row)(stock);
+    if (typeof metric === 'string') value.textContent = metric;
+    else if (Number.isFinite(metric)) value.textContent = stockNumberFormat.format(metric);
+  } else if (row === 48 && typeof product.emagSalePriceRon === 'number'
       && Number.isFinite(product.emagSalePriceRon)) {
     value.textContent = priceFormat.format(product.emagSalePriceRon);
   } else {
-    const amount = product.calculated?.[calculatedFields.get(definition.sourceRow)];
-    if (definition.sourceRow === 35) {
+    const amount = product.calculated?.[calculatedFields.get(row)];
+    if (row === 35) {
       if (Number.isSafeInteger(amount) && amount > 0) value.textContent = quantityFormat.format(amount);
     } else if (typeof amount === 'number' && Number.isFinite(amount)) {
-      value.textContent = (percentageRows.has(definition.sourceRow) ? percentFormat : priceFormat).format(amount);
+      value.textContent = (percentageRows.has(row) ? percentFormat : priceFormat).format(amount);
     }
   }
 }
@@ -60,6 +93,7 @@ export function renderCategoryTable(products = [], options = {}) {
   const controls = [];
   const metrics = new Map();
   const detailedRows = [];
+  let summaryExposure;
   summary.replaceChildren();
   head.replaceChildren();
   body.replaceChildren();
@@ -70,7 +104,14 @@ export function renderCategoryTable(products = [], options = {}) {
     const label = cell('th', 'profit-category-label', definition.label);
     label.scope = 'row';
     row.appendChild(label);
-    row.appendChild(cell('td', 'profit-category-value', definition.sourceRow === 2 ? options.category : null));
+    const value = cell('td', 'profit-category-value', definition.sourceRow === 2 ? options.category : null);
+    if (definition.sourceRow === 4) {
+      summaryExposure = value;
+      label.title = monthlyExposureHint;
+      value.textContent = Number.isFinite(options.previousMonthExposureRon)
+        ? priceFormat.format(options.previousMonthExposureRon) : '';
+    }
+    row.appendChild(value);
     summary.appendChild(row);
   }
 
@@ -108,6 +149,7 @@ export function renderCategoryTable(products = [], options = {}) {
     if (definition.kind === 'note') row.className = 'profit-category-note';
     const label = cell('th', 'profit-category-label');
     label.scope = 'row';
+    if (definition.sourceRow === 36) label.title = monthlyExposureHint;
     if (definition.section) {
       label.appendChild(cell('span', 'profit-category-section', definition.section));
     }
@@ -144,7 +186,7 @@ export function renderCategoryTable(products = [], options = {}) {
         controls.push({productCode: product.productCode, field, input, cell: value});
         value.appendChild(input);
       } else {
-        populateMetric(value, definition, product);
+        populateMetric(value, definition, product, options.vendorGroup);
         if (!metrics.has(product.productCode)) metrics.set(product.productCode, []);
         metrics.get(product.productCode).push({definition, cell: value});
       }
@@ -167,12 +209,16 @@ export function renderCategoryTable(products = [], options = {}) {
       }
     },
     setDisabled(disabled) { for (const control of controls) control.input.disabled = disabled; },
-    updateMetrics(nextProducts, unavailableRows = new Map()) {
+    updateMetrics(nextProducts, previousMonthExposureRon, unavailableRows = new Map()) {
+      if (summaryExposure) {
+        summaryExposure.textContent = Number.isFinite(previousMonthExposureRon)
+          ? priceFormat.format(previousMonthExposureRon) : '';
+      }
       for (const product of nextProducts) {
         for (const metric of metrics.get(product.productCode) || []) {
           metric.cell.replaceChildren();
           if (!unavailableRows.get(product.productCode)?.has(metric.definition.sourceRow)) {
-            populateMetric(metric.cell, metric.definition, product);
+            populateMetric(metric.cell, metric.definition, product, options.vendorGroup);
           }
         }
       }

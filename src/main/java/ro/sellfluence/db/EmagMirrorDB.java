@@ -825,14 +825,17 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     public ProfitCalculatorTable.CategoryData readProfitCalculatorCategoryData(String vendorGroup, String category,
-                                                                              YearMonth previousMonth)
+                                                                              LocalDate asOf)
             throws SQLException {
+        var currentMonth = YearMonth.from(asOf);
+        var previousMonth = currentMonth.minusMonths(1);
         return database.readTX(db -> {
             var products = ProfitCalculatorTable.getCategoryProducts(db, vendorGroup, category, previousMonth);
             return new ProfitCalculatorTable.CategoryData(products, ProfitCalculatorFbeTariffTable.readTariffs(db),
-                    ProfitCalculatorTable.readReturnRates(db, products, previousMonth.plusMonths(1)),
+                    ProfitCalculatorTable.readReturnRates(db, products, currentMonth),
                     ProfitCalculatorSettingsTable.readCategorySettings(db, vendorGroup, previousMonth),
-                    ProfitCalculatorReplacementRateTable.read(db, products));
+                    ProfitCalculatorReplacementRateTable.read(db, products),
+                    ProfitCalculatorStockTable.read(db, vendorGroup, products, asOf));
         });
     }
 

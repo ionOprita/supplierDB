@@ -159,12 +159,20 @@ public final class ProfitCalculatorTable {
     /** Category products and calculation inputs from one database snapshot. */
     public record CategoryData(List<CategoryProduct> products, List<ProfitCalculatorFbeTariffTable.Tariff> tariffs,
                                Map<String, ReturnRates> returnRatesByPnk, CategorySettings settings,
-                               Map<String, BigDecimal> replacementRatesByPnk) {
+                               Map<String, BigDecimal> replacementRatesByPnk,
+                               Map<String, ProfitCalculatorStockTable.ProductStock> stockByProductCode) {
         public CategoryData {
             products = List.copyOf(products);
             tariffs = List.copyOf(tariffs);
             returnRatesByPnk = Map.copyOf(returnRatesByPnk);
             replacementRatesByPnk = Map.copyOf(replacementRatesByPnk);
+            stockByProductCode = Map.copyOf(stockByProductCode);
+        }
+
+        public CategoryData(List<CategoryProduct> products, List<ProfitCalculatorFbeTariffTable.Tariff> tariffs,
+                            Map<String, ReturnRates> returnRatesByPnk, CategorySettings settings,
+                            Map<String, BigDecimal> replacementRatesByPnk) {
+            this(products, tariffs, returnRatesByPnk, settings, replacementRatesByPnk, Map.of());
         }
 
         public CategoryData(List<CategoryProduct> products, List<ProfitCalculatorFbeTariffTable.Tariff> tariffs,

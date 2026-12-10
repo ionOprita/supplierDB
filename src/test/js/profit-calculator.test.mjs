@@ -15,6 +15,9 @@ const options = {
 };
 const dataUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
 const commonUrl = dataUrl(await readFile(new URL('../../main/resources/static/js/common.js', import.meta.url), 'utf8'));
+const stockGroupsUrl = dataUrl(await readFile(new URL('../../main/resources/static/js/stock-groups.js', import.meta.url), 'utf8'));
+const importsSource = await readFile(new URL('../../main/resources/static/js/importuri.js', import.meta.url), 'utf8');
+const importsUrl = dataUrl(importsSource.replace("'./stock-groups.js'", JSON.stringify(stockGroupsUrl)));
 let moduleId = 0;
 
 class Element {
@@ -60,8 +63,8 @@ const groupCostCells = (page, productIndex = 0) => [89, 91, 97, 98]
   .map(row => metricCell(page, row, productIndex).textContent);
 const fbeFeeCells = (page, productIndex = 0) => [57, 58, 59, 60]
   .map(row => metricCell(page, row, productIndex).textContent);
-const assertCategorySummary = (page, category = '') => assert.deepEqual(
-  page.summary.children.map(row => row.children[1].textContent), [category, '', '', '', '']);
+const assertCategorySummary = (page, category = '', exposure = '') => assert.deepEqual(
+  page.summary.children.map(row => row.children[1].textContent), [category, '', exposure, '', '']);
 const overrideInput = (page, row, index = 0) => metricCell(page, row, index).children[0];
 const edit = (page, row, value, index = 0) => {
   const input = overrideInput(page, row, index);
@@ -129,7 +132,8 @@ async function openPage(t, {categoryPage = true, search = '', response = options
   const overridesUrl = dataUrl(await readFile(new URL('../../main/resources/static/js/profit-calculator-overrides.js', import.meta.url), 'utf8'));
   const tableSource = await readFile(new URL('../../main/resources/static/js/profit-calculator-table.js', import.meta.url), 'utf8');
   const tableUrl = dataUrl(tableSource.replace("'./profit-calculator-layout.js'", JSON.stringify(layoutUrl))
-    .replace("'./profit-calculator-overrides.js'", JSON.stringify(overridesUrl)));
+    .replace("'./profit-calculator-overrides.js'", JSON.stringify(overridesUrl))
+    .replace("'./importuri.js'", JSON.stringify(importsUrl)));
   const source = await readFile(new URL('../../main/resources/static/js/profit-calculator.js', import.meta.url), 'utf8');
   await import(dataUrl(source.replace("'./common.js'", JSON.stringify(commonUrl))
     .replace("'./profit-calculator-table.js'", JSON.stringify(tableUrl))
@@ -323,6 +327,40 @@ test('missing source values and ineligible products keep reference prices empty'
     const value = metricCell(page, 48, index);
     assert.equal(value.textContent, '');
     assert.equal(value.children.length, 0);
+  }
+});
+
+test('the category shows estimated import lots and exposure with the appropriate units', async t => {
+  const calculated = {
+    stock: {
+      previous: {id: 'older', reference: '<em>48A</em>', method: 'RAIL', quantity: 200},
+      current: {id: 'current', reference: '49A', method: 'SEA', quantity: 300},
+      next: {id: 'incoming', reference: '50B', method: 'AIR', quantity: 25.5},
+      transitDays: 75, daysSinceDelivery: 0, daysUntilDepletion: 9.25,
+      averageDaysInStock: 43.75, remainingUnits: 215, nextDaysSinceDelivery: null
+    },
+    purchaseCostRon: 25.25, transportCostRon: 5, importVatCostRon: 6.5, customsDutyCostRon: 0,
+    exposurePerUnitRon: 36.75, previousMonthExposureRon: 3675
+  };
+  const page = await openPage(t, {categoryRequest: async () => ({
+    previousMonthExposureRon: 3675,
+    products: [
+      {...product('one'), calculated},
+      {...product('old', 'Retracted', true), calculated},
+      {...product('unknown'), calculated: {stock: null, exposurePerUnitRon: null}}
+    ]
+  })});
+  assertCategorySummary(page, 'Hair trimmers', '3,675.00');
+  assert.match(page.summary.textContent, /cost unitar curent/);
+  assert.deepEqual(Array.from({length: 14}, (_, index) => metricCell(page, 10 + index).textContent),
+    ['<em>48A</em>', 'RAIL', '49A', 'SEA', '75', '0', '9.25', '43.75', '300', '215', '50B', 'AIR', '', '25.5']);
+  assert.equal(metricCell(page, 10).children[0].href, '/private/importuri?group=S&import=older&pnk=PNK-one');
+  const costs = [28, 36, 49, 50, 51, 52, 77, 78, 79, 80];
+  assert.deepEqual(costs.map(row => metricCell(page, row).textContent),
+    ['36.75', '3,675.00', '25.25', '5.00', '6.50', '0.00', '25.25', '5.00', '6.50', '0.00']);
+  for (const row of [10, 14, 28, ...costs]) {
+    assert.equal(metricCell(page, row, 1).textContent, '');
+    assert.equal(metricCell(page, row, 2).textContent, '');
   }
 });
 
@@ -859,6 +897,89 @@ test('invalid input blocks saving and blanks its dependent results without a pre
   assert.equal(metricCell(page, 76).textContent, '14%');
   assert.equal(metricCell(page, 48).textContent, '169.99');
   assert.equal(page.elements.get('profitOverrideReview').disabled, true);
+});
+
+test('import cost drafts invalidate exposure until a matching preview succeeds', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const savedCosts = {purchaseCostRon: 20, transportCostRon: 5, importVatCostRon: 2.5, customsDutyCostRon: 0,
+    exposurePerUnitRon: 27.5, previousMonthExposureRon: 550,
+    transitFinancingCostRon: 0.5, postDeliveryFinancingCostRon: 0.8, inflationCostRon: 0.6};
+  const saved = {...product('one'), overrides: {usdRonRate: '4.5'}, calculated: savedCosts};
+  const stale = deferred();
+  const failed = deferred();
+  let attempts = 0;
+  const page = await openPage(t, {
+    categoryRequest: () => ({products: [saved], previousMonthExposureRon: 550}),
+    previewRequest: () => [stale.promise, failed.promise, {
+      products: [{...saved, calculated: {...savedCosts, purchaseCostRon: 27, exposurePerUnitRon: 34.5,
+        previousMonthExposureRon: 690, transitFinancingCostRon: 0.75}}],
+      previousMonthExposureRon: 690
+    }][attempts++]
+  });
+  const expectPending = () => {
+    assertCategorySummary(page, 'Hair trimmers');
+    for (const row of [28, 36, 49, 77, 81, 82, 102]) assert.equal(metricCell(page, row).textContent, '');
+    assert.equal(metricCell(page, 50).textContent, '5.00');
+    assert.equal(metricCell(page, 51).textContent, '2.50');
+    assert.equal(metricCell(page, 52).textContent, '0.00');
+  };
+
+  edit(page, 44, '4.6');
+  assertCategorySummary(page, 'Hair trimmers', '550.00');
+  assert.equal(metricCell(page, 49).textContent, '20.00');
+  edit(page, 44, '4.5');
+  edit(page, 42, '5');
+  expectPending();
+  await advancePreview(t);
+  edit(page, 42, '6');
+  await advancePreview(t);
+  failed.reject(new Error('Preview unavailable'));
+  await setImmediate();
+  stale.resolve({products: [saved], previousMonthExposureRon: 550});
+  await setImmediate();
+  expectPending();
+  edit(page, 42, '-');
+  await advancePreview(t);
+  expectPending();
+  assert.equal(attempts, 2);
+
+  edit(page, 42, '6');
+  await advancePreview(t);
+  assertCategorySummary(page, 'Hair trimmers', '690.00');
+  assert.equal(metricCell(page, 36).textContent, '690.00');
+  assert.equal(metricCell(page, 81).textContent, '0.75');
+  edit(page, 42, '');
+  assertCategorySummary(page, 'Hair trimmers', '550.00');
+  assert.equal(metricCell(page, 28).textContent, '27.50');
+  assert.equal(metricCell(page, 81).textContent, '0.50');
+});
+
+test('newly estimated AIR costs from a freight draft do not replace the saved baseline', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const saved = {...product('one'), overrides: {usdRonRate: '4.5'}, calculated: {
+    stock: {current: {reference: '49A', method: 'SEA'}}, transitFinancingCostRon: 0.5, inflationCostRon: 0.6
+  }};
+  const page = await openPage(t, {
+    categoryRequest: () => ({products: [saved]}),
+    previewRequest: () => ({products: [{...saved, calculated: {
+      stock: {current: {reference: '50A', method: 'AIR'}}, transitFinancingCostRon: 0.9, inflationCostRon: 1.2
+    }}]})
+  });
+  edit(page, 43, '3');
+  assert.equal(metricCell(page, 81).textContent, '0.50');
+  await advancePreview(t);
+  assert.equal(metricCell(page, 13).textContent, 'AIR');
+  assert.equal(metricCell(page, 81).textContent, '0.90');
+  assert.equal(metricCell(page, 102).textContent, '1.20');
+
+  edit(page, 40, '-');
+  assert.equal(metricCell(page, 81).textContent, '');
+  assert.equal(metricCell(page, 102).textContent, '');
+  edit(page, 43, '');
+  await advancePreview(t);
+  assert.equal(page.posts.length, 1);
+  assert.equal(metricCell(page, 81).textContent, '0.50');
+  assert.equal(metricCell(page, 102).textContent, '0.60');
 });
 
 test('a stale preview cannot replace newer values or errors', async t => {
