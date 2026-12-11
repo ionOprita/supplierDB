@@ -5,6 +5,7 @@
 @param String userRole
 @param String pageTitle
 @param Content content
+@param Content stickyTitleActions = null
 
 <!DOCTYPE html>
 <html lang="en">
@@ -93,6 +94,7 @@
                 <ul class="app-nav-list">
                     <li><a class="app-nav-link" href="/private/profit-exposure">Calc. Expunere &amp; Profit</a></li>
                     <li><a class="app-nav-link" href="/private/profit-by-category">By Category</a></li>
+                    <li><a class="app-nav-link" href="/private/profit-simulation">Simulation</a></li>
                     <li><a class="app-nav-link" href="/private/profit-fbe-tariffs">FBE Tariffs</a></li>
                     <li><a class="app-nav-link" href="/private/profit-date-calcul">Date Calcul</a></li>
                 </ul>
@@ -178,7 +180,14 @@
 @endif
 
 <main id="appMain" class="app-main" tabindex="-1">
-    <h1 id="title">${pageTitle}</h1>
+    @if(stickyTitleActions != null)
+        <header class="app-page-heading">
+            <h1 id="title">${pageTitle}</h1>
+            ${stickyTitleActions}
+        </header>
+    @else
+        <h1 id="title">${pageTitle}</h1>
+    @endif
     ${content}
 </main>
 

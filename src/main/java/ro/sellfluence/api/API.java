@@ -172,8 +172,7 @@ public class API {
 
     ProfitCalculatorCategory.Response getProfitCalculatorCategory(String vendorGroup, String category, Clock clock)
             throws SQLException {
-        var previousMonth = profitCalculatorPreviousMonth(clock);
-        var data = mirrorDB.readProfitCalculatorCategoryData(vendorGroup, category, previousMonth);
+        var data = mirrorDB.readProfitCalculatorCategoryData(vendorGroup, category, overviewDate(clock));
         return ProfitCalculatorCategory.create(vendorGroup, category, data);
     }
 
@@ -184,8 +183,7 @@ public class API {
 
     ProfitCalculatorCategory.Response previewProfitCalculatorCategory(
             ProfitCalculatorOverrides.Request request, Clock clock) throws SQLException {
-        var previousMonth = profitCalculatorPreviousMonth(clock);
-        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), previousMonth);
+        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), overviewDate(clock));
         return ProfitCalculatorCategory.preview(request.vendorGroup(), request.category(), data, request.changes());
     }
 
@@ -227,6 +225,14 @@ public class API {
 
     public void saveProfitCalculatorSharedSettings(ProfitCalculatorSharedSettings.Request request) throws SQLException {
         mirrorDB.saveProfitCalculatorSharedSettings(request.expectedRevision(), request.turnoverTaxVatRate());
+    }
+
+    public String getProfitCalculatorSimulation() throws SQLException {
+        return mirrorDB.readProfitCalculatorSimulation();
+    }
+
+    public void updateProfitCalculatorSimulation(String changes) throws SQLException {
+        mirrorDB.updateProfitCalculatorSimulation(changes);
     }
 
     /** Retained compatibility endpoint for the most recent rolling observation. */

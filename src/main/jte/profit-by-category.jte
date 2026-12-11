@@ -2,7 +2,9 @@
 @param String userRole
 @param String pageTitle
 
-@template.layout(userName = userName, userRole = userRole, pageTitle = pageTitle, content = @`
+@template.layout(userName = userName, userRole = userRole, pageTitle = pageTitle, stickyTitleActions = @`
+    <button id="profitCalculatorViewToggle" type="button" aria-controls="profitCategoryTable" aria-pressed="false" disabled>Simplified view</button>
+`, content = @`
     <section id="profitCalculatorPage" aria-labelledby="title">
         <div class="page-actions profit-calculator-filters">
             <label for="profitVendorGroupSelect">Vendor group
@@ -23,7 +25,8 @@
             <button id="profitOverrideRevert" type="button" disabled>Revert changes</button>
             <p id="profitOverrideStatus" role="status" aria-live="polite" hidden></p>
         </div>
-        <p class="muted profit-override-help">Blank overrides use available defaults. USD costs need both an amount and an exchange rate. Commission uses each product's stored rate unless overridden. Parcel preparation uses the fulfillment choice and the vendor group's Date Calcul settings.</p>
+        <p class="muted profit-override-help">Blank overrides use available defaults. Enter an exchange rate with any manual USD amount. Parcel preparation uses the fulfillment choice and the vendor group's Date Calcul settings.</p>
+        <p class="muted profit-override-help">Import lots are estimated using FIFO (oldest stock sold first). Last month's exposure values gross units sold at the current unit import cost.</p>
         <table class="profit-category-summary" aria-label="Category summary">
             <tbody id="profitCategorySummaryBody"></tbody>
         </table>

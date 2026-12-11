@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public final class StockCategoryTable {
@@ -86,6 +87,34 @@ public final class StockCategoryTable {
         var result = db.readTX(c -> readReport(c, group, id, from, to, LocalDate.now(REPORT_ZONE)));
         if (result.legacyWorkbook() == null || result.legacyWorkbook().isBlank()) return result.report();
         return result.report().withSheetMarketShares(StockCategoryMarketShares.get(result.legacyWorkbook(), id));
+    }
+
+    record ProfitStockReports(List<Report> reports, Set<String> unknownCurrentSales) {}
+
+    static ProfitStockReports readProfitStockReports(Connection c, String group, Set<String> pnks, LocalDate today)
+            throws SQLException {
+        var current = YearMonth.from(today);
+        var categories = new ArrayList<Loaded>();
+        for (var loaded : loadCategories(c, group, null)) {
+            var source = loaded.source();
+            if (current.isBefore(StockCategoryReport.month(source.firstMonth()))
+                    || current.isAfter(StockCategoryReport.month(source.lastMonth()))) continue;
+            var selected = source.products().stream()
+                    .filter(product -> !product.withdrawn() && product.pnk() != null && pnks.contains(product.pnk())).toList();
+            if (selected.isEmpty()) continue;
+            var subset = new Source(source.spreadsheetId(), source.firstMonth(), source.lastMonth(),
+                    source.startAfterDays(), source.delayDays(), source.marketUnits(), selected, source.sheetMarketShare(),
+                    source.transportSettings());
+            categories.add(new Loaded(loaded.header(), subset, loaded.missingShareField()));
+        }
+        if (categories.isEmpty()) return new ProfitStockReports(List.of(), Set.of());
+        var last = categories.stream().map(cat -> StockCategoryReport.month(cat.source().lastMonth()))
+                .max(YearMonth::compareTo).orElseThrow();
+        var inputs = readInputs(c, group, categories, today, last, true);
+        var reports = categories.stream().map(category -> inputs.calculate(category, today,
+                StockCategoryReport.month(category.source().firstMonth()),
+                StockCategoryReport.month(category.source().lastMonth()))).toList();
+        return new ProfitStockReports(reports, inputs.unknownCurrentSales());
     }
 
     public long correctSales(String group, int id, SalesCorrection body, String actor) throws SQLException {
@@ -195,7 +224,7 @@ public final class StockCategoryTable {
     }
 
     private record ReportInputs(LocalDate coverage, Map<String, Map<LocalDate, Long>> actuals,
-                                Map<Integer, CategoryInputs> categories) {
+                                Map<Integer, CategoryInputs> categories, Set<String> unknownCurrentSales) {
         Report calculate(Loaded category, LocalDate today, YearMonth from, YearMonth to) {
             var data = categories.get(category.header().id());
             return StockCategoryReport.calculate(category.header(), category.source(), today, from, to, coverage,
@@ -205,6 +234,11 @@ public final class StockCategoryTable {
 
     private static ReportInputs readInputs(Connection c, String group, List<Loaded> categories, LocalDate today,
                                            YearMonth to) throws SQLException {
+        return readInputs(c, group, categories, today, to, false);
+    }
+
+    private static ReportInputs readInputs(Connection c, String group, List<Loaded> categories, LocalDate today,
+                                           YearMonth to, boolean throughToday) throws SQLException {
         var first = categories.stream().map(cat -> StockCategoryReport.month(cat.source().firstMonth()))
                 .min(YearMonth::compareTo).orElseThrow();
         var pnks = categories.stream().flatMap(cat -> cat.source().products().stream()).map(SourceProduct::pnk)
@@ -212,22 +246,22 @@ public final class StockCategoryTable {
         var coverage = StockCategorySales.firstOrderDate(c, group);
         var current = YearMonth.from(today);
         var salesEnd = to.isBefore(current) ? to : current;
-        Map<String, Map<LocalDate, Long>> actuals = coverage == null || salesEnd.isBefore(first) ? Map.of() :
-                StockCategorySales.monthly(c, group, pnks, first.atDay(1), salesEnd.atDay(1));
+        var sales = coverage == null || salesEnd.isBefore(first) ? new StockCategorySales.MonthlySales(Map.of(), Set.of())
+                : StockCategorySales.monthly(c, group, pnks, first.atDay(1), salesEnd.atDay(1), throughToday ? today : null);
         var inputs = new HashMap<Integer, CategoryInputs>();
         categories.forEach(cat -> inputs.put(cat.header().id(), new CategoryInputs()));
         var ids = c.createArrayOf("integer", inputs.keySet().toArray(Integer[]::new));
         try {
-            loadObservations(c, group, ids, to, inputs);
+            loadObservations(c, group, ids, to, inputs, throughToday ? today : null);
             loadShipments(c, group, ids, first, to, inputs);
         } finally {
             ids.free();
         }
-        return new ReportInputs(coverage, actuals, inputs);
+        return new ReportInputs(coverage, sales.units(), inputs, sales.unknownCurrentQuantities());
     }
 
     private static void loadObservations(Connection c, String group, java.sql.Array ids, YearMonth to,
-                                         Map<Integer, CategoryInputs> inputs) throws SQLException {
+                                         Map<Integer, CategoryInputs> inputs, LocalDate salesThrough) throws SQLException {
         try (var s = c.prepareStatement("""
                 SELECT pnk, month, observed_sales, observed_closing_stock, revision, observed_by, observed_at,
                        sales_measured_on, db_sales_at_measurement, planned_imports, planned_by, planned_at,
@@ -242,9 +276,12 @@ public final class StockCategoryTable {
                 while (r.next()) {
                     var observer = r.getString("observed_by");
                     var observedAt = observer == null ? null : r.getTimestamp("observed_at").toInstant().toString();
-                    var measurement = new Observation(r.getObject("observed_sales", Long.class),
+                    var measuredOn = r.getObject("sales_measured_on", LocalDate.class);
+                    boolean futureMeasurement = salesThrough != null && measuredOn != null && measuredOn.isAfter(salesThrough);
+                    var measurement = new Observation(futureMeasurement ? null : r.getObject("observed_sales", Long.class),
                             r.getObject("observed_closing_stock", Long.class), r.getLong("revision"), observer, observedAt,
-                            r.getObject("sales_measured_on", LocalDate.class), r.getObject("db_sales_at_measurement", Long.class),
+                            futureMeasurement ? null : measuredOn,
+                            futureMeasurement ? null : r.getObject("db_sales_at_measurement", Long.class),
                             readQuantity(r, "planned_imports", "planned_by", "planned_at"),
                             readQuantity(r, "offset_override", "offset_by", "offset_at"),
                             r.getObject("fixed_monthly_sales", Long.class), r.getLong("sales_adjustment"),

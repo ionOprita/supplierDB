@@ -6,8 +6,10 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Monthly finalized units used to forecast a stock category's own sales. */
 public final class StockCategorySales {
@@ -45,13 +47,23 @@ public final class StockCategorySales {
     public static Map<String, Map<LocalDate, Long>> monthly(Connection c, String group, List<String> pnks,
                                                            LocalDate firstMonth, LocalDate lastMonth)
             throws SQLException {
+        return monthly(c, group, pnks, firstMonth, lastMonth, null).units();
+    }
+
+    record MonthlySales(Map<String, Map<LocalDate, Long>> units, Set<String> unknownCurrentQuantities) {}
+
+    static MonthlySales monthly(Connection c, String group, List<String> pnks, LocalDate firstMonth,
+                                LocalDate lastMonth, LocalDate through) throws SQLException {
         var start = firstMonth.withDayOfMonth(1);
         var endExclusive = lastMonth.withDayOfMonth(1).plusMonths(1);
+        if (through != null && through.isBefore(endExclusive)) endExclusive = through.plusDays(1);
         if (!start.isBefore(endExclusive)) throw new IllegalArgumentException("Invalid range of sales months");
-        if (pnks.isEmpty()) return Map.of();
+        if (pnks.isEmpty()) return new MonthlySales(Map.of(), Set.of());
         var result = new HashMap<String, Map<LocalDate, Long>>();
+        var unknownQuantities = new HashSet<String>();
         String sql = """
-                SELECT line.part_number_key, date_trunc('month', sale.date)::date, SUM(line.quantity)
+                SELECT line.part_number_key, date_trunc('month', sale.date)::date, SUM(line.quantity),
+                       COUNT(*) <> COUNT(line.quantity)
                 FROM emag_order sale
                 JOIN vendor seller ON seller.id = sale.vendor_id
                 JOIN product_in_order line ON line.emag_order_surrogate_id = sale.surrogate_id
@@ -61,12 +73,13 @@ public final class StockCategorySales {
                     SELECT FROM emag_order other
                     WHERE other.vendor_id = sale.vendor_id AND other.id = sale.id
                       AND other.status IS DISTINCT FROM 4
+                      AND (?::date IS NULL OR COALESCE(other.modified, other.created, other.date) < ?::date)
                       AND (COALESCE(other.modified, other.created, other.date, '-infinity'::timestamp),
                            CASE WHEN other.status IN (0, 5) THEN 1 ELSE 0 END)
                         > (COALESCE(sale.modified, sale.created, sale.date), 0)
                   )
                 GROUP BY 1, 2
-                HAVING SUM(line.quantity) <> 0
+                HAVING SUM(line.quantity) <> 0 OR COUNT(*) <> COUNT(line.quantity)
                 """;
         var keys = c.createArrayOf("varchar", pnks.toArray(String[]::new));
         try (var statement = c.prepareStatement(sql)) {
@@ -74,16 +87,26 @@ public final class StockCategorySales {
             statement.setArray(2, keys);
             statement.setObject(3, start);
             statement.setObject(4, endExclusive);
+            var supersedingEndExclusive = through == null ? null : through.plusDays(1);
+            statement.setObject(5, supersedingEndExclusive);
+            statement.setObject(6, supersedingEndExclusive);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    result.computeIfAbsent(rows.getString(1), _ -> new HashMap<>())
-                            .put(rows.getObject(2, LocalDate.class), rows.getLong(3));
+                    var pnk = rows.getString(1);
+                    var month = rows.getObject(2, LocalDate.class);
+                    if (through != null && month.equals(through.withDayOfMonth(1)) && rows.getBoolean(4)) {
+                        unknownQuantities.add(pnk);
+                    }
+                    var units = rows.getObject(3, Long.class);
+                    if (units != null && units != 0) {
+                        result.computeIfAbsent(pnk, _ -> new HashMap<>()).put(month, units);
+                    }
                 }
             }
         } finally {
             keys.free();
         }
         result.replaceAll((pnk, months) -> Map.copyOf(months));
-        return Map.copyOf(result);
+        return new MonthlySales(Map.copyOf(result), Set.copyOf(unknownQuantities));
     }
 }

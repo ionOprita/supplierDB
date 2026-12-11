@@ -4,8 +4,11 @@ set -euo pipefail
 umask 077
 
 config=/etc/supplierdb/supplierdb.conf
-marker=/var/lib/supplierdb/releases/.last-started
-checkout=/var/lib/supplierdb/app
+app_home=/var/lib/supplierdb
+releases_dir=$app_home/releases
+marker=$releases_dir/.last-started
+checkout=$app_home/app
+release_limit=30
 unit=supplierdb.service
 hostname=server.sellfusion.ro
 source_ref=refs/heads/supplierdb-deploy
@@ -42,6 +45,66 @@ inspect() {
     repo_git cat-file -e "$current^{commit}" || fail 'The marked release is missing from the server Git checkout.'
     healthy || fail 'Production service or HTTPS health check is unavailable.'
     printf '%s\n' "$current"
+}
+
+remove_release() {
+    local release=$1 excludes_file=$2 changes
+    if [[ -e "$release/AdsJSON" || -L "$release/AdsJSON" ]]; then
+        [[ -L "$release/AdsJSON" && $(readlink -- "$release/AdsJSON") == "$app_home/AdsJSON" ]] || return 1
+    fi
+
+    # Preserve local changes and ignored operator files outside Maven's build output.
+    changes=$(repo_git -C "$release" status --porcelain --ignored --untracked-files=normal |
+        sed -e '/^!! target\/$/d' -e '/^?? AdsJSON$/d' -e '/^!! AdsJSON$/d') || return 1
+    [[ -z $changes ]] || return 1
+    repo_git -c "core.excludesFile=$excludes_file" worktree remove -- "$release"
+}
+
+prune_releases() {
+    local active=$1 previous=$2 worktrees ordered release modified entry revision remaining pin
+    local excludes_file=$scratch/release-excludes
+
+    # Only consider registered detached worktrees at the launcher's exact SHA paths.
+    worktrees=$(repo_git worktree list --porcelain |
+        awk -v root="$releases_dir" '
+            /^worktree / { path = substr($0, 10); revision = "" }
+            /^HEAD / { revision = $2 }
+            /^detached$/ && revision ~ /^[0-9a-f]+$/ && length(revision) == 40 && path == root "/" revision { print path }
+        ') || return 1
+    ordered=$(
+        while IFS= read -r release; do
+            [[ -d $release && ! -L $release && -f $release/.git && ! -L $release/.git ]] || continue
+            # The linked worktree's .git file records when the release was created.
+            modified=$(TZ=UTC0 stat -c '%y' -- "$release/.git") || exit 1
+            printf '%s\t%s\n' "$modified" "$release"
+        done <<< "$worktrees" | LC_ALL=C sort
+    ) || return 1
+    [[ -n $ordered ]] || return 0
+    remaining=$(wc -l <<< "$ordered") || return 1
+    (( remaining > release_limit )) || return 0
+
+    # Git ignores the expected cache link during removal without requiring --force.
+    printf '/AdsJSON\n' > "$excludes_file" && chmod 0644 "$excludes_file" || return 1
+    while IFS= read -r entry; do
+        (( remaining > release_limit )) || break
+        release=${entry#*$'\t'}
+        revision=${release##*/}
+        [[ $revision != "$active" && $revision != "$previous" ]] || continue
+        pin=$(read_pin) && sha "$pin" && [[ $(lower_sha "$pin") == "$active" && $(read_marker) == "$active" ]] || return 1
+        if remove_release "$release" "$excludes_file"; then
+            log "Pruned cached release $revision."
+            remaining=$((remaining - 1))
+        else
+            log "Skipping cached release $revision because its worktree could not be safely removed."
+        fi
+    done <<< "$ordered"
+    (( remaining <= release_limit ))
+}
+
+finish_deployment() {
+    log "$1"
+    prune_releases "$target" "$expected" || log "Warning: could not finish pruning cached releases to $release_limit."
+    exit 0
 }
 
 [[ $EUID == 0 ]] || fail 'VPS promotion requires sudo.'
@@ -84,8 +147,7 @@ else
     repo_git update-ref --no-deref "$durable_ref" "$target" 0000000000000000000000000000000000000000
 fi
 if [[ $current == "$target" ]]; then
-    log "Release $target is already running and healthy."
-    exit 0
+    finish_deployment "Release $target is already running and healthy."
 fi
 
 wait_for_idle() {
@@ -136,8 +198,7 @@ current=$(inspect) || exit 1
 replace_pin "$expected" "$target" || fail 'Configuration changed or the pin could not be replaced. Inspect production.'
 log "Restarting SupplierDB at $target."
 if timeout 120s systemctl restart "$unit" && ready "$target" 600; then
-    log "Verified production release $target and HTTPS health."
-    exit 0
+    finish_deployment "Verified production release $target and HTTPS health."
 fi
 
 # The launcher marks a revision just before Java starts; migrations may already have run.
@@ -148,7 +209,7 @@ log 'Target has not started. Stopping the launcher to verify whether the previou
 timeout 120s systemctl stop "$unit" || fail 'Could not stop the launcher safely. Inspect production before retrying.'
 if [[ $(read_marker) == "$target" && $(read_pin) == "$target" ]]; then
     timeout 120s systemctl start "$unit" || fail 'Target was marked during recovery. Its pin is retained. Inspect production.'
-    if ready "$target" 120; then log "Verified production release $target after restart."; exit 0; fi
+    if ready "$target" 120; then finish_deployment "Verified production release $target after restart."; fi
     fail 'Target was marked during recovery. Its pin is retained. Inspect production.'
 fi
 [[ $(read_marker) == "$expected" ]] && replace_pin "$target" "$expected" ||

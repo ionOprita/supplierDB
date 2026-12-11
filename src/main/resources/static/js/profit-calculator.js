@@ -5,7 +5,11 @@ import {OverrideDrafts} from './profit-calculator-overrides.js';
 const calculatedReferenceFields = ['returnRate', 'refusalRate', 'replacementRate', 'warehousePreparationCostRon', 'refusalCostRon',
   'defectiveProductCostRon', 'fbeProcessingCostRon', 'fbeReturnCostRon', 'fbeWithdrawalCostRon', 'fbeDisposalCostRon',
   'geniusCostRon', 'accountingCostPerUnitRon', 'employeeCostPerUnitRon', 'miscellaneousCostPerUnitRon',
-  'transitFinancingCostRon', 'postDeliveryFinancingCostRon', 'inflationCostRon'];
+  'stock', 'previousMonthGrossUnits', 'importVatCostRon', 'customsDutyCostRon'];
+const calculatedImportCosts = new Map([
+  [28, 'exposurePerUnitRon'], [36, 'previousMonthExposureRon'], [49, 'purchaseCostRon'], [50, 'transportCostRon'],
+  [81, 'transitFinancingCostRon'], [82, 'postDeliveryFinancingCostRon'], [102, 'inflationCostRon']
+]);
 
 function populateSelect(select, values, emptyLabel) {
   select.innerHTML = '';
@@ -26,6 +30,7 @@ export function initProfitCalculator() {
   const status = document.getElementById('profitCalculatorStatus');
   const retry = document.getElementById('profitCalculatorRetry');
   const tableWrap = document.getElementById('profitCategoryWrap');
+  const viewToggle = document.getElementById('profitCalculatorViewToggle');
   const reviewButton = document.getElementById('profitOverrideReview');
   const revertButton = document.getElementById('profitOverrideRevert');
   const editStatus = document.getElementById('profitOverrideStatus');
@@ -39,16 +44,22 @@ export function initProfitCalculator() {
   let requestVersion = 0;
   let retryAction = loadOptions;
   let products = [];
+  let previousMonthExposureRon = null;
   let tableView;
   let previewVersion = 0;
   let previewTimer;
   let previewPending = false;
   let previewError = false;
   let saving = false;
-
-  if (tableWrap) tableView = renderCategoryTable();
+  let simplified = false;
 
   function currentCodes() { return new Set(products.map(product => product.productCode)); }
+
+  function exposureAffected(sourceProducts, pendingRows) {
+    return sourceProducts.some(product => !product.retracted && product.pnk?.trim()
+      && product.calculated?.previousMonthGrossUnits !== 0
+      && pendingRows.get(product.productCode)?.has(36));
+  }
 
   function setEditStatus(message) {
     if (!editStatus) return;
@@ -104,6 +115,8 @@ export function initProfitCalculator() {
       if (version !== previewVersion) return;
       if (!Array.isArray(data.products)) throw new Error('Invalid preview response');
       const latest = new Map(data.products.map(product => [product.productCode, product]));
+      const pendingRows = drafts.pendingRows(data.products);
+      if (!exposureAffected(data.products, pendingRows)) previousMonthExposureRon = data.previousMonthExposureRon ?? null;
       const fulfillmentDrafts = new Set(changes.filter(change => Object.hasOwn(change.values, 'fulfillmentSource'))
         .map(change => change.productCode));
       // Retain fresh reference calculations across previews while preserving saved override baselines.
@@ -112,6 +125,11 @@ export function initProfitCalculator() {
         if (!updated) return product;
         const calculated = {...product.calculated,
           ...Object.fromEntries(calculatedReferenceFields.map(field => [field, updated.calculated?.[field] ?? null]))};
+        for (const [row, field] of calculatedImportCosts) {
+          if (!pendingRows.get(product.productCode)?.has(row)) {
+            calculated[field] = updated.calculated?.[field] ?? null;
+          }
+        }
         // Zero replacement rate makes the cost independent of draft fulfillment.
         if (!fulfillmentDrafts.has(product.productCode) || calculated.replacementRate === 0) {
           calculated.replacementCostRon = updated.calculated?.replacementCostRon ?? null;
@@ -121,7 +139,7 @@ export function initProfitCalculator() {
         return {...product, calculated};
       });
       // Updating only result cells preserves the focused input and its selection/caret.
-      tableView?.updateMetrics(data.products);
+      tableView?.updateMetrics(data.products, data.previousMonthExposureRon);
       previewError = false;
       setEditStatus(drafts.hasErrors() ? 'Fix the invalid override inputs before saving.' : 'Unsaved changes. Preview updated.');
     } catch (error) {
@@ -142,7 +160,9 @@ export function initProfitCalculator() {
     invalidatePreview();
     retry.hidden = true;
     const codes = currentCodes();
-    tableView?.updateMetrics(products, drafts.pendingRows(products));
+    const pendingRows = drafts.pendingRows(products);
+    const exposure = exposureAffected(products, pendingRows) ? null : previousMonthExposureRon;
+    tableView?.updateMetrics(products, exposure, pendingRows);
     if (drafts.hasErrors(codes)) {
       setEditStatus('Fix the invalid override inputs before saving.');
       refreshEditingControls();
@@ -162,10 +182,10 @@ export function initProfitCalculator() {
     previewTimer = setTimeout(() => preview(version), 200);
   }
 
-  function renderProducts() {
+  function renderProducts(category = categorySelect?.value) {
     tableView = renderCategoryTable(products, {
-      category: categorySelect?.value,
-      getOverrideValue: (product, field) => drafts.input(product, field), saving,
+      category, vendorGroup: groupSelect.value, previousMonthExposureRon, simplified, saving,
+      getOverrideValue: (product, field) => drafts.input(product, field),
       onOverrideInput(productCode, field, raw) {
         drafts.edit(productCode, field.key, raw);
         schedulePreview();
@@ -263,8 +283,8 @@ export function initProfitCalculator() {
     const vendorGroup = groupSelect.value;
     const category = categorySelect?.value;
     products = [];
-    tableView = renderCategoryTable([], {category: vendorGroup ? category : null});
-    refreshEditingControls();
+    previousMonthExposureRon = null;
+    renderProducts(vendorGroup ? category : null);
     retryAction = loadCategory;
     retry.hidden = true;
     retry.disabled = true;
@@ -280,6 +300,7 @@ export function initProfitCalculator() {
       if (version !== requestVersion) return;
       if (!Array.isArray(data.products)) throw new Error('Invalid category products response');
       products = data.products;
+      previousMonthExposureRon = data.previousMonthExposureRon ?? null;
       drafts.remember(products);
       renderProducts();
       showStatus(data.products.length ? '' : 'No products found for this vendor group and category.');
@@ -308,7 +329,7 @@ export function initProfitCalculator() {
     retry.hidden = true;
     retry.disabled = true;
     if (tableWrap) {
-      renderCategoryTable();
+      renderProducts(null);
       tableWrap.setAttribute('aria-busy', 'true');
     }
     populateSelect(groupSelect, [], 'Loading vendor groups…');
@@ -352,6 +373,14 @@ export function initProfitCalculator() {
     updateUrl();
     loadCategory();
   });
+  if (viewToggle) {
+    viewToggle.disabled = false;
+    viewToggle.addEventListener('click', () => {
+      simplified = !simplified;
+      viewToggle.setAttribute('aria-pressed', String(simplified));
+      tableView?.setSimplified(simplified);
+    });
+  }
   retry.addEventListener('click', () => retryAction());
   reviewButton?.addEventListener('click', showReview);
   revertButton?.addEventListener('click', revertOverrides);

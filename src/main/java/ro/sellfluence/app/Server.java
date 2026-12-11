@@ -31,6 +31,7 @@ import ro.sellfluence.api.ProfitCalculatorOverrides;
 import ro.sellfluence.api.ProfitCalculatorFbeTariffs;
 import ro.sellfluence.api.ProfitCalculatorSettings;
 import ro.sellfluence.api.ProfitCalculatorSharedSettings;
+import ro.sellfluence.api.ProfitCalculatorSimulation;
 import ro.sellfluence.api.WebAuthnServer;
 import ro.sellfluence.apphelper.ACME;
 import ro.sellfluence.apphelper.BackgroundJob;
@@ -1120,6 +1121,8 @@ public class Server {
         app.post("/app/profitCalculatorSettings", ctx -> serveProfitCalculatorSettings(ctx, api, true));
         app.get("/app/profitCalculatorSharedSettings", ctx -> serveProfitCalculatorSharedSettings(ctx, api, false));
         app.post("/app/profitCalculatorSharedSettings", ctx -> serveProfitCalculatorSharedSettings(ctx, api, true));
+        app.get("/app/profitCalculatorSimulation", ctx -> serveProfitCalculatorSimulation(ctx, api, false));
+        app.post("/app/profitCalculatorSimulation", ctx -> serveProfitCalculatorSimulation(ctx, api, true));
         app.get("/app/productPerformanceOptions", ctx -> {
             try {
                 ctx.json(api.getProductPerformanceOptions());
@@ -1582,6 +1585,23 @@ public class Server {
             ctx.status(400).json(Map.of("error", error.getMessage()));
         } catch (SQLException error) {
             logger.log(SEVERE, "Failed to " + (save ? "save" : "load") + " shared Date Calcul settings.", error);
+            ctx.status(500).json(Map.of("error", "Database error"));
+        }
+    }
+
+    static void serveProfitCalculatorSimulation(Context ctx, API api, boolean save) {
+        ctx.header("Cache-Control", "no-store");
+        try {
+            if (save) {
+                api.updateProfitCalculatorSimulation(ProfitCalculatorSimulation.parseChanges(mapper, ctx.body()));
+                ctx.status(204);
+            } else {
+                ctx.contentType("application/json").result(api.getProfitCalculatorSimulation());
+            }
+        } catch (IllegalArgumentException error) {
+            ctx.status(400).json(Map.of("error", error.getMessage()));
+        } catch (SQLException error) {
+            logger.log(SEVERE, "Failed to " + (save ? "save" : "load") + " shared Simulation inputs.", error);
             ctx.status(500).json(Map.of("error", "Database error"));
         }
     }
@@ -3270,6 +3290,7 @@ public class Server {
         if ("gmv-dashboard".equals(page)) return "GMV Dashboard";
         if ("profit-exposure".equals(page)) return "Calc. Expunere & Profit";
         if ("profit-by-category".equals(page)) return "By Category";
+        if ("profit-simulation".equals(page)) return "Simulation";
         if ("profit-fbe-tariffs".equals(page)) return "FBE Tariffs";
         if ("profit-date-calcul".equals(page)) return "Date Calcul";
         if ("db-explorer".equals(page)) {

@@ -9,6 +9,7 @@ import ro.sellfluence.tracking.ImportTrackingReference;
 import java.lang.reflect.Type;
 import java.math.BigDecimal;
 import java.sql.*;
+import java.time.LocalDate;
 import java.util.*;
 
 import static ro.sellfluence.db.StockImportCosts.calculate;
@@ -190,6 +191,43 @@ public final class StockImportTable {
                             fields.get("sellingCompany"), fields.get("orderDate"), fields.get("status"), fields.get("method"),
                             r.getBigDecimal("units"), fields.get("arrivalDate"), r.getString("eta"),
                             r.getBigDecimal("total_ron"), workflow, tracking.get(id), r.getString("planned_month")));
+                }
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    record LotDossier(Document document, long registerPosition, LocalDate plannedMonth,
+                      LocalDate transitEta, boolean arrivalLocked, Set<String> assignedPnks) {}
+
+    /** The costing input must retain the other lines and payments from a matching shipment. */
+    static List<LotDossier> readLotDossiers(Connection c, String group) throws SQLException {
+        var lines = productLines(c, group, null);
+        var transfers = payments(c, group, null);
+        var result = new ArrayList<LotDossier>();
+        try (var s = c.prepareStatement("""
+                SELECT i.id, i.revision, i.fields, i.register_position, i.eta, i.tracking_arrival_locked, s.month,
+                       ARRAY(SELECT DISTINCT scope.pnk FROM stock_category_receipt_scope scope
+                             WHERE scope.import_id = i.id AND scope.vendor_group = i.vendor_group) AS assigned_pnks
+                FROM stock_import i LEFT JOIN stock_category_shipment s ON s.import_id = i.id
+                WHERE i.vendor_group = ? AND i.deleted_at IS NULL
+                """)) {
+            s.setString(1, group);
+            try (var r = s.executeQuery()) {
+                while (r.next()) {
+                    var id = r.getObject("id", UUID.class);
+                    var fields = GSON.<Map<String, String>>fromJson(r.getString("fields"), FIELDS);
+                    var document = new Document(id, r.getLong("revision"), fields, lines.get(id), transfers.get(id),
+                            List.of(), List.of());
+                    var array = r.getArray("assigned_pnks");
+                    Set<String> assigned;
+                    try {
+                        assigned = Set.copyOf(Arrays.asList((String[]) array.getArray()));
+                    } finally {
+                        array.free();
+                    }
+                    result.add(new LotDossier(document, r.getLong("register_position"), r.getObject("month", LocalDate.class),
+                            r.getObject("eta", LocalDate.class), r.getBoolean("tracking_arrival_locked"), assigned));
                 }
             }
         }

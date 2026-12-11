@@ -854,14 +854,17 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     public ProfitCalculatorTable.CategoryData readProfitCalculatorCategoryData(String vendorGroup, String category,
-                                                                              YearMonth previousMonth)
+                                                                              LocalDate asOf)
             throws SQLException {
+        var currentMonth = YearMonth.from(asOf);
+        var previousMonth = currentMonth.minusMonths(1);
         return database.readTX(db -> {
             var products = ProfitCalculatorTable.getCategoryProducts(db, vendorGroup, category, previousMonth);
             return new ProfitCalculatorTable.CategoryData(products, ProfitCalculatorFbeTariffTable.readTariffs(db),
-                    ProfitCalculatorTable.readReturnRates(db, products, previousMonth.plusMonths(1)),
+                    ProfitCalculatorTable.readReturnRates(db, products, currentMonth),
                     ProfitCalculatorSettingsTable.readCategorySettings(db, vendorGroup, previousMonth),
-                    ProfitCalculatorReplacementRateTable.read(db, products));
+                    ProfitCalculatorReplacementRateTable.read(db, products),
+                    ProfitCalculatorStockTable.read(db, vendorGroup, products, asOf));
         });
     }
 
@@ -909,6 +912,32 @@ public class EmagMirrorDB implements ProductPerformanceSource {
             throws SQLException {
         database.writeTX(db -> {
             ProfitCalculatorSettingsTable.saveSharedSettings(db, expectedRevision, turnoverTaxVatRate);
+            return true;
+        });
+    }
+
+    public String readProfitCalculatorSimulation() throws SQLException {
+        return database.readTX(db -> {
+            try (var statement = db.prepareStatement("SELECT inputs FROM profit_calculator_simulation WHERE id = 1");
+                 var row = statement.executeQuery()) {
+                if (!row.next()) throw new SQLException("Shared Simulation inputs are missing.");
+                return row.getString(1);
+            }
+        });
+    }
+
+    public void updateProfitCalculatorSimulation(String changes) throws SQLException {
+        database.writeTX(db -> {
+            // Merge with the latest committed row if another request saved first.
+            db.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            try (var statement = db.prepareStatement("""
+                    UPDATE profit_calculator_simulation
+                    SET inputs = jsonb_strip_nulls(inputs || CAST(? AS jsonb))
+                    WHERE id = 1
+                    """)) {
+                statement.setString(1, changes);
+                if (statement.executeUpdate() != 1) throw new SQLException("Shared Simulation inputs are missing.");
+            }
             return true;
         });
     }

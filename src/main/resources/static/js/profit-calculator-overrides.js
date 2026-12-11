@@ -11,7 +11,7 @@ const fieldsByKey = new Map(overrideFields.map(field => [field.key, field]));
 const dependencies = {
   salePriceRon: [26, 75, 86], commissionRate: [76, 86],
   purchasePriceUsd: [49, 77], transportPriceUsd: [50, 78],
-  usdRonRate: [49, 50, 77, 78], fulfillmentSource: [87, 88]
+  usdRonRate: [], fulfillmentSource: [87, 88]
 };
 
 function normalizeDecimal(value) {
@@ -120,11 +120,21 @@ export class OverrideDrafts {
     return new Map(products.map(product => {
       const entry = this.entries.get(product.productCode);
       const fields = entry ? this.changedFields(entry) : [];
+      const changed = new Set(fields.map(field => field.key));
       const rows = new Set(fields.flatMap(field => dependencies[field.key]));
-      if (product.incomeProfitTax?.trim().toLowerCase() === 'venit'
-          && fields.some(field => field.key === 'salePriceRon')) rows.add(100);
-      if (product.calculated?.replacementRate !== 0
-          && fields.some(field => field.key === 'fulfillmentSource')) rows.add(85);
+      if (changed.has('usdRonRate')) {
+        if (entry.inputs.purchasePriceUsd.trim()) dependencies.purchasePriceUsd.forEach(row => rows.add(row));
+        if (entry.inputs.transportPriceUsd.trim()) dependencies.transportPriceUsd.forEach(row => rows.add(row));
+      }
+      if (rows.has(49) || rows.has(50)) {
+        for (const row of [28, 36, 82]) rows.add(row);
+      }
+      if (rows.has(49) || (rows.has(50) && product.calculated?.stock?.current?.method === 'AIR')) {
+        rows.add(81);
+        rows.add(102);
+      }
+      if (product.incomeProfitTax?.trim().toLowerCase() === 'venit' && changed.has('salePriceRon')) rows.add(100);
+      if (product.calculated?.replacementRate !== 0 && changed.has('fulfillmentSource')) rows.add(85);
       return [product.productCode, rows];
     }));
   }

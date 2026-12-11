@@ -104,7 +104,19 @@ public final class ProfitCalculatorSettingsTable {
                                    BigDecimal accountingCostPerUnitRon, BigDecimal employeeCostPerUnitRon,
                                    BigDecimal miscellaneousCostPerUnitRon, BigDecimal monthlyCapitalRate,
                                    BigDecimal turnoverTaxVatRate, BigDecimal courierCostRon, BigDecimal incomeTaxRate,
-                                   BigDecimal packingCostRon, BigDecimal monthlyInflationRate) {
+                                   BigDecimal packingCostRon, BigDecimal monthlyInflationRate,
+                                   BigDecimal averageDaysPerMonth) {
+        public CategorySettings(BigDecimal vatRate, BigDecimal warehousePreparationCostRon,
+                                BigDecimal geniusEasyboxRate, BigDecimal geniusCostRon,
+                                BigDecimal accountingCostPerUnitRon, BigDecimal employeeCostPerUnitRon,
+                                BigDecimal miscellaneousCostPerUnitRon, BigDecimal monthlyCapitalRate,
+                                BigDecimal turnoverTaxVatRate, BigDecimal courierCostRon, BigDecimal incomeTaxRate,
+                                BigDecimal packingCostRon, BigDecimal monthlyInflationRate) {
+            this(vatRate, warehousePreparationCostRon, geniusEasyboxRate, geniusCostRon, accountingCostPerUnitRon,
+                    employeeCostPerUnitRon, miscellaneousCostPerUnitRon, monthlyCapitalRate, turnoverTaxVatRate,
+                    courierCostRon, incomeTaxRate, packingCostRon, monthlyInflationRate, null);
+        }
+
         public CategorySettings(BigDecimal vatRate, BigDecimal warehousePreparationCostRon,
                                 BigDecimal geniusEasyboxRate, BigDecimal geniusCostRon,
                                 BigDecimal accountingCostPerUnitRon, BigDecimal employeeCostPerUnitRon,
@@ -161,7 +173,8 @@ public final class ProfitCalculatorSettingsTable {
                 costs.accountingCostPerUnitRon(), costs.employeeCostPerUnitRon(), costs.miscellaneousCostPerUnitRon(),
                 data.general().decimal("monthlyCapitalRate"), readSharedSettings(db).turnoverTaxVatRate(),
                 data.generalCosts().decimal("courierCostRon"), data.general().decimal("incomeTaxRate"),
-                data.generalCosts().decimal("packingCostRon"), data.general().decimal("monthlyInflationRate"));
+                data.generalCosts().decimal("packingCostRon"), data.general().decimal("monthlyInflationRate"),
+                data.general().decimal("averageDaysPerMonth"));
     }
 
     static SharedSettings readSharedSettings(Connection db) throws SQLException {

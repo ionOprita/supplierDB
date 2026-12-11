@@ -77,7 +77,7 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
                             surrogate_id INTEGER PRIMARY KEY, id TEXT NOT NULL,
                             vendor_id UUID REFERENCES vendor(id), status INTEGER NOT NULL, date TIMESTAMP,
                             finalization_date TIMESTAMP, modified TIMESTAMP,
-                            cashed_co NUMERIC, cashed_cod NUMERIC, shipping_tax NUMERIC,
+                            cashed_co NUMERIC, cashed_cod NUMERIC, shipping_tax NUMERIC, created TIMESTAMP,
                             UNIQUE (id, vendor_id, status)
                         );
                         CREATE TABLE product_in_order (
@@ -195,6 +195,87 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("2", preview.calculated().parcelPreparationCostRon());
         amount("100", read().products().getFirst().calculated().effectiveSalePriceRon());
         assertEquals(0, read().products().getFirst().overrideRevision());
+    }
+
+    @Test
+    void categoryAndPreviewUseTheSameEstimatedLotAndRecalculateExposure() throws Exception {
+        executeFixture("""
+                INSERT INTO stock_category (vendor_group, sheet_id, title, position, source)
+                VALUES ('S', 1, 'Trimmers', 1, '{
+                    "firstMonth":"2026-11", "lastMonth":"2026-12", "startAfterDays":0, "delayDays":0,
+                    "marketUnits":{"2026-11":1000,"2026-12":1000},
+                    "products":[{"name":"S. 2 - Active","company":"Company S","pnk":"ACTIVE","withdrawn":false,
+                                 "months":{"2026-11":{"openingStock":120,"imports":40}}}]
+                }');
+                INSERT INTO stock_category_observation
+                    (vendor_group, sheet_id, pnk, month, revision, observed_by, forecast_override, forecast_by, forecast_at)
+                VALUES ('S', 1, 'ACTIVE', '2026-11-01', 1, 'fixture', 128, 'fixture', CURRENT_TIMESTAMP);
+
+                INSERT INTO stock_import (id, vendor_group, revision, fields) VALUES
+                    ('10000000-0000-0000-0000-000000000001', 'S', 1,
+                     '{"reference":"1","method":"SEA","orderDate":"2026-09-01","arrivalDate":"2026-10-01","status":"Livrat"}'),
+                    ('10000000-0000-0000-0000-000000000002', 'S', 1,
+                     '{"reference":"2","method":"AIR","orderDate":"2026-09-05","shipDate":"2026-09-30",
+                       "arrivalDate":"2026-10-10","status":"Livrat","purchaseRate":"5","freightRate":"3",
+                       "freightUsd":"100","vatRate":"0.20","costConvention":"sheet"}'),
+                    ('10000000-0000-0000-0000-000000000003', 'S', 1,
+                     '{"reference":"3","method":"SEA","orderDate":"2026-10-01","arrivalDate":"2026-11-10","status":"Livrat"}');
+                INSERT INTO stock_import_line
+                    (import_id, position, product_code, pnk, quantity, unit_usd,
+                     pieces_per_carton, kg_per_carton, m3_per_carton, duty_rate) VALUES
+                    ('10000000-0000-0000-0000-000000000001', 1, 'active', 'ACTIVE', 70, NULL, NULL, NULL, NULL, NULL),
+                    ('10000000-0000-0000-0000-000000000002', 1, 'active', 'ACTIVE', 90, 2, 10, 5, 0.05, 0.10),
+                    ('10000000-0000-0000-0000-000000000002', 2, NULL, 'SIBLING', 10, 2, 10, 5, 0.05, 0.10),
+                    ('10000000-0000-0000-0000-000000000003', 1, NULL, 'ACTIVE', 40, NULL, NULL, NULL, NULL, NULL);
+                INSERT INTO emag_order (surrogate_id, id, vendor_id, status, date) VALUES
+                    (6, 'future', '00000000-0000-0000-0000-000000000001', 4, '2026-11-17 00:00:00');
+                INSERT INTO product_in_order (id, emag_order_surrogate_id, part_number_key, quantity)
+                VALUES (1, 6, 'ACTIVE', 400);
+                UPDATE profit_calculator_general_settings
+                SET monthly_capital_rate = 0.10, average_days_per_month = 10 WHERE vendor_group = 'S';
+                """);
+
+        // Of the 60 units in stock, the newest shipment accounts for 40 and the current lot for 20.
+        var response = read();
+        var loaded = response.products().getFirst().calculated();
+        var lot = loaded.stock();
+        assertEquals("1", lot.previous().reference());
+        assertEquals("2", lot.current().reference());
+        assertEquals("AIR", lot.current().method());
+        assertEquals("3", lot.next().reference());
+        amount("90", lot.current().quantity());
+        amount("40", lot.next().quantity());
+        amount("20", lot.remainingUnits());
+        amount("10", lot.transitDays());
+        amount("37", lot.daysSinceDelivery());
+        amount("6", lot.nextDaysSinceDelivery());
+        amount("10", lot.daysUntilDepletion());
+        amount("23.5", lot.averageDaysInStock());
+        assertEquals(7L, loaded.previousMonthGrossUnits());
+        amount("10", loaded.purchaseCostRon());
+        amount("3", loaded.transportCostRon());
+        amount("2.86", loaded.importVatCostRon());
+        amount("1.3", loaded.customsDutyCostRon());
+        assertEquals(1.30, loaded.transitFinancingCostRon().doubleValue(), 1e-12);
+        amount("17.16", loaded.exposurePerUnitRon());
+        amount("120.12", loaded.previousMonthExposureRon());
+        amount("120.12", response.previousMonthExposureRon());
+        assertNull(response.products().getLast().calculated().stock());
+
+        var request = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
+                new OverrideChange("active", 0, Map.of("purchasePriceUsd", "3", "usdRonRate", "6"))));
+        var preview = preview(request);
+        var revised = preview.products().getFirst().calculated();
+        assertEquals(lot, revised.stock());
+        amount("18", revised.purchaseCostRon());
+        amount("3", revised.transportCostRon());
+        amount("2.86", revised.importVatCostRon());
+        amount("1.3", revised.customsDutyCostRon());
+        assertEquals(2.10, revised.transitFinancingCostRon().doubleValue(), 1e-12);
+        amount("25.16", revised.exposurePerUnitRon());
+        amount("176.12", revised.previousMonthExposureRon());
+        amount("176.12", preview.previousMonthExposureRon());
+        amount("120.12", read().previousMonthExposureRon());
     }
 
     @Test

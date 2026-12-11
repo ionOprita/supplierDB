@@ -3,6 +3,8 @@ package ro.sellfluence.api;
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.ProfitCalculatorFbeTariffTable.Tariff;
 import ro.sellfluence.db.ProfitCalculatorSettingsTable.CategorySettings;
+import ro.sellfluence.db.ProfitCalculatorStockTable.Lot;
+import ro.sellfluence.db.ProfitCalculatorStockTable.ProductStock;
 import ro.sellfluence.db.ProfitCalculatorTable.CategoryData;
 import ro.sellfluence.db.ProfitCalculatorTable.CategoryProduct;
 import ro.sellfluence.db.ProfitCalculatorTable.OverrideChange;
@@ -11,9 +13,11 @@ import ro.sellfluence.db.ProfitCalculatorTable.ReturnRates;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -65,7 +69,8 @@ class ProfitCalculatorCategoryTest {
         assertNull(response.products().getLast().pnk());
         var mapper = new ObjectMapper();
         var json = mapper.readTree(mapper.writeValueAsString(response));
-        assertEquals(3, json.size());
+        assertEquals(4, json.size());
+        assertTrue(json.get("previousMonthExposureRon").isNull());
         assertEquals(11, json.get("products").get(0).size());
         assertTrue(json.get("products").get(0).get("emagSalePriceRon").isNull());
         assertTrue(json.get("products").get(0).get("incomeProfitTax").isNull());
@@ -448,6 +453,69 @@ class ProfitCalculatorCategoryTest {
                                                              BigDecimal courier, BigDecimal incomeTax) {
         return new CategorySettings(new BigDecimal("0.09"), null, null, null, null, null, null,
                 capital, sharedVat, courier, incomeTax);
+    }
+
+    @Test
+    void valuesExposureAndCompoundingFromEstimatedLotCostsAndKeepsTheLotDuringPreviews() {
+        var current = stockLot("AIR", new BigDecimal("4"));
+        var data = stockCategory(current, List.of(stockProduct("selling", 7L), stockProduct("no-sales", 0L)));
+        var response = ProfitCalculatorCategory.create("S", "Trimmers", data);
+        var calculated = response.products().get(1).calculated();
+        assertEquals(current.id(), calculated.stock().current().id());
+        assertEquals(new BigDecimal("30"), calculated.exposurePerUnitRon());
+        assertEquals(new BigDecimal("210"), calculated.previousMonthExposureRon());
+        assertEquals(new BigDecimal("210"), response.previousMonthExposureRon());
+        assertEquals(2.4, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
+        assertEquals(3, calculated.postDeliveryFinancingCostRon().doubleValue(), 1e-12);
+        assertEquals(0.4824, calculated.inflationCostRon().doubleValue(), 1e-12);
+
+        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
+                new OverrideChange("selling", 0, Map.of("purchasePriceUsd", "0", "usdRonRate", "4.5"))));
+        var revised = preview.products().get(1).calculated();
+        assertEquals(current.id(), revised.stock().current().id());
+        assertEquals(new BigDecimal("4"), revised.transportCostRon());
+        assertEquals(new BigDecimal("5"), revised.importVatCostRon());
+        assertEquals(new BigDecimal("1"), revised.customsDutyCostRon());
+        assertEquals(0, new BigDecimal("70").compareTo(preview.previousMonthExposureRon()));
+
+        var partial = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
+                new OverrideChange("selling", 0, Map.of("purchasePriceUsd", "3"))));
+        assertNull(partial.products().get(1).calculated().purchaseCostRon());
+        assertNull(partial.previousMonthExposureRon());
+        var rateOnly = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
+                new OverrideChange("selling", 0, Map.of("usdRonRate", "4.5"))));
+        assertEquals(response.previousMonthExposureRon(), rateOnly.previousMonthExposureRon());
+    }
+
+    @Test
+    void nonAirTransitUsesPurchaseOnlyAndSummaryRequiresKnownSalesAndExposure() {
+        var data = stockCategory(stockLot("SEA", null), List.of(stockProduct("selling", 7L)));
+        var response = ProfitCalculatorCategory.create("S", "Trimmers", data);
+        var calculated = response.products().getFirst().calculated();
+        assertNull(response.previousMonthExposureRon());
+        assertNull(calculated.postDeliveryFinancingCostRon());
+        assertEquals(2, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
+        assertEquals(0.402, calculated.inflationCostRon().doubleValue(), 1e-12);
+
+        var unknownUnits = stockCategory(stockLot("AIR", BigDecimal.ONE), List.of(stockProduct("selling", null)));
+        assertNull(ProfitCalculatorCategory.create("S", "Trimmers", unknownUnits).previousMonthExposureRon());
+    }
+
+    private static CategoryProduct stockProduct(String code, Long units) {
+        return new CategoryProduct(code, code, code, false, null, null, null, null, null, 0, null, units);
+    }
+
+    private static Lot stockLot(String method, BigDecimal freight) {
+        return new Lot(UUID.randomUUID(), "72A", method, LocalDate.of(2026, 11, 1), new BigDecimal("30"),
+                new BigDecimal("200"), new BigDecimal("20"), freight, new BigDecimal("5"), BigDecimal.ONE);
+    }
+
+    private static CategoryData stockCategory(Lot lot, List<CategoryProduct> products) {
+        var thirty = new BigDecimal("30");
+        var stock = new ProductStock(null, lot, null, thirty, thirty, thirty, BigDecimal.TEN, null);
+        var settings = new CategorySettings(null, null, null, null, null, null, null,
+                new BigDecimal("0.10"), null, null, null, null, new BigDecimal("0.01"), thirty);
+        return new CategoryData(products, List.of(), Map.of(), settings, Map.of(), Map.of("selling", stock));
     }
 
     @Test

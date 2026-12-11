@@ -125,23 +125,35 @@ public final class StockImportCosts {
     }
 
     static Calculation calculate(Document d, String finalizedBy, String finalizedAt) {
+        return calculate(d, finalizedBy, finalizedAt, false);
+    }
+
+    static Calculation calculateForProfit(Document d) {
+        return calculate(d, null, null, true);
+    }
+
+    private static Calculation calculate(Document d, String finalizedBy, String finalizedAt, boolean strictCosts) {
         var fields = snapshot(d).fields();
-        boolean workbook = "sheet".equals(fields.get("costConvention"));
+        boolean workbook = !strictCosts && "sheet".equals(fields.get("costConvention"));
         var totals = new LinkedHashMap<String,BigDecimal>();
         var lines = new ArrayList<Map<String,BigDecimal>>();
         var warnings = new LinkedHashSet<String>();
         var purchasePaidRon = payment(d.transfers(), "purchase", false);
         var purchasePaidUsd = payment(d.transfers(), "purchase", true);
         var rate = first(over(purchasePaidRon, purchasePaidUsd), decimal(fields, "purchaseRate"));
+        if (strictCosts && rate != null && rate.signum() <= 0) rate = null;
         var freightPaidRon = payment(d.transfers(), "freight", false);
         var freightPaidUsd = payment(d.transfers(), "freight", true);
         var freightRate = first(over(freightPaidRon, freightPaidUsd), decimal(fields, "freightRate"));
+        if (strictCosts && freightRate != null && freightRate.signum() <= 0) freightRate = null;
         var invoiceUsd = decimal(fields, "freightUsd");
         var invoiceRon = decimal(fields, "freightRon");
         // Invoice totals govern balances. In a workbook with no separate invoice amount the transfer is the bill.
         boolean separateInvoice = invoiceUsd != null || invoiceRon != null;
         var billedFreightUsd = separateInvoice ? first(invoiceUsd, over(invoiceRon, freightRate)) : freightPaidUsd;
-        var billedFreightRon = separateInvoice ? first(invoiceRon, times(invoiceUsd, freightRate)) : freightPaidRon;
+        var convertedFreightInvoice = strictCosts && invoiceUsd != null && invoiceUsd.signum() == 0
+                ? ZERO : times(invoiceUsd, freightRate);
+        var billedFreightRon = separateInvoice ? first(invoiceRon, convertedFreightInvoice) : freightPaidRon;
         var freight = first(freightPaidRon, billedFreightRon);
         boolean missingFreight = freight == null;
         if (workbook && missingFreight) freight = ZERO;  // SUM of an empty source payment block.
@@ -180,11 +192,13 @@ public final class StockImportCosts {
             var row = lines.get(i);
             var line = d.lines().get(i);
             var share = basis == null ? null : over(row.get(basis), basisTotal);
-            var freightUnit = over(times(freight, share), line.quantity());
-            var base = plus(row.get("purchaseUnitRon"), first(freightUnit, ZERO));
+            var freightUnit = strictCosts && freight != null && freight.signum() == 0 ? ZERO
+                    : over(times(freight, share), line.quantity());
+            var base = plus(row.get("purchaseUnitRon"), strictCosts ? freightUnit : first(freightUnit, ZERO));
             if (!workbook && freight == null) base = null;
             var dutyRate = workbook ? first(line.dutyRate(), ZERO) : line.dutyRate();
-            var dutyUnit = dutyPaid != null && dutyPaid.signum() == 0 ? ZERO
+            var knownDuty = strictCosts ? first(dutyPaid, dutyRate) : dutyPaid;
+            var dutyUnit = knownDuty != null && knownDuty.signum() == 0 ? ZERO
                     : times(base, dutyPaid == null ? dutyRate : dutyRatio);
             if (workbook && (row.get("purchaseUnitRon") == null || row.get("purchaseUnitRon").signum() == 0))
                 dutyUnit = null;
@@ -201,7 +215,8 @@ public final class StockImportCosts {
         for (int i = 0; i < lines.size(); i++) {
             var row = lines.get(i);
             var beforeVat = row.get("beforeVatUnitRon");
-            var vatUnit = vatPaid != null && vatPaid.signum() == 0 ? ZERO : times(beforeVat, vatRatio);
+            var knownVat = strictCosts ? first(vatPaid, vatRate) : vatPaid;
+            var vatUnit = knownVat != null && knownVat.signum() == 0 ? ZERO : times(beforeVat, vatRatio);
             put(row, "vatUnitRon", vatUnit);
             put(row, "landedUnitRon", plus(beforeVat, vatUnit));
         }
