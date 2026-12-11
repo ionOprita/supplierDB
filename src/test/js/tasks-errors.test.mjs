@@ -106,6 +106,21 @@ async function withDocument(callback) {
   }
 }
 
+test('only the market import task links its results for read-only users', async () => {
+  await withDocument(({elements}) => {
+    const name = 'Importă rapoartele de piață eMAG';
+    const url = '/private/tasks/market-reports';
+    renderTasksBody(elements.tasksBody, toTaskRows([{name}, {name: 'other'}]), {
+      canRunTasks: false, resultsUrl: task => task === name ? url : null
+    });
+    const row = elements.tasksBody.rows.find(tr => tr.cells[1].textContent.startsWith(name));
+    const link = row.cells[1].children.find(node => node.tag === 'a');
+    assert.equal(link.href, url);
+    assert.equal(link.textContent, 'Rezultate');
+    assert.equal(elements.tasksBody.rows.find(tr => tr !== row).cells[1].children.length, 0);
+  });
+});
+
 test('only long errors become accessible previews, including Unicode and literal markup', async () => {
   await withDocument(({elements}) => {
     const errors = ['', 'x'.repeat(59), 'x'.repeat(60), 'x'.repeat(61), '😀'.repeat(61),

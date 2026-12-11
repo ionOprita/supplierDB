@@ -16,6 +16,8 @@ import ro.sellfluence.support.Logs;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.security.GeneralSecurityException;
+import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.logging.Logger;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static java.util.logging.Level.INFO;
@@ -149,6 +152,59 @@ public class DriveAPI {
     }
 
     public record FileResult(String name, String fileId) {
+    }
+
+    public record FolderSpreadsheet(String fileId, String name, String folderPath, Instant modifiedTime) {}
+
+    /** Lists native workbooks under one visible folder, following its actual child folders. */
+    public List<FolderSpreadsheet> listSpreadsheets(String rootId, Predicate<String> includeFolder) throws IOException {
+        var files = setupDriveService().files();
+        var root = files.get(rootId).setSupportsAllDrives(true).setFields("id,name,mimeType,trashed,driveId").execute();
+        String folderType = "application/vnd.google-apps.folder";
+        String sheetType = "application/vnd.google-apps.spreadsheet";
+        if (Boolean.TRUE.equals(root.getTrashed()) || !folderType.equals(root.getMimeType())) {
+            throw new IOException("The report folder is unavailable: " + rootId);
+        }
+        record Folder(String id, String path) {}
+        var pending = new ArrayDeque<Folder>();
+        var visited = new HashSet<String>();
+        var result = new ArrayList<FolderSpreadsheet>();
+        pending.add(new Folder(rootId, root.getName()));
+        while (!pending.isEmpty()) {
+            var folder = pending.removeFirst();
+            if (!visited.add(folder.id())) continue;
+            String pageToken = null;
+            do {
+                GoogleApiCancellation.check();
+                var list = files.list().setQ("'" + folder.id() + "' in parents and trashed = false"
+                                + " and (mimeType = '" + folderType + "' or mimeType = '" + sheetType + "')")
+                        .setSupportsAllDrives(true).setIncludeItemsFromAllDrives(true)
+                        .setFields("nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime)")
+                        .setPageSize(1000).setPageToken(pageToken);
+                if (root.getDriveId() != null) list.setCorpora("drive").setDriveId(root.getDriveId());
+                var response = list.execute();
+                if (Boolean.TRUE.equals(response.getIncompleteSearch())) {
+                    throw new IOException("Incomplete report folder listing: " + folder.path());
+                }
+                for (var file : response.getFiles()) {
+                    if (folderType.equals(file.getMimeType())) {
+                        if (includeFolder.test(file.getName())) {
+                            pending.add(new Folder(file.getId(), folder.path() + "/" + file.getName()));
+                        }
+                    } else if (sheetType.equals(file.getMimeType())) {
+                        result.add(new FolderSpreadsheet(file.getId(), file.getName(), folder.path(),
+                                Instant.ofEpochMilli(file.getModifiedTime().getValue())));
+                    }
+                }
+                pageToken = response.getNextPageToken();
+            } while (pageToken != null);
+        }
+        return List.copyOf(result);
+    }
+
+    public Instant getModifiedTime(String fileId) throws IOException {
+        var file = setupDriveService().files().get(fileId).setSupportsAllDrives(true).setFields("modifiedTime").execute();
+        return Instant.ofEpochMilli(file.getModifiedTime().getValue());
     }
 
     /**

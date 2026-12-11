@@ -1,3 +1,4 @@
+@import ro.sellfluence.app.ImportEmagMarketReports
 @param String userName
 @param String userRole
 @param String pageTitle
@@ -42,7 +43,7 @@
   <p id="taskSchedulerStatus" class="task-status-message task-scheduler-status" role="status" aria-live="polite"></p>
   <p id="taskActionStatus" class="task-status-message task-action-status" role="status" aria-live="polite"></p>
   <div class="wrap">
-    <table id="tasksTable" data-can-run="${userRole.equals("admin")}">
+    <table id="tasksTable" data-can-run="${userRole.equals("admin")}" data-market-import="${ImportEmagMarketReports.TASK_NAME}">
       <thead id="tasksHead"></thead>
       <tbody id="tasksBody"></tbody>
     </table>

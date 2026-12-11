@@ -594,7 +594,7 @@ class BackgroundJobTest {
     @Test
     void allGoogleApiTasksAcceptIndividualStopRequestsWhileQueued() {
         var definitions = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW));
-        assertEquals(7, definitions.size());
+        assertEquals(8, definitions.size());
         var executor = new HoldingExecutor();
         var store = new FakeTaskStore();
         var job = new BackgroundJob(store, executor, clockAt(NOW), definitions);
@@ -616,10 +616,19 @@ class BackgroundJobTest {
     @Test
     void googleApiStopsRetryAfterAnHourWithTheExistingSchedulingWindows() {
         var definitions = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW));
+        var scheduled = definitions.stream().filter(definition ->
+                !definition.name().equals(ro.sellfluence.app.ImportEmagMarketReports.TASK_NAME)).toList();
         assertEquals(List.of(24L, 1L, 1L, 1L, 24L, 1L, 1L),
-                definitions.stream().map(definition -> definition.interval().toHours()).toList());
+                scheduled.stream().map(definition -> definition.interval().toHours()).toList());
         var earlyStart = NOW.withHour(5);
-        for (var definition : definitions) {
+        var manualImport = definitions.getLast();
+        assertEquals(ro.sellfluence.app.ImportEmagMarketReports.TASK_NAME, manualImport.name());
+        var executor = new HoldingExecutor();
+        new BackgroundJob(new FakeTaskStore(), executor, clockAt(earlyStart), List.of(manualImport)).performWork();
+        assertEquals(0, executor.queuedCount());
+        assertEligibleAt(manualImport, completedAttempt(manualImport.name(), earlyStart.minusWeeks(2),
+                earlyStart.minusWeeks(2).plusMinutes(1), ""), earlyStart, false);
+        for (var definition : scheduled) {
             assertEquals(Duration.ofHours(1), definition.failureRetryInterval());
             var stopped = completedAttempt(definition.name(), earlyStart, earlyStart.plusMinutes(5),
                     "Stopped on request.");
@@ -634,7 +643,7 @@ class BackgroundJobTest {
         assertEligibleAt(reviewsTransfer, stoppedReviewsTransfer, morningStart.plusHours(1), false);
         assertEligibleAt(reviewsTransfer, stoppedReviewsTransfer, morningStart.plusDays(1).withHour(0), true);
 
-        var employeeTransfer = definitions.getLast();
+        var employeeTransfer = scheduled.getLast();
         var stoppedEmployeeTransfer = completedAttempt(employeeTransfer.name(), morningStart, morningStart.plusMinutes(5),
                 "Stopped on request.");
         assertEligibleAt(employeeTransfer, stoppedEmployeeTransfer, morningStart.plusHours(1), false);

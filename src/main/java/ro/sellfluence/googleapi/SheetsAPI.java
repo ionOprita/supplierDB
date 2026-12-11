@@ -238,7 +238,10 @@ public class SheetsAPI {
     }
 
     /** Grid bounds for read-only importers; retrieving metadata never changes the spreadsheet. */
-    public record SheetGrid(int sheetId, String title, int rows, int columns) {
+    public record SheetGrid(int sheetId, String title, int rows, int columns, boolean hidden) {
+        public SheetGrid(int sheetId, String title, int rows, int columns) {
+            this(sheetId, title, rows, columns, false);
+        }
     }
 
     public List<SheetGrid> getSheetGrids() {
@@ -254,7 +257,7 @@ public class SheetsAPI {
 
     private Sheets.Spreadsheets.Get gridMetadataRequest() throws IOException {
         return getSheetsService().spreadsheets().get(spreadSheetId)
-                .setFields("sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))");
+                .setFields("sheets(properties(sheetId,title,hidden,gridProperties(rowCount,columnCount)))");
     }
 
     private static List<SheetGrid> sheetGrids(Spreadsheet response) {
@@ -266,7 +269,8 @@ public class SheetsAPI {
             if (p == null || p.getSheetId() == null || p.getTitle() == null) continue;
             var grid = p.getGridProperties();
             if (grid != null && grid.getRowCount() != null && grid.getColumnCount() != null) {
-                result.add(new SheetGrid(p.getSheetId(), p.getTitle(), grid.getRowCount(), grid.getColumnCount()));
+                result.add(new SheetGrid(p.getSheetId(), p.getTitle(), grid.getRowCount(), grid.getColumnCount(),
+                        Boolean.TRUE.equals(p.getHidden())));
             }
         }
         return List.copyOf(result);

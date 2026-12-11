@@ -1,6 +1,7 @@
 package ro.sellfluence.apphelper;
 
 import org.jspecify.annotations.Nullable;
+import ro.sellfluence.app.ImportEmagMarketReports;
 import ro.sellfluence.app.ImportProfitCalculatorReplacementRates;
 import ro.sellfluence.app.PopulateDateComenziFromDB;
 import ro.sellfluence.app.PopulateStornoAndReturns;
@@ -327,7 +328,9 @@ public class BackgroundJob {
                 googleApiTask("Transfer to order and GMV sheets for 2026", executeHourly, runAlways,
                         checkpoint -> new PopulateDateComenziFromDB(2026).updateSpreadsheets(db, checkpoint)),
                 googleApiTask("Transfer to employee sheet", executeHourly, runOnlyOutOfOfficeHours,
-                        checkpoint -> UpdateEmployeeSheetsFromDB.updateSheets(db, checkpoint))
+                        checkpoint -> UpdateEmployeeSheetsFromDB.updateSheets(db, checkpoint)),
+                googleApiTask(ImportEmagMarketReports.TASK_NAME, executeDaily, _ -> false,
+                        checkpoint -> ImportEmagMarketReports.refresh(db, checkpoint))
         );
     }
 

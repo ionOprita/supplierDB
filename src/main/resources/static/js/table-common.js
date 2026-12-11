@@ -605,6 +605,14 @@ export function renderTasksBody(tbodyEl, rows, options = {}) {
 
     const tdName = document.createElement('td');
     tdName.textContent = row.name;
+    const resultsUrl = options.resultsUrl?.(row.name);
+    if (resultsUrl) {
+      const link = document.createElement('a');
+      link.href = resultsUrl;
+      link.textContent = 'Rezultate';
+      tdName.appendChild(document.createElement('br'));
+      tdName.appendChild(link);
+    }
     tr.appendChild(tdName);
     const tdStatus = document.createElement('td');
     if (isStopping) {
@@ -897,6 +905,7 @@ export function initTaskTable(cfg) {
       onRun: runTask,
       onSetPaused: setTaskPaused,
       onStop: stopTask,
+      resultsUrl: cfg.resultsUrl,
       onViewError: cfg.onViewError
     });
     if (sortColumnIndex != null) sortTaskTableBody(BODY, sortColumnIndex, sortDirection);

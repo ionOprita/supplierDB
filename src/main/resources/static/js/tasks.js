@@ -155,6 +155,7 @@ if (tasksTable) {
     resumeAllButtonId: 'resumeAllBtn',
     resumeAllUrl: '/admin/tasks/resume-all',
     canRunTasks: tasksTable.dataset.canRun === 'true',
+    resultsUrl: name => name === tasksTable.dataset.marketImport ? '/private/tasks/market-reports' : null,
     runUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/run`,
     pauseUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/pause`,
     resumeUrlBuilder: (taskName) => `/admin/tasks/${encodeURIComponent(taskName)}/resume`,

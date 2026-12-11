@@ -23,6 +23,28 @@ import static org.junit.jupiter.api.Assertions.*;
 class DriveAPIFileLookupTest {
     private static final String NAME = "S. Stocuri";
 
+    @Test void listsPaginatedReportSubfoldersAndOmitsTemplates() throws IOException {
+        var drive = new MockDrive();
+        String folder = "application/vnd.google-apps.folder";
+        String sheet = "application/vnd.google-apps.spreadsheet";
+        drive.page(Map.of("id", "root-id", "name", "Rapoarte", "mimeType", folder, "driveId", "shared"));
+        drive.page(Map.of("files", List.of(Map.of("id", "model", "name", "Model", "mimeType", folder)),
+                "nextPageToken", "page-2"));
+        drive.page(Map.of("files", List.of(Map.of("id", "update", "name", "Update", "mimeType", folder))));
+        drive.page(Map.of("files", List.of(Map.of("id", "book", "name", "9. Covoare", "mimeType", sheet,
+                "modifiedTime", "2026-03-01T10:00:00Z"))));
+        assertEquals(List.of(new DriveAPI.FolderSpreadsheet("book", "9. Covoare", "Rapoarte/Update",
+                java.time.Instant.parse("2026-03-01T10:00:00Z"))),
+                drive.api.listSpreadsheets("root-id", name -> !name.equals("Model")));
+        assertEquals("/drive/v3/files/root-id", drive.requests.getFirst().getPath());
+        assertTrue(parameter(drive.requests.get(1), "q").contains("'root-id' in parents"));
+        assertEquals("shared", parameter(drive.requests.get(1), "driveId"));
+        assertEquals("drive", parameter(drive.requests.get(1), "corpora"));
+        assertEquals("page-2", parameter(drive.requests.get(2), "pageToken"));
+        assertTrue(parameter(drive.requests.getLast(), "q").contains("'update' in parents"));
+        assertEquals(4, drive.requests.size());
+    }
+
     @Test void lookupCountsExactNonTrashedFilesAcrossTypesAndPages() throws IOException {
         String name = "O'Brien\\Stocuri";
         var drive = new MockDrive();
@@ -102,7 +124,7 @@ class DriveAPIFileLookupTest {
         @Override public LowLevelHttpRequest buildRequest(String method, String url) {
             assertEquals("GET", method);
             var uri = URI.create(url);
-            assertEquals("/drive/v3/files", uri.getPath());
+            assertTrue(uri.getPath().equals("/drive/v3/files") || uri.getPath().equals("/drive/v3/files/root-id"));
             requests.add(uri);
             return new MockLowLevelHttpRequest(url) {
                 @Override public LowLevelHttpResponse execute() {

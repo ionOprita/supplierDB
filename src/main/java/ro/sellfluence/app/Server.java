@@ -42,6 +42,7 @@ import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.EmployeeDataTable.EmployeeColumn;
 import ro.sellfluence.db.EmployeeDataTable.EmployeeInfo;
 import ro.sellfluence.db.GMVDashboardTable.UnsupportedCurrencyException;
+import ro.sellfluence.db.MikiReports;
 import ro.sellfluence.db.PassKey;
 import ro.sellfluence.db.PassKey.User;
 import ro.sellfluence.db.ProductTable.ProductInfo;
@@ -81,6 +82,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -373,6 +375,19 @@ public class Server {
         app.get("/private/products", ctx -> renderProductsPage(ctx, mirrorDB));
         app.get("/private/gmv", ctx -> renderGMVPage(ctx, mirrorDB));
         app.get("/private/employees", ctx -> renderEmployeesPage(ctx, mirrorDB));
+        app.get("/private/rapoarte-miki", ctx -> renderMikiReports(ctx, mirrorDB));
+        app.get("/private/tasks/market-reports", ctx -> {
+            var currentUser = resolveCurrentUser(ctx);
+            if (currentUser == null) return;
+            int pageSize = 25;
+            int page = ctx.queryParamAsClass("page", Integer.class)
+                    .check(n -> n > 0 && n < Integer.MAX_VALUE / pageSize, "Invalid page").getOrDefault(1);
+            ctx.header("Cache-Control", "no-store");
+            ctx.render("tasks/market-reports.jte", Map.of(
+                    "userName", currentUser.username(), "userRole", currentUser.role().name(),
+                    "pageTitle", "Rezultate import rapoarte de piață eMAG", "page", page,
+                    "report", mirrorDB.marketReportDiagnostics((page - 1) * pageSize, pageSize)));
+        });
         app.post("/private/employees/save", ctx -> saveEmployeeTableChanges(ctx, mirrorDB));
         app.get("/private/categories", ctx -> renderCategoriesPage(ctx, mirrorDB));
         app.post("/private/categories/save", ctx -> saveCategoryTableChanges(ctx, mirrorDB));
@@ -2731,6 +2746,101 @@ public class Server {
 
     private static void redirectWithBrandMessage(Context ctx, String parameter, String message) {
         ctx.redirect("/admin/db-explorer/brands?" + parameter + "=" + URLEncoder.encode(message, StandardCharsets.UTF_8));
+    }
+
+    private static void renderMikiReports(Context ctx, EmagMirrorDB mirrorDB) {
+        var currentUser = resolveCurrentUser(ctx);
+        if (currentUser == null || currentUser.role() == nobody) return;
+        ctx.header("Cache-Control", "no-store");
+
+        String query = Objects.toString(ctx.queryParam("q"), "").strip();
+        String productQuery = Objects.toString(ctx.queryParam("product"), "").strip();
+        List<MikiReports.WorkbookOption> workbooks = List.of();
+        MikiReports.Report report = null;
+        String errorMessage = null;
+        try {
+            if (query.length() > 150 || productQuery.length() > 150) {
+                throw new IllegalArgumentException("Căutarea poate avea cel mult 150 de caractere.");
+            }
+            workbooks = mirrorDB.mikiReportCatalog("");
+            String file = ctx.queryParam("file");
+            if (file != null && !file.isBlank()) {
+                if (!file.matches("[A-Za-z0-9_-]{1,200}")) {
+                    throw new IllegalArgumentException("Identificator de raport invalid.");
+                }
+                Integer sheet = mikiNumber(ctx.queryParam("sheet"), "Foaie invalidă.");
+                String yearSelection = ctx.queryParam("year");
+                Integer year = "all".equals(yearSelection) ? null : mikiNumber(yearSelection, "An invalid.");
+                Integer page = mikiNumber(ctx.queryParam("page"), "Pagină invalidă.");
+                report = mirrorDB.mikiReport(file, sheet, year, productQuery, page == null ? 1 : page);
+                if (workbooks.stream().noneMatch(option -> option.fileId().equals(file))) {
+                    var withSelected = new ArrayList<>(workbooks);
+                    withSelected.addFirst(report.workbook());
+                    workbooks = withSelected;
+                }
+            }
+        } catch (MikiReports.NotFound missing) {
+            ctx.status(404);
+            errorMessage = "Raportul sau foaia nu a fost găsită.";
+        } catch (IllegalArgumentException invalid) {
+            ctx.status(400);
+            errorMessage = invalid.getMessage();
+        } catch (SQLException failure) {
+            logger.log(SEVERE, "Failed to load Miki market reports", failure);
+            ctx.status(500);
+            errorMessage = "Rapoartele nu au putut fi încărcate. Încearcă din nou.";
+        }
+
+        var sheetLinks = new HashMap<Integer, String>();
+        String previousPageUrl = null;
+        String nextPageUrl = null;
+        if (report != null) {
+            String file = report.workbook().fileId();
+            int sheet = report.selectedSheet().sourceSheetId();
+            for (var option : report.sheets()) {
+                sheetLinks.put(option.sourceSheetId(),
+                        mikiReportUrl(file, option.sourceSheetId(), null, query, productQuery, 1));
+            }
+            if (report.page() > 1) {
+                previousPageUrl = mikiReportUrl(file, sheet, report.selectedYear(), query, productQuery, report.page() - 1);
+            }
+            if (report.page() < report.totalPages()) {
+                nextPageUrl = mikiReportUrl(file, sheet, report.selectedYear(), query, productQuery, report.page() + 1);
+            }
+        }
+
+        var model = new HashMap<String, Object>();
+        model.put("userName", currentUser.username());
+        model.put("userRole", currentUser.role().name());
+        model.put("pageTitle", "Rapoarte Miki");
+        model.put("workbooks", workbooks);
+        model.put("query", query);
+        model.put("productQuery", productQuery);
+        model.put("report", report);
+        model.put("errorMessage", errorMessage);
+        model.put("sheetLinks", sheetLinks);
+        model.put("previousPageUrl", previousPageUrl);
+        model.put("nextPageUrl", nextPageUrl);
+        ctx.render("rapoarte-miki.jte", model);
+    }
+
+    private static Integer mikiNumber(String value, String message) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            return Integer.valueOf(value);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private static String mikiReportUrl(String file, int sheet, Integer year, String query, String productQuery, int page) {
+        var url = new StringBuilder("/private/rapoarte-miki?file=")
+                .append(URLEncoder.encode(file, StandardCharsets.UTF_8)).append("&sheet=").append(sheet);
+        if (year != null) url.append("&year=").append(year);
+        if (!query.isEmpty()) url.append("&q=").append(URLEncoder.encode(query, StandardCharsets.UTF_8));
+        if (!productQuery.isEmpty()) url.append("&product=").append(URLEncoder.encode(productQuery, StandardCharsets.UTF_8));
+        if (page > 1) url.append("&page=").append(page);
+        return url.toString();
     }
 
     private static void renderPage(Context ctx, EmagMirrorDB mirrorDB, String page) {

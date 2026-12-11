@@ -8,6 +8,16 @@ The transport markers estimate arrival for an order placed today. From each grou
 
 ## Stock categories and monthly estimates
 
+### eMAG market history
+
+Run **Importă rapoartele de piață eMAG** from Tasks to read the [market reports folder](https://drive.google.com/drive/folders/1Ft6ubWZcx50yP_fGoTqhA7H4sJG3nsPM). The import is manual. For a private offline capture, run `ImportEmagMarketReports --snapshot=/path/to/snapshots --db=emagLocal --apply`; use `--dry-run` to validate first. The importer accepts a workbook JSON file, its gzip equivalent, or a directory of these files.
+
+`market_category_month` holds published category totals by report category, country and month. `market_product_month` holds reported net units by PNK, including signed adjustments. Both expose `mom_growth = (units − previous units) / previous units` for consecutive known months with a positive previous total. A zero over an empty column means missing data. Quarters and annual totals validate the monthly quantities.
+
+Each selected month comes from one workbook. Importing a valid workbook in **Update** replaces reports outside Update with the same category code and normalized title, including older months. The import skips those reports on later runs. Use `ImportEmagMarketReports --prune-superseded --db=emagLocal --dry-run` to preview existing replacements and the months removed. The same command with `--apply` deletes the superseded data from PostgreSQL.
+
+Source references and discrepancies are recorded with the import. These market quantities are separate from our finalized orders and the sales forecasts below.
+
 Choose a group, category and period. The default covers the previous three months, the current month and the next six. The table shows monthly stock, arrivals and category totals. Click a product's stock in a month to open its available actions.
 
 ### Where the closing stock comes from

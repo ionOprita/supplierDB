@@ -3,9 +3,15 @@ package ro.sellfluence.app;
 import gg.jte.output.StringOutput;
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.Brand;
+import ro.sellfluence.db.MarketReportsTable;
+import ro.sellfluence.db.MikiReports;
 import ro.sellfluence.db.Vendor;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +21,102 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JteTemplateEngineTest {
+    @Test
+    void rendersMikiWorkbookTabsAndDistinctSalesStates() {
+        var workbook = new MikiReports.WorkbookOption("coase", "247. Coase electrice <RO>", "Rapoarte/Update");
+        var otherWorkbook = new MikiReports.WorkbookOption("qmobili", "247. Qmobili", "Rapoarte/2023");
+        var ro = new MikiReports.SheetOption(0, "Statistici RO", "RO");
+        var hu = new MikiReports.SheetOption(42, "Statistici HU", "HU");
+        var columns = new ArrayList<MikiReports.Column>();
+        for (String month : List.of("Ian", "Feb", "Mar", "Apr", "Mai", "Iun", "Iul", "Aug", "Sep", "Oct", "Nov", "Dec")) {
+            columns.add(new MikiReports.Column(2024, month, "month"));
+        }
+        for (int quarter = 1; quarter <= 4; quarter++) {
+            columns.add(new MikiReports.Column(2024, "T" + quarter, "quarter"));
+        }
+        columns.add(new MikiReports.Column(2024, "Total an", "year"));
+
+        var missing = new MikiReports.Cell(null, false, null);
+        var totals = new ArrayList<>(Collections.nCopies(columns.size(), missing));
+        totals.set(0, new MikiReports.Cell(BigInteger.valueOf(103), false, null));
+        totals.set(1, new MikiReports.Cell(BigInteger.ZERO, false, new BigDecimal("-100.00")));
+        totals.set(12, new MikiReports.Cell(BigInteger.valueOf(103), true, null));
+        var quantities = new ArrayList<>(Collections.nCopies(columns.size(), missing));
+        quantities.set(0, new MikiReports.Cell(BigInteger.valueOf(-2), false, null));
+        var product = new MikiReports.ProductRow("PNK-X", "Produs <exemplu>",
+                "https://www.emag.ro/example/pd/PNK-X", quantities);
+        var report = new MikiReports.Report(workbook, List.of(ro, hu), ro, List.of(2024), 2024,
+                columns, totals, List.of(product), 2, 3, 201, "https://docs.google.com/spreadsheets/d/coase/edit#gid=0");
+
+        var model = new HashMap<String, Object>();
+        model.put("userName", "ion");
+        model.put("userRole", "user");
+        model.put("pageTitle", "Rapoarte Miki");
+        model.put("workbooks", List.of(workbook, otherWorkbook));
+        model.put("query", "247");
+        model.put("productQuery", "PNK");
+        model.put("report", report);
+        model.put("errorMessage", null);
+        model.put("sheetLinks", Map.of(
+                0, "/private/rapoarte-miki?file=coase&sheet=0",
+                42, "/private/rapoarte-miki?file=coase&sheet=42"));
+        model.put("previousPageUrl", "/private/rapoarte-miki?file=coase&page=1");
+        model.put("nextPageUrl", "/private/rapoarte-miki?file=coase&page=3");
+
+        var output = new StringOutput();
+        Server.createJteEngine().render("rapoarte-miki.jte", model, output);
+        var html = output.toString();
+        var catalog = html.replaceAll("\\s+", " ");
+        assertTrue(html.contains("href=\"/rapoarte-miki.css\""));
+        assertTrue(html.contains("src=\"/js/rapoarte-miki.js\""));
+        assertTrue(html.contains("id=\"mikiReportSearch\" name=\"q\""));
+        var selectedOptionStart = catalog.indexOf("id=\"mikiReportOption-coase\"");
+        assertTrue(selectedOptionStart >= 0);
+        var selectedOption = catalog.substring(selectedOptionStart, catalog.indexOf("</a>", selectedOptionStart));
+        assertTrue(selectedOption.contains("href=\"/private/rapoarte-miki?file=coase\" data-miki-result"), selectedOption);
+        assertTrue(selectedOption.contains("data-miki-title=\"247. Coase electrice")
+                && selectedOption.contains("aria-current=\"page\""), selectedOption);
+        assertTrue(selectedOption.contains(">247. Coase electrice &lt;RO&gt;</span>"), selectedOption);
+        assertTrue(catalog.contains("href=\"/private/rapoarte-miki?file=qmobili\" data-miki-result"));
+        assertTrue(html.contains(">247. Qmobili</span>"));
+        assertTrue(html.contains(">Rapoarte/2023</span>"));
+        assertTrue(html.contains("sheet=0\" aria-current=\"page\">Statistici RO"));
+        assertTrue(html.contains("sheet=42\">Statistici HU"));
+        assertFalse(html.contains("Statistici BG"));
+        assertTrue(html.contains("value=\"2024\" selected>2024"));
+        assertTrue(html.contains("scope=\"colgroup\" colspan=\"17\">2024"));
+        assertTrue(html.contains("spreadsheets/d/coase/edit#gid=0"));
+        assertTrue(html.contains("https://www.emag.ro/example/pd/PNK-X"));
+        assertTrue(html.contains("Total categorie"));
+        assertTrue(html.contains("-100,00%"));
+        assertTrue(html.lines().map(String::strip).toList().containsAll(List.of("103", "0", "-2", "—")));
+        assertTrue(html.contains("<small class=\"miki-partial\">Parțial</small>"));
+        assertTrue(html.contains("Produs &lt;exemplu&gt;"));
+        assertTrue(html.contains("Pagina 2 din 3"));
+        assertTrue(html.contains("page=1\" rel=\"prev\""));
+        assertTrue(html.contains("page=3\" rel=\"next\""));
+    }
+
+    @Test
+    void marketImportResultsLinkBothSourceCellsAndPaginate() {
+        var counts = new MarketReportsTable.Counts(7, 42, 123, 8, 2);
+        var issue = new MarketReportsTable.Issue("RO · 2025-03 · 18 / 21", "update", 12, "Update", "H2",
+                "archive", 42, "Archive <old>", "I3");
+        var report = new MarketReportsTable.Diagnostics(counts, List.of(issue), true);
+        var output = new StringOutput();
+        Server.createJteEngine().render("tasks/market-reports.jte", Map.of(
+                "userName", "user", "userRole", "user", "pageTitle", "Rezultate", "report", report, "page", 2), output);
+        var html = output.toString();
+        assertTrue(html.contains("7 registre · 42 luni de piață · 123 luni de produs"));
+        assertTrue(html.contains("8 avertismente · 2 diferențe"));
+        assertTrue(html.contains("RO · 2025-03 · 18 / 21"));
+        assertTrue(html.contains("spreadsheets/d/update/edit#gid=12&amp;range=H2"));
+        assertTrue(html.contains("spreadsheets/d/archive/edit#gid=42&amp;range=I3"));
+        assertFalse(html.contains("Archive <old>"));
+        assertTrue(html.contains("href=\"?page=1\""));
+        assertTrue(html.contains("href=\"?page=3\""));
+    }
+
     @Test
     void sharedShellPreservesNavigationPermissionsAndLogout() {
         for (var role : java.util.Arrays.asList("admin", "user", "nobody", null)) {
@@ -48,6 +150,8 @@ class JteTemplateEngineTest {
             org.junit.jupiter.api.Assertions.assertEquals(authorized, html.contains("id=\"appSidebar\""));
             org.junit.jupiter.api.Assertions.assertEquals(authorized,
                     html.contains("href=\"/private/importuri\">Importuri</a>"));
+            org.junit.jupiter.api.Assertions.assertEquals(authorized,
+                    html.contains("href=\"/private/rapoarte-miki\">Rapoarte Miki</a>"));
             org.junit.jupiter.api.Assertions.assertEquals(authorized, html.contains("id=\"appNavToggle\""));
             org.junit.jupiter.api.Assertions.assertEquals("admin".equals(role), html.contains("href=\"/admin/users\""));
             org.junit.jupiter.api.Assertions.assertEquals("admin".equals(role), html.contains("href=\"/admin/thread-dump\""));
@@ -70,6 +174,10 @@ class JteTemplateEngineTest {
                 var salesEnd = html.indexOf("</section>", html.indexOf(">Sales performance</h2>"));
                 assertTrue(html.indexOf("href=\"/private/overview\">Sales Dashboard</a>") < salesEnd);
                 assertTrue(html.indexOf("href=\"/private/gmv-dashboard\">GMV Dashboard</a>") < salesEnd);
+                var stockStart = html.indexOf(">Stocuri</h2>");
+                var stockEnd = html.indexOf("</section>", stockStart);
+                var mikiLink = html.indexOf("href=\"/private/rapoarte-miki\">Rapoarte Miki</a>");
+                assertTrue(stockStart >= 0 && mikiLink > stockStart && mikiLink < stockEnd);
                 var ordersStart = html.indexOf("data-nav-group=\"orders-returns\"");
                 var ordersEnd = html.indexOf("</details>", ordersStart);
                 var gmvLink = html.indexOf("href=\"/private/gmv\">GMV</a>");

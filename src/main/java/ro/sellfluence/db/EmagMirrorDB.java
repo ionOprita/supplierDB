@@ -115,6 +115,35 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return new StockCategoryTable(database);
     }
 
+    public boolean marketReportCurrent(String fileId, String version) throws SQLException {
+        return database.readTX(db -> MarketReportsTable.isCurrent(db, fileId, version));
+    }
+
+    public boolean marketReportSuperseded(String fileId, String fileName, String category) throws SQLException {
+        return database.readTX(db -> MarketReportsTable.isSuperseded(db, fileId, fileName, category, false));
+    }
+
+    public boolean storeMarketReport(MarketReportsTable.Workbook book) throws SQLException {
+        return database.writeTX(db -> MarketReportsTable.store(db, book));
+    }
+
+    public MarketReportsTable.Counts marketReportCounts() throws SQLException {
+        return database.readTX(MarketReportsTable::counts);
+    }
+
+    public MarketReportsTable.Diagnostics marketReportDiagnostics(int offset, int limit) throws SQLException {
+        return database.readTX(db -> MarketReportsTable.diagnostics(db, offset, limit));
+    }
+
+    public List<MikiReports.WorkbookOption> mikiReportCatalog(String query) throws SQLException {
+        return database.readTX(db -> MikiReports.catalog(db, query));
+    }
+
+    public MikiReports.Report mikiReport(String fileId, Integer sheetId, Integer year, String productQuery, int page)
+            throws SQLException {
+        return database.readTX(db -> MikiReports.report(db, fileId, sheetId, year, productQuery, page));
+    }
+
     public record ProductWrite(ProductInfo productInfo, boolean insert) {
     }
 

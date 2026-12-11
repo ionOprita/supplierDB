@@ -25,6 +25,9 @@
     @if("Centralizator stoc".equals(pageTitle))
         <link rel="stylesheet" href="/stocuri-centralizator.css">
     @endif
+    @if("Rapoarte Miki".equals(pageTitle))
+        <link rel="stylesheet" href="/rapoarte-miki.css">
+    @endif
 </head>
 
 <body class="${userRole != null && !userRole.equals("nobody") ? "app-shell app-shell--with-nav" : "app-shell"}">
@@ -100,6 +103,7 @@
                     <li><a class="app-nav-link" href="/private/importuri">Importuri</a></li>
                     <li><a class="app-nav-link" href="/private/stocuri-categorii">Categorii</a></li>
                     <li><a class="app-nav-link" href="/private/stocuri-centralizator">Centralizator stoc</a></li>
+                    <li><a class="app-nav-link" href="/private/rapoarte-miki">Rapoarte Miki</a></li>
                 </ul>
             </section>
             <details class="app-nav-group" data-nav-group="advertising">
