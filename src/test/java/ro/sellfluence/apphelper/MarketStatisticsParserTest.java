@@ -2,6 +2,7 @@ package ro.sellfluence.apphelper;
 
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
@@ -32,13 +33,16 @@ class MarketStatisticsParserTest {
     }
 
     @Test
-    void newerYearlyBlocksUseCountryAndYearHeadersAndIgnoreRatiosAndAverages() {
+    void newerYearlyBlocksKeepProductMetricsSeparateFromMonthlyQuantities() {
         var rows = new ArrayList<List<Object>>();
         for (int i = 0; i < 7; i++) rows.add(new ArrayList<>());
         put(rows, 1, 1, 1);
         put(rows, 2, 2, "Hungary");
         put(rows, 3, 9, "Tot. sales / M.");
         put(rows, 6, 2, "Link"); put(rows, 6, 3, "Nume produs"); put(rows, 6, 4, "PNK");
+        put(rows, 6, 5, "Pret"); put(rows, 6, 6, "Unit. / Order"); put(rows, 6, 7, "GMW / Month");
+        put(rows, 7, 5, new BigDecimal("109.99")); put(rows, 7, 6, 0.93);
+        put(rows, 7, 7, new BigDecimal("148.96375"));
         var names = List.of("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec");
         for (int m = 0; m < 12; m++) {
             put(rows, 3, 10 + m, 1); put(rows, 5, 10 + m, names.get(m));
@@ -56,9 +60,24 @@ class MarketStatisticsParserTest {
         put(rows, 7, 3, "Generator"); put(rows, 7, 4, "ABC");
         var tab = MarketStatisticsParser.parse("Statistici HU", rows);
         assertEquals("HU", tab.country());
+        assertEquals(new MarketStatisticsParser.Product("ABC", "Generator", "", 7,
+                new BigDecimal("109.99"), new BigDecimal("0.93"), new BigDecimal("148.96375")),
+                tab.products().getFirst());
         assertEquals(24, tab.periods().size());
         assertTrue(tab.periods().stream().allMatch(p -> p.start().getYear() == 2025 && p.grain().equals("MONTH")));
         assertEquals(List.of("Rollup at Z7 is 11; monthly units sum to 12"), tab.warnings());
+    }
+
+    @Test
+    void matchesMetricHeadersByNameAndKeepsMissingValuesDistinctFromZero() {
+        var rows = legacy();
+        put(rows, 5, 4, "GMV\u00a0/ Month"); put(rows, 5, 5, "Preț");
+        put(rows, 5, 6, "Unit. / Order");
+        put(rows, 6, 4, 0); put(rows, 6, 5, "#REF!");
+        var product = MarketStatisticsParser.parse("Statistici RO", rows).products().getFirst();
+        assertEquals(BigDecimal.ZERO, product.monthlyGmv());
+        assertNull(product.averagePrice());
+        assertNull(product.unitsPerOrder());
     }
 
     @Test

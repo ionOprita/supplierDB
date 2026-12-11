@@ -1,5 +1,7 @@
 package ro.sellfluence.apphelper;
 
+import org.jspecify.annotations.Nullable;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.Month;
@@ -20,7 +22,12 @@ import static ro.sellfluence.support.UsefulMethods.toColumnName;
 
 /** Reads unformatted effective values from A1 of one visible country statistics tab. */
 public final class MarketStatisticsParser {
-    public record Product(String pnk, String name, String link, int row) {}
+    public record Product(String pnk, String name, String link, int row, @Nullable BigDecimal averagePrice,
+                          @Nullable BigDecimal unitsPerOrder, @Nullable BigDecimal monthlyGmv) {
+        public Product(String pnk, String name, String link, int row) {
+            this(pnk, name, link, row, null, null, null);
+        }
+    }
     public record Period(String pnk, String grain, LocalDate start, long units, String sourceCell) {}
     public record Tab(String country, List<Product> products, List<Period> periods, List<String> warnings) {}
 
@@ -28,6 +35,7 @@ public final class MarketStatisticsParser {
     private static final Pattern QUARTER = Pattern.compile("(?i)^Q([1-4])\\s+(Sales|[0-9]{4})$");
     private static final Pattern YEAR_TOTAL = Pattern.compile("(?i)^Sales\\s+([0-9]{4})$");
     private static final Pattern EMPTY_QUANTITY = Pattern.compile("(?U)\\s*[-–—]?\\s*");
+    private static final Pattern HEADER_WHITESPACE = Pattern.compile("(?U)\\s+");
     private static final Map<String, Integer> MONTH_NAMES = new HashMap<>();
     static {
         for (var month : Month.values()) {
@@ -42,6 +50,7 @@ public final class MarketStatisticsParser {
     }
     private record Rollup(int col, List<Integer> months, String letter) {}
     private record Layout(int header, int total, int rollupTotal, int pnk, int name, int link,
+                          int averagePrice, int unitsPerOrder, int monthlyGmv,
                           List<MonthColumn> months, List<Rollup> rollups) {}
     private static final class Series {
         final Product product;
@@ -78,9 +87,11 @@ public final class MarketStatisticsParser {
                 continue;
             }
             pnk = pnk.toUpperCase(Locale.ROOT);
-            var product = new Product(pnk, string(row, layout.name), string(row, layout.link), r + 1);
             Series item = series.get(pnk);
             if (item == null) {
+                var product = new Product(pnk, string(row, layout.name), string(row, layout.link), r + 1,
+                        decimal(row, layout.averagePrice), decimal(row, layout.unitsPerOrder),
+                        decimal(row, layout.monthlyGmv));
                 item = new Series(product);
                 series.put(pnk, item);
             } else {
@@ -151,6 +162,15 @@ public final class MarketStatisticsParser {
             throw new IllegalArgumentException("Missing product headers or monthly sales total in statistics tab");
         var labels = rows.get(header - 1);
         var years = rows.get(header);
+        int averagePrice = -1, unitsPerOrder = -1, monthlyGmv = -1;
+        for (int c = 0; c < years.size(); c++) {
+            String normalized = HEADER_WHITESPACE.matcher(string(years, c)).replaceAll("").toLowerCase(Locale.ROOT);
+            switch (normalized) {
+                case "pret", "preț", "preţ" -> averagePrice = c;
+                case "unit./order" -> unitsPerOrder = c;
+                case "gmw/month", "gmv/month" -> monthlyGmv = c;
+            }
+        }
         var monthColumns = new ArrayList<MonthColumn>();
         var rollups = new ArrayList<Rollup>();
         var keys = new HashSet<LocalDate>();
@@ -190,7 +210,8 @@ public final class MarketStatisticsParser {
             if (indices.size() == (quarter == 0 ? 12 : 3)) rollups.add(new Rollup(c, indices, toColumnName(c + 1)));
         }
         if (monthColumns.isEmpty()) throw new IllegalArgumentException("No monthly sales columns in statistics tab");
-        return new Layout(header, total, rollupsInHeader ? header : total, pnk, name, link, monthColumns, rollups);
+        return new Layout(header, total, rollupsInHeader ? header : total, pnk, name, link,
+                averagePrice, unitsPerOrder, monthlyGmv, monthColumns, rollups);
     }
 
     private static void validateRollups(List<Rollup> rollups, Long[] monthly, List<Object> row, int rowIndex,
@@ -218,6 +239,15 @@ public final class MarketStatisticsParser {
         }
         warnings.add("Invalid units at " + cell(rowIndex, col));
         return null;
+    }
+
+    private static @Nullable BigDecimal decimal(List<Object> row, int col) {
+        if (!(value(row, col) instanceof Number number)) return null;
+        try {
+            return new BigDecimal(number.toString());
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
     }
 
     private static String cell(int row, int col) { return toColumnName(col + 1) + (row + 1); }

@@ -9,6 +9,7 @@ import ro.sellfluence.apphelper.MarketStatisticsParser.Tab;
 import ro.sellfluence.db.MarketReportsTable.Sheet;
 import ro.sellfluence.db.MarketReportsTable.Workbook;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion68;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion69;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -47,6 +48,7 @@ class MarketReportsTableIntegrationTest {
             s.execute("SET LOCAL search_path TO " + schema);
         }
         EmagMirrorDBVersion68.version68(db);
+        EmagMirrorDBVersion69.version69(db);
     }
 
     @AfterEach
@@ -116,6 +118,31 @@ class MarketReportsTableIntegrationTest {
     }
 
     @Test
+    void upgradesTheLegacyMarketSchemaAndRefreshesAnUnchangedWorkbook() throws Exception {
+        MarketReportsTable.store(db, book("legacy", "1/source", false, 1, List.of(point(null, 1, 20))));
+        try (var s = db.createStatement()) {
+            s.execute("ALTER TABLE market_report_product DROP COLUMN average_price, DROP COLUMN units_per_order, DROP COLUMN monthly_gmv");
+            s.execute("DROP TABLE profit_calculator_simulation");
+        }
+
+        EmagMirrorDBVersion69.version69(db);
+
+        var old = MikiReports.report(db, "legacy", null, null, null, 1);
+        assertEquals(BigInteger.valueOf(20), old.categoryTotals().getFirst().units());
+        assertNull(old.products().getFirst().monthlyGmv());
+        assertEquals(List.of("1"), values("SELECT id FROM profit_calculator_simulation"));
+
+        var product = new Product(P.pnk(), P.name(), P.link(), P.row(), null, BigDecimal.ONE, BigDecimal.TEN);
+        var sheet = new Sheet(17, "Statistici RO", new Tab("RO", List.of(product), List.of(point(null, 1, 20)), List.of()));
+        var refresh = new Workbook("legacy", "2/source", "legacy", "folder", "Generators", false,
+                Instant.parse("2026-12-01T10:00:00Z"), List.of(sheet));
+        assertTrue(MarketReportsTable.store(db, refresh));
+        var refreshed = MikiReports.report(db, "legacy", null, null, null, 1).products().getFirst();
+        assertEquals(BigDecimal.TEN, refreshed.monthlyGmv());
+        assertEquals(BigDecimal.ZERO, refreshed.returnPercent());
+    }
+
+    @Test
     void mikiResolvesCurrentWorkbookAndCountryIndependentlyOfCategoryCode() throws Exception {
         var archive = new Sheet(17, "Statistici RO", new Tab("RO", List.of(P), List.of(point(null, 1, 1)), List.of()));
         var hu = new Sheet(3, "Statistici HU", new Tab("HU", List.of(Q), List.of(point(null, 1, 12)), List.of()));
@@ -147,8 +174,10 @@ class MarketReportsTableIntegrationTest {
     @Test
     void mikiKeepsNumbersAndPublishedTotalsIndependentOfProductPagingAndSearching() throws Exception {
         var products = new ArrayList<Product>();
-        products.add(new Product("Z-FIRST", "Lampa 15%", "https://www.emag.ro/product", 4));
-        products.add(new Product("A-SECOND", "Alt produs", "https://emag.ro.evil/product", 5));
+        products.add(new Product("Z-FIRST", "Lampa 15%", "https://www.emag.ro/product", 4,
+                new BigDecimal("34.50"), new BigDecimal("0.93"), new BigDecimal("1234.56")));
+        products.add(new Product("A-SECOND", "Alt produs", "https://emag.ro.evil/product", 5,
+                null, new BigDecimal("1.04"), BigDecimal.ZERO));
         for (int i = 0; i < 99; i++) products.add(new Product("ITEM-" + i, "Item", null, i + 6));
         var dates = List.of(
                 new Period(null, "MONTH", LocalDate.of(2025, 12, 1), 100, "D4"),
@@ -167,6 +196,14 @@ class MarketReportsTableIntegrationTest {
         assertEquals("Z-FIRST", page.products().getFirst().pnk());
         assertEquals("A-SECOND", page.products().get(1).pnk());
         assertNull(page.products().get(1).link());
+        var firstProduct = page.products().getFirst();
+        assertEquals(new BigDecimal("34.50"), firstProduct.averagePrice());
+        assertEquals(new BigDecimal("7"), firstProduct.returnPercent());
+        assertEquals(new BigDecimal("1234.56"), firstProduct.monthlyGmv());
+        assertEquals(new BigDecimal("123.456"), firstProduct.monthlyProfit());
+        assertNull(page.products().get(1).returnPercent());
+        assertEquals(BigDecimal.ZERO, page.products().get(1).monthlyProfit().stripTrailingZeros());
+        assertNull(page.products().get(2).monthlyProfit());
         var market = page.categoryTotals();
         assertEquals(new BigDecimal("100.00"), market.getFirst().growthPercent());
         assertNull(market.get(1).units());

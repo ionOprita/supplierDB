@@ -39,7 +39,7 @@ import static ro.sellfluence.apphelper.Defaults.defaultGoogleApp;
 public final class ImportEmagMarketReports {
     public static final String TASK_NAME = "Importă rapoartele de piață eMAG";
     private static final String REPORT_FOLDER = "1Ft6ubWZcx50yP_fGoTqhA7H4sJG3nsPM";
-    private static final String FORMAT_VERSION = "1";
+    private static final String FORMAT_VERSION = "2";
     private static final String USAGE = """
             ImportEmagMarketReports [--snapshot=FILE_OR_DIRECTORY] [--db=emagLocal] [--dry-run | --apply]
             ImportEmagMarketReports --prune-superseded [--db=emagLocal] [--dry-run | --apply]

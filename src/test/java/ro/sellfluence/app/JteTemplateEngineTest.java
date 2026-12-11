@@ -44,7 +44,8 @@ class JteTemplateEngineTest {
         var quantities = new ArrayList<>(Collections.nCopies(columns.size(), missing));
         quantities.set(0, new MikiReports.Cell(BigInteger.valueOf(-2), false, null));
         var product = new MikiReports.ProductRow("PNK-X", "Produs <exemplu>",
-                "https://www.emag.ro/example/pd/PNK-X", quantities);
+                "https://www.emag.ro/example/pd/PNK-X", new BigDecimal("34.50"),
+                new BigDecimal("0.93"), new BigDecimal("1234.56"), quantities);
         var report = new MikiReports.Report(workbook, List.of(ro, hu), ro, List.of(2024), 2024,
                 columns, totals, List.of(product), 2, 3, 201, "https://docs.google.com/spreadsheets/d/coase/edit#gid=0");
 
@@ -85,6 +86,11 @@ class JteTemplateEngineTest {
         assertFalse(html.contains("Statistici BG"));
         assertTrue(html.contains("value=\"2024\" selected>2024"));
         assertTrue(html.contains("scope=\"colgroup\" colspan=\"17\">2024"));
+        assertTrue(html.contains("<colgroup span=\"4\"></colgroup>"));
+        assertTrue(html.contains(">Preț mediu</th>") && html.contains(">34,5</td>"));
+        assertTrue(html.contains(">Rată estimată de retur</th>") && html.contains(">7%</td>"));
+        assertTrue(html.contains(">GMV / lună</th>") && html.contains(">1.234,56</td>"));
+        assertTrue(html.contains(">Profit 10%</th>") && html.contains(">123,46</td>"));
         assertTrue(html.contains("spreadsheets/d/coase/edit#gid=0"));
         assertTrue(html.contains("https://www.emag.ro/example/pd/PNK-X"));
         assertTrue(html.contains("Total categorie"));

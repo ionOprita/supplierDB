@@ -1,6 +1,9 @@
+@import java.math.RoundingMode
 @import java.net.URLEncoder
 @import java.nio.charset.StandardCharsets
+@import java.text.NumberFormat
 @import java.util.List
+@import java.util.Locale
 @import java.util.Map
 @import ro.sellfluence.db.MikiReports.Report
 @import ro.sellfluence.db.MikiReports.WorkbookOption
@@ -100,16 +103,25 @@
                 @endif
 
                 @if(!report.columns().isEmpty() || !report.products().isEmpty())
+                    !{
+                        var numberFormat = NumberFormat.getNumberInstance(Locale.forLanguageTag("ro-RO"));
+                        numberFormat.setMaximumFractionDigits(2);
+                        numberFormat.setRoundingMode(RoundingMode.HALF_UP);
+                    }
                     <div class="miki-table-notes" id="mikiTableNotes">
                         <span>${report.totalProducts()} produse găsite</span>
+                        <span>— Date indisponibile</span>
+                        @if(!report.products().isEmpty())
+                            <span>Indicatori pe produs pentru întreaga foaie</span>
+                        @endif
                         @if(!report.columns().isEmpty())
-                            <span>— Date indisponibile</span>
                             <span>Parțial indică totalul lunilor raportate</span>
                         @endif
                     </div>
-                    <div class="miki-table-wrap" role="region" aria-label="Tabel de vânzări lunare" tabindex="0">
+                    <div class="miki-table-wrap" role="region" aria-label="Indicatori pe produs și vânzări lunare" tabindex="0">
                         <table aria-describedby="mikiTableNotes">
                             <colgroup span="3"></colgroup>
+                            <colgroup span="4"></colgroup>
                             @for(var year : report.availableYears())
                                 @if(report.selectedYear() == null || year.equals(report.selectedYear()))
                                     <colgroup span="17"></colgroup>
@@ -120,6 +132,12 @@
                                     <th class="miki-link-col" scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}">Link</th>
                                     <th class="miki-product-col" scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}">Nume produs</th>
                                     <th class="miki-pnk-col" scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}">PNK</th>
+                                    <th scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}">Preț mediu</th>
+                                    <th scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}"
+                                        title="Estimare din Unit. / Order pentru valori între 0 și 1">Rată estimată de retur</th>
+                                    <th scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}">GMV / lună</th>
+                                    <th scope="col" rowspan="${report.columns().isEmpty() ? 1 : 2}"
+                                        title="Estimare la 10% din GMV / lună">Profit 10%</th>
                                     @for(var year : report.availableYears())
                                         @if(report.selectedYear() == null || year.equals(report.selectedYear()))
                                             <th class="miki-year-heading" scope="colgroup" colspan="17">${year}</th>
@@ -140,6 +158,7 @@
                                         <td class="miki-link-col"></td>
                                         <th class="miki-product-col" scope="row" title="Totaluri lunare publicate în raport">Total categorie</th>
                                         <td class="miki-pnk-col"></td>
+                                        <td colspan="4"></td>
                                         @for(int i = 0; i < report.columns().size(); i++)
                                             <td data-period="${report.columns().get(i).kind()}" data-missing="${report.categoryTotals().get(i).units() == null}">
                                                 ${report.categoryTotals().get(i).units() == null ? "—" : report.categoryTotals().get(i).units().toString()}
@@ -153,6 +172,7 @@
                                         <td class="miki-link-col"></td>
                                         <th class="miki-product-col" scope="row">Variație față de luna precedentă</th>
                                         <td class="miki-pnk-col"></td>
+                                        <td colspan="4"></td>
                                         @for(var cell : report.categoryTotals())
                                             <td data-missing="${cell.growthPercent() == null}">
                                                 ${cell.growthPercent() == null ? "—" : cell.growthPercent().toPlainString().replace('.', ',') + "%"}
@@ -163,6 +183,10 @@
                             @endif
                             <tbody>
                                 @for(var product : report.products())
+                                    !{
+                                        var returnPercent = product.returnPercent();
+                                        var monthlyProfit = product.monthlyProfit();
+                                    }
                                     <tr>
                                         <td class="miki-link-col">
                                             @if(product.link() != null)
@@ -173,6 +197,10 @@
                                         </td>
                                         <th class="miki-product-col" scope="row">${product.name() == null || product.name().isBlank() ? "—" : product.name()}</th>
                                         <td class="miki-pnk-col">${product.pnk()}</td>
+                                        <td data-missing="${product.averagePrice() == null}">${product.averagePrice() == null ? "—" : numberFormat.format(product.averagePrice())}</td>
+                                        <td data-missing="${returnPercent == null}">${returnPercent == null ? "—" : numberFormat.format(returnPercent) + "%"}</td>
+                                        <td data-missing="${product.monthlyGmv() == null}">${product.monthlyGmv() == null ? "—" : numberFormat.format(product.monthlyGmv())}</td>
+                                        <td data-missing="${monthlyProfit == null}">${monthlyProfit == null ? "—" : numberFormat.format(monthlyProfit)}</td>
                                         @for(int i = 0; i < report.columns().size(); i++)
                                             <td data-period="${report.columns().get(i).kind()}" data-missing="${product.cells().get(i).units() == null}">
                                                 ${product.cells().get(i).units() == null ? "—" : product.cells().get(i).units().toString()}

@@ -283,9 +283,10 @@ public final class MarketReportsTable {
                 row(out, sheetId, month.getKey(), total == null ? null : total.units(), total == null ? null : total.sourceCell());
             }
         });
-        copy(db, "market_report_product(sheet_id,pnk,name,link,source_row)", out -> {
+        copy(db, "market_report_product(sheet_id,pnk,name,link,source_row,average_price,units_per_order,monthly_gmv)", out -> {
             for (var product : data.products())
-                row(out, sheetId, product.pnk(), product.name(), product.link(), product.row());
+                row(out, sheetId, product.pnk(), product.name(), product.link(), product.row(),
+                        product.averagePrice(), product.unitsPerOrder(), product.monthlyGmv());
         });
         copy(db, "market_report_product_month(sheet_id,month,pnk,units,source_cell)", out -> {
             for (var point : data.periods()) {

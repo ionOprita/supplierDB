@@ -28,7 +28,20 @@ public final class MikiReports {
     public record SheetOption(int sourceSheetId, String title, String country) {}
     public record Column(int year, String label, String kind) {}
     public record Cell(@Nullable BigInteger units, boolean partial, @Nullable BigDecimal growthPercent) {}
-    public record ProductRow(String pnk, @Nullable String name, @Nullable String link, List<Cell> cells) {}
+    public record ProductRow(String pnk, @Nullable String name, @Nullable String link,
+                             @Nullable BigDecimal averagePrice, @Nullable BigDecimal unitsPerOrder,
+                             @Nullable BigDecimal monthlyGmv, List<Cell> cells) {
+        public @Nullable BigDecimal returnPercent() {
+            if (unitsPerOrder == null || unitsPerOrder.signum() < 0 || unitsPerOrder.compareTo(BigDecimal.ONE) > 0) {
+                return null;
+            }
+            return BigDecimal.ONE.subtract(unitsPerOrder).movePointRight(2);
+        }
+
+        public @Nullable BigDecimal monthlyProfit() {
+            return monthlyGmv == null ? null : monthlyGmv.movePointLeft(1);
+        }
+    }
     public record Report(WorkbookOption workbook, List<SheetOption> sheets, SheetOption selectedSheet,
                          List<Integer> availableYears, @Nullable Integer selectedYear, List<Column> columns,
                          List<Cell> categoryTotals, List<ProductRow> products,
@@ -39,7 +52,9 @@ public final class MikiReports {
     private record Sheet(long id, SheetOption option) {}
     private record Workbook(WorkbookOption option, List<Sheet> sheets) {}
     private record Months(List<Integer> years, Map<YearMonth, BigInteger> totals) {}
-    private record Product(String pnk, @Nullable String name, @Nullable String link) {}
+    private record Product(String pnk, @Nullable String name, @Nullable String link,
+                           @Nullable BigDecimal averagePrice, @Nullable BigDecimal unitsPerOrder,
+                           @Nullable BigDecimal monthlyGmv) {}
 
     private static final int PAGE_SIZE = 100;
     private static final List<String> MONTH_NAMES = List.of(
@@ -97,6 +112,7 @@ public final class MikiReports {
         var products = products(db, sheet.id(), filter, page);
         var quantities = productMonths(db, sheet.id(), products, displayedYears);
         var rows = products.stream().map(p -> new ProductRow(p.pnk(), p.name(), p.link(),
+                p.averagePrice(), p.unitsPerOrder(), p.monthlyGmv(),
                 cells(displayedYears, quantities.getOrDefault(p.pnk(), Map.of()), false))).toList();
 
         return new Report(workbook.option(), workbook.sheets().stream().map(Sheet::option).toList(), sheet.option(),
@@ -154,7 +170,7 @@ public final class MikiReports {
 
     private static List<Product> products(Connection db, long sheetId, String filter, int page) throws SQLException {
         var products = new ArrayList<Product>();
-        try (var s = db.prepareStatement("SELECT pnk, name, link " + PRODUCT_FILTER + """
+        try (var s = db.prepareStatement("SELECT pnk, name, link, average_price, units_per_order, monthly_gmv " + PRODUCT_FILTER + """
                 ORDER BY source_row, pnk
                 LIMIT ? OFFSET ?
                 """)) {
@@ -162,7 +178,10 @@ public final class MikiReports {
             s.setInt(4, PAGE_SIZE);
             s.setLong(5, (page - 1L) * PAGE_SIZE);
             try (var r = s.executeQuery()) {
-                while (r.next()) products.add(new Product(r.getString(1), r.getString(2), safeProductUrl(r.getString(3))));
+                while (r.next()) {
+                    products.add(new Product(r.getString(1), r.getString(2), safeProductUrl(r.getString(3)),
+                            r.getBigDecimal(4), r.getBigDecimal(5), r.getBigDecimal(6)));
+                }
             }
         }
         return products;
