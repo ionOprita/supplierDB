@@ -1135,6 +1135,48 @@ code {
   outline-offset: 2px;
 }
 
+.developer-doc-list {
+  line-height: 1.8;
+}
+
+.developer-doc {
+  max-width: 100ch;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.developer-doc :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.25;
+  scroll-margin-top: calc(var(--app-header-height) + 12px);
+}
+
+.developer-doc table {
+  min-width: 0;
+  margin-block: 1rem;
+}
+
+.developer-doc tr > :first-child {
+  width: 22%;
+  overflow-wrap: break-word;
+}
+
+.developer-doc tr > :first-child code {
+  overflow-wrap: anywhere;
+}
+
+.developer-doc thead th {
+  position: static;
+}
+
+.developer-doc pre {
+  overflow-x: auto;
+  padding: .75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  background: var(--surface);
+  overflow-wrap: normal;
+}
+
 .task-error-content {
   min-height: 0;
   margin: 0;

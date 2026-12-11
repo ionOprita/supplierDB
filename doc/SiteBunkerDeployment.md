@@ -11,7 +11,7 @@ Use this guide to prepare a VPS, restore PostgreSQL, rehearse in isolation and d
 
 ## Rehearse with an isolated restore
 
-Take a full custom-format dump from Windows, including `app_user` and `webauthn_credential`. Record the source encoding, extensions, schema version and row counts. If writers are active, take the counts in a `REPEATABLE READ READ ONLY` transaction, call `SELECT pg_export_snapshot()` there and keep that transaction open while `pg_dump --snapshot=ID` runs. Verify the archive with `pg_restore --list` and compare its SHA-256 after transfer. [Database backup](../Readme.md#backup)
+Take a full custom-format dump from Windows, including `app_user` and `webauthn_credential`. Record the source encoding, extensions, schema version and row counts. If writers are active, take the counts in a `REPEATABLE READ READ ONLY` transaction, call `SELECT pg_export_snapshot()` there and keep that transaction open while `pg_dump --snapshot=ID` runs. Verify the archive with `pg_restore --list` and compare its SHA-256 after transfer. [Database backup](Overview.md#backup)
 
 ### Stream the restore in two passes
 

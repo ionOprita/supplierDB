@@ -479,6 +479,7 @@ public class Server {
                 true
         ));
         configureThreadDumpRoutes(app);
+        configureDeveloperDocsRoutes(app, new DeveloperDocs(Path.of("doc")));
         app.get("/admin/{page}", ctx -> renderPage(ctx, mirrorDB, ctx.pathParam("page")));
         app.post("/admin/users/{userId}/role", ctx -> changeUserRole(ctx, mirrorDB));
         app.post("/admin/users/{userId}/delete", ctx -> deleteUser(ctx, mirrorDB));
@@ -503,6 +504,40 @@ public class Server {
     static void configureThreadDumpRoutes(JavalinDefaultRoutingApi app) {
         app.get("/admin/thread-dump", Server::renderThreadDumpPage);
         app.get("/admin/thread-dump/snapshot", Server::serveThreadDump);
+    }
+
+    static void configureDeveloperDocsRoutes(JavalinDefaultRoutingApi app, DeveloperDocs docs) {
+        app.get(DeveloperDocs.ROUTE, ctx -> renderDeveloperDocs(ctx, docs, null));
+        app.get(DeveloperDocs.ROUTE + "/{filename}", ctx -> renderDeveloperDocs(ctx, docs, ctx.pathParam("filename")));
+    }
+
+    private static void renderDeveloperDocs(Context ctx, DeveloperDocs docs, @Nullable String filename) {
+        setPrivateFileResponseHeaders(ctx);
+        var currentUser = requireAdmin(ctx);
+        if (currentUser == null) {
+            return;
+        }
+
+        var model = new HashMap<String, Object>();
+        model.put("userName", currentUser.username());
+        model.put("userRole", currentUser.role().name());
+        try {
+            if (filename == null) {
+                model.put("pageTitle", "Developer Docs");
+                model.put("documents", docs.list());
+            } else {
+                var page = docs.read(filename);
+                model.put("pageTitle", page.title());
+                model.put("article", page.article());
+                model.put("showPageTitle", !page.hasTitleHeading());
+            }
+            ctx.render("developer-docs.jte", model);
+        } catch (NoSuchFileException e) {
+            ctx.status(404).contentType("text/plain; charset=UTF-8").result("Documentation not found.");
+        } catch (IOException e) {
+            logger.log(WARNING, "Failed to read developer documentation.", e);
+            ctx.status(500).contentType("text/plain; charset=UTF-8").result("Could not read the documentation.");
+        }
     }
 
     private static void renderThreadDumpPage(Context ctx) {

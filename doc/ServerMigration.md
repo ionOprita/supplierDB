@@ -6,7 +6,7 @@ Use this runbook for a cutover from Windows to the rehearsed SiteBunker VPS. Kee
 
 - Rehearse the full restore, confirm the approved commit SHA and verify the host and address behind `ssh testserver`. Examples below use the original VPS IPv4 address, `81.181.199.108`. Record the current production A/AAAA records and TTL for rollback. Lower the TTL to 300 seconds at least one previous TTL before the switch if possible. Ensure every published production address will reach the VPS.
 - Allow inbound TCP 80/443 and keep PostgreSQL local. Add the VPS outbound IP to the eMAG allowlist and retain the Windows IP through rollback. Inspect `sudo nginx -T`. The stop step assumes Nginx serves only the preview.
-- Locate `server.sellfusion.ro.pfx` and its matching `server.sellfusion.ro.pw` in `C:\Users\Oprita\Desktop\JavaServer\certs`. Keep the originals and transfer private copies from a trusted machine outside the repository. Arrange a trusted production certificate first if these files are unavailable. [Windows certificate setup](../Readme.md#windows-production-with-lets-encrypt)
+- Locate `server.sellfusion.ro.pfx` and its matching `server.sellfusion.ro.pw` in `C:\Users\Oprita\Desktop\JavaServer\certs`. Keep the originals and transfer private copies from a trusted machine outside the repository. Arrange a trusted production certificate first if these files are unavailable. [Windows certificate setup](Overview.md#windows-production-with-lets-encrypt)
 
 ```sh
 ssh testserver 'umask 077; mkdir "$HOME/.supplierdb-cutover-cert"' &&
@@ -25,7 +25,7 @@ If that directory exists, check its ownership, permissions and contents before r
    Get-NetTCPConnection -State Listen -LocalPort 8080,8443 -ErrorAction SilentlyContinue
    ```
 
-2. Record source counts, including `app_user` and `webauthn_credential`, and `SELECT max(version) FROM version_info`. Take and verify a fresh full custom-format dump with authentication tables included. Retain the dump off-host and preserve the Windows database. [Database backup](../Readme.md#backup)
+2. Record source counts, including `app_user` and `webauthn_credential`, and `SELECT max(version) FROM version_info`. Take and verify a fresh full custom-format dump with authentication tables included. Retain the dump off-host and preserve the Windows database. [Database backup](Overview.md#backup)
 3. On the VPS, stop `supplierdb.service` and back up the rehearsal database. Once the **VPS rehearsal copy** is confirmed expendable and the backup verified, recreate an empty `emag` database owned by `supplierdb`.
 
    ```sh

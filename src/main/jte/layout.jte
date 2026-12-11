@@ -6,6 +6,7 @@
 @param String pageTitle
 @param Content content
 @param Content stickyTitleActions = null
+@param boolean showPageTitle = true
 
 <!DOCTYPE html>
 <html lang="en">
@@ -166,6 +167,7 @@
                         <li><a class="app-nav-link" href="/admin/db-explorer/products">DB Explorer</a></li>
                         <li><a class="app-nav-link" href="/admin/logs">Server Logs</a></li>
                         <li><a class="app-nav-link" href="/admin/thread-dump">Thread Dump</a></li>
+                        <li><a class="app-nav-link" href="/admin/docs">Developer Docs</a></li>
                     @endif
                 </ul>
             </details>
@@ -185,7 +187,7 @@
             <h1 id="title">${pageTitle}</h1>
             ${stickyTitleActions}
         </header>
-    @else
+    @elseif(showPageTitle)
         <h1 id="title">${pageTitle}</h1>
     @endif
     ${content}

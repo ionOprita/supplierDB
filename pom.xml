@@ -13,6 +13,7 @@
         <encoding>UTF-8</encoding>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <bouncycastle.version>1.86</bouncycastle.version>
+        <commonmark.version>0.33.0</commonmark.version>
         <jackson-version>3.2.3</jackson-version>
         <javalin.version>7.2.3</javalin.version>
         <jte.version>3.2.4</jte.version>
@@ -181,6 +182,27 @@
             <groupId>gg.jte</groupId>
             <artifactId>jte-runtime</artifactId>
             <version>${jte.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark</artifactId>
+            <version>${commonmark.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark-ext-gfm-tables</artifactId>
+            <version>${commonmark.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark-ext-footnotes</artifactId>
+            <version>${commonmark.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.commonmark</groupId>
+            <artifactId>commonmark-ext-heading-anchor</artifactId>
+            <version>${commonmark.version}</version>
         </dependency>
 
         <!-- https://mvnrepository.com/artifact/com.yubico/webauthn-server-core -->
