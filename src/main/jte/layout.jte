@@ -27,6 +27,9 @@
     @if("Centralizator stoc".equals(pageTitle))
         <link rel="stylesheet" href="/stocuri-centralizator.css">
     @endif
+    @if("Categorii de stocuri".equals(pageTitle) || "Centralizator stoc".equals(pageTitle))
+        <link rel="stylesheet" href="/stock-forecast.css">
+    @endif
     @if("Rapoarte Miki".equals(pageTitle))
         <link rel="stylesheet" href="/rapoarte-miki.css">
     @endif

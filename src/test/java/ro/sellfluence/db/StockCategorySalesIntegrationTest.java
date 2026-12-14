@@ -5,9 +5,11 @@ import ro.sellfluence.db.versions.EmagMirrorDBVersion58;
 
 import java.sql.DriverManager;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -62,7 +64,7 @@ class StockCategorySalesIntegrationTest {
                             (22,2,'first recorded order',0,'2025-11-15',NULL,'2025-11-15');
                         INSERT INTO product_in_order VALUES
                             (1,'A',2,5),(1,'A',1,1),(1,'B',3,6),(1,'unrequested',20,20),(1,'zero',0,2),
-                            (2,'A',4,4),(3,'A',50,50),(4,'A',60,60),(5,'A',0,60),
+                            (2,'A',4,4),(2,'partial',3,3),(2,'partial',NULL,0),(3,'A',50,50),(4,'A',60,60),(5,'A',0,60),
                             (6,'A',60,60),(8,'A',60,60),(11,'A',60,60),(12,'B',7,7),
                             (14,'A',60,60),(15,'A',60,60),(16,'A',60,60),(18,'A',60,60),(21,'A',1,1);
                         """);
@@ -78,6 +80,10 @@ class StockCategorySalesIntegrationTest {
                             january.plusDays(20), february.plusDays(16)));
             assertEquals(Map.of("A", Map.of(january,50L)),
                     StockCategorySales.monthly(db, "Z", List.of("A"), january, january));
+            var history = StockCategorySales.monthly(db, "S", List.of("partial"), january, february, null);
+            assertEquals(Map.of("partial", Map.of(february, 3L)), history.units());
+            assertEquals(Map.of("partial", Set.of(YearMonth.from(february))), history.incompleteMonths());
+            assertEquals(Set.of(), history.unknownCurrentQuantities());
             assertEquals(Map.of(), StockCategorySales.monthly(db, "S", List.of(), january, january));
             assertThrows(IllegalArgumentException.class,
                     () -> StockCategorySales.monthly(db, "S", List.of("A"), february, january));

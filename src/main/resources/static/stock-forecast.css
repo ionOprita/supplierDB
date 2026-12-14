@@ -1,0 +1,28 @@
+.stock-forecast-legend {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .55rem;
+  margin-block: .55rem; font-size: .79rem; color: var(--muted);
+}
+.stock-forecast-chip, .stock-forecast-dot {
+  --forecast-text: var(--muted);
+  --forecast-bg: var(--surface-alt);
+  color: var(--forecast-text);
+}
+.stock-forecast-chip[data-confidence="green"], .stock-forecast-dot[data-confidence="green"] {
+  --forecast-text: var(--success); --forecast-bg: var(--success-bg);
+}
+.stock-forecast-chip[data-confidence="yellow"], .stock-forecast-dot[data-confidence="yellow"] {
+  --forecast-text: var(--estimated-text); --forecast-bg: var(--estimated-bg);
+}
+.stock-forecast-chip[data-confidence="red"], .stock-forecast-dot[data-confidence="red"] {
+  --forecast-text: var(--danger); --forecast-bg: var(--error-bg);
+}
+.stock-forecast-chip {
+  display: inline-block; padding: .08rem .4rem; border: 1px solid currentColor; border-radius: .35rem;
+  background: var(--forecast-bg); font-size: .74rem; font-weight: 600; white-space: nowrap;
+}
+.stock-forecast-dot {
+  display: inline-block; width: .43rem; height: .43rem; margin-inline-start: .35rem;
+  border: 1px solid var(--surface); border-radius: 50%; background: currentColor;
+  vertical-align: .13em;
+}
+.stock-forecast-dot[data-confidence="yellow"] { color: var(--dirty-ring); }

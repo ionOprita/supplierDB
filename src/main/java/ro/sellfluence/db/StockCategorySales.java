@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -50,7 +51,12 @@ public final class StockCategorySales {
         return monthly(c, group, pnks, firstMonth, lastMonth, null).units();
     }
 
-    record MonthlySales(Map<String, Map<LocalDate, Long>> units, Set<String> unknownCurrentQuantities) {}
+    record MonthlySales(Map<String, Map<LocalDate, Long>> units, Set<String> unknownCurrentQuantities,
+                        Map<String, Set<YearMonth>> incompleteMonths) {
+        MonthlySales(Map<String, Map<LocalDate, Long>> units, Set<String> unknownCurrentQuantities) {
+            this(units, unknownCurrentQuantities, Map.of());
+        }
+    }
 
     static MonthlySales monthly(Connection c, String group, List<String> pnks, LocalDate firstMonth,
                                 LocalDate lastMonth, LocalDate through) throws SQLException {
@@ -61,6 +67,7 @@ public final class StockCategorySales {
         if (pnks.isEmpty()) return new MonthlySales(Map.of(), Set.of());
         var result = new HashMap<String, Map<LocalDate, Long>>();
         var unknownQuantities = new HashSet<String>();
+        var incompleteMonths = new HashMap<String, Set<YearMonth>>();
         String sql = """
                 SELECT line.part_number_key, date_trunc('month', sale.date)::date, SUM(line.quantity),
                        COUNT(*) <> COUNT(line.quantity)
@@ -94,8 +101,9 @@ public final class StockCategorySales {
                 while (rows.next()) {
                     var pnk = rows.getString(1);
                     var month = rows.getObject(2, LocalDate.class);
-                    if (through != null && month.equals(through.withDayOfMonth(1)) && rows.getBoolean(4)) {
-                        unknownQuantities.add(pnk);
+                    if (rows.getBoolean(4)) {
+                        incompleteMonths.computeIfAbsent(pnk, _ -> new HashSet<>()).add(YearMonth.from(month));
+                        if (through != null && month.equals(through.withDayOfMonth(1))) unknownQuantities.add(pnk);
                     }
                     var units = rows.getObject(3, Long.class);
                     if (units != null && units != 0) {
@@ -107,6 +115,7 @@ public final class StockCategorySales {
             keys.free();
         }
         result.replaceAll((pnk, months) -> Map.copyOf(months));
-        return new MonthlySales(Map.copyOf(result), Set.copyOf(unknownQuantities));
+        incompleteMonths.replaceAll((pnk, months) -> Set.copyOf(months));
+        return new MonthlySales(Map.copyOf(result), Set.copyOf(unknownQuantities), Map.copyOf(incompleteMonths));
     }
 }

@@ -3,6 +3,7 @@ package ro.sellfluence.googleapi;
 import com.google.api.services.sheets.v4.model.CellData;
 import com.google.api.services.sheets.v4.model.ExtendedValue;
 import com.google.api.services.sheets.v4.model.RowData;
+import ro.sellfluence.db.StockCategoryMarketLinks;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Source;
 import ro.sellfluence.db.StockCategoryReport.SourceProduct;
@@ -66,7 +67,15 @@ public final class StockCategorySheetReader {
                 int lastRow = lastProductRow(index);
                 if (lastRow == 0) continue;
                 var grid = book.readCategoryCells(tab, lastRow);
-                captured.add(category(tab, index, grid, settings, physical));
+                var category = category(tab, index, grid, settings, physical);
+                var link = StockCategoryMarketLinks.verified(book.getSpreadSheetId(), category.sheetId(), category.title());
+                if (link != null) {
+                    var source = category.source();
+                    category = new Tab(category.sheetId(), category.title(), category.position(), new Source(source.spreadsheetId(),
+                            source.firstMonth(), source.lastMonth(), source.startAfterDays(), source.delayDays(), source.marketUnits(),
+                            source.products(), source.sheetMarketShare(), source.transportSettings(), link));
+                }
+                captured.add(category);
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException(name + " / " + tab.title() + ": " + ex.getMessage(), ex);
             }

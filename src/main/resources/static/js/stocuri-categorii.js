@@ -1,5 +1,6 @@
 import {GROUP_NAMES} from './stock-groups.js';
 import {pageLink} from './importuri.js';
+import {appendForecastConfidence, forecastConfidence, forecastDetails} from './stock-forecast.js';
 
 const API = '/app/stocuri';
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -152,6 +153,8 @@ function stockSalesDetails(point, month, current) {
       details.push('Vânzări corectate · ' + salesUnits(salesCorrectionPreview(point, 'adjust', 0)));
     }
   }
+  details.push(...forecastDetails({forecast: point?.forecast, prudent: point?.prudentStockEom,
+    optimistic: point?.optimisticStockEom, imports: point?.imports, withdrawals: point?.withdrawals}));
   return details.join('\n');
 }
 
@@ -178,6 +181,7 @@ function productCell(row, product, month, point, current, group, actions) {
   value.title = (canEdit ? 'Stoc final · Apasă pentru opțiuni.' : 'Stoc final') + '\n' + details;
   value.setAttribute('aria-description', details);
   closing(cell, balance, usedSales(point), month, value);
+  appendForecastConfidence(cell, point?.forecast);
   if (point?.closingAdjustment) cell.append(element('small', 'Stoc ajustat'));
   receipt(cell, product, point, current, group, actions);
 }
@@ -844,6 +848,8 @@ function main() {
         : 'Istoricul comenzilor pentru acest grup nu este disponibil.';
     }
     const months = report.months.filter(item => item.month >= from && item.month <= to);
+    find('scForecastLegend').hidden = !report.products.some(product => product.months.some(point =>
+      point.month >= from && point.month <= to && forecastConfidence(point.forecast)));
     find('scProducts').replaceChildren(report.products.length ? worksheet(report, months, actions)
       : element('p', 'Categoria nu conține produse pentru grupul ales.', 'sc-empty'));
     reportElement.hidden = false;

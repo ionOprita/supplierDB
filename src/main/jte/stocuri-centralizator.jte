@@ -8,6 +8,7 @@
         <select id="centralizerGroup" disabled></select>
         <p id="centralizerNotice" role="status" aria-live="polite"></p>
         <button id="centralizerRetry" type="button" hidden>Reîncearcă</button>
+        @template.stockForecastLegend(id = "centralizerForecastLegend")
         <div id="centralizerGrid" hidden>
             <table id="centralizerTable" aria-label="Atenționări, luna epuizării și stoc la sfârșitul lunii, în bucăți">
                 <thead></thead>

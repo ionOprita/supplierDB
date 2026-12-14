@@ -189,12 +189,20 @@ class StockCategoryRoutesIntegrationTest {
         boolean foundTrimmer = false;
         for (var row : overview.get("products")) {
             assertEquals(monthCount, row.get("balances").size());
+            assertEquals(monthCount, row.get("scenarios").size());
             assertNotEquals("OLD", row.get("pnk").asString());
             if (row.get("pnk").asString().equals("P")) {
                 foundTrimmer = true;
                 assertTrue(row.get("continueToSell").asBoolean());
                 assertEquals("Trimmers", row.get("category").asString());
-                assertEquals(category.at("/products/0/months/0/stockEom"), row.at("/balances/0"));
+                var point = category.at("/products/0/months/0");
+                assertEquals(point.get("stockEom"), row.at("/balances/0"));
+                assertEquals(point.get("forecast"), row.at("/scenarios/0/forecast"));
+                assertEquals(point.get("usedMonthlySales"), row.at("/scenarios/0/demand"));
+                assertEquals(point.get("prudentStockEom"), row.at("/scenarios/0/prudent"));
+                assertEquals(point.get("optimisticStockEom"), row.at("/scenarios/0/optimistic"));
+                assertEquals(point.get("imports"), row.at("/scenarios/0/imports"));
+                assertEquals(point.get("withdrawals"), row.at("/scenarios/0/withdrawals"));
             }
             if (row.get("pnk").asString().equals("P2")) assertFalse(row.get("attention").asBoolean());
             if (row.get("pnk").asString().equals("P4")) {

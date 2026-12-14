@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.StockCategoryReport.Category;
 import ro.sellfluence.db.StockCategoryReport.ClosingAdjustment;
 import ro.sellfluence.db.StockCategoryReport.ForecastFormula;
+import ro.sellfluence.db.StockCategoryReport.ForecastMarket;
+import ro.sellfluence.db.StockCategoryReport.MarketProduct;
 import ro.sellfluence.db.StockCategoryReport.Movement;
 import ro.sellfluence.db.StockCategoryReport.Observation;
 import ro.sellfluence.db.StockCategoryReport.Point;
@@ -15,8 +17,10 @@ import ro.sellfluence.db.StockCategoryReport.SourceProduct;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -442,6 +446,110 @@ class StockCategoryReportTest {
         return new Observation(null, physicalCount, 1, null, null, null, null, NONE, NONE, null, 0, adjustment, null);
     }
 
+    @Test
+    void calibratesSeasonalDemandAndCarriesBothStockScenariosAcrossMonths() {
+        var source = source(Map.of(DEC.toString(), new Movement(n(40), n(-5), n(-3), n(500), null)));
+        var orders = new HashMap<LocalDate, Long>();
+        long[] observedErrors = {0, 1, 2, 3, 4, 5, 6, 7, 20, 90, 10, 0};
+        for (int i = 1; i <= 24; i++) {
+            long sales = 100L + (i <= observedErrors.length ? observedErrors[i - 1] : 0L);
+            orders.put(DEC.minusMonths(i).atDay(1), sales);
+        }
+        orders.put(DEC.atDay(1), 10L);
+        var market = new ForecastMarket(n(1200), n(1000),
+                Map.of("PNK", new MarketProduct(4, new BigDecimal("0.22"), new BigDecimal("1.10"))), NOV);
+        var points = forecastPoints(source, DEC.atDay(3), DEC.minusMonths(24).atDay(1), orders, Map.of(), market, Set.of());
+
+        var current = points.getFirst();
+        assertEquals("seasonal", current.salesBasis());
+        assertEquals("green", current.forecast().confidence());
+        assertEquals(4, current.forecast().rank());
+        assertEquals("2026-11", current.forecast().marketAsOf());
+        number(100, current.forecast().lastYearSales());
+        number(132, current.usedMonthlySales());
+        number(122, current.forecast().lower());
+        number(142, current.forecast().upper());
+        number("171.6", current.forecast().highDemand());
+        number(400, current.stockEom());
+        number("360.4", current.prudentStockEom());
+        number(410, current.optimisticStockEom());
+
+        var january = points.getLast();
+        number("145.2", january.usedMonthlySales());
+        number("171.64", january.prudentStockEom());
+        number("274.8", january.optimisticStockEom());
+
+        var stale = new ForecastMarket(n(1200), n(1000), market.products(), NOV.minusMonths(1));
+        var staleForecast = forecastPoints(source, DEC.atDay(3), DEC.minusMonths(24).atDay(1), orders,
+                Map.of(), stale, Set.of()).getFirst();
+        assertEquals("yellow", staleForecast.forecast().confidence());
+        number(100, staleForecast.usedMonthlySales());
+    }
+
+    @Test
+    void combinesKnownSalesWithSeasonalPaceWithoutApplyingStaleMarketFactors() {
+        var lastYear = DEC.minusYears(1).atDay(1);
+        var market = new ForecastMarket(n(2000), n(1000),
+                Map.of("PNK", new MarketProduct(2, new BigDecimal("0.24"), n(2))), NOV.minusMonths(4));
+        var current = forecastPoints(source(Map.of()), DEC.atDay(12), lastYear,
+                Map.of(lastYear, 100L, DEC.atDay(1), 20L), Map.of(), market, Set.of()).getFirst();
+
+        assertEquals("seasonal_to_date", current.salesBasis());
+        number("87.741935", current.usedMonthlySales());
+        number(2000, current.forecast().recentMarketUnits());
+        assertEquals(2, current.forecast().rank());
+        assertEquals("red", current.forecast().confidence());
+        assertEquals("2026-07", current.forecast().marketAsOf());
+    }
+
+    @Test
+    void recentOwnFallbackIgnoresIncompleteMonthsAndSurrendersToCurrentProration() {
+        var september = DEC.minusMonths(3);
+        var october = DEC.minusMonths(2);
+        var sales = Map.of(september.atDay(1), 30L, october.atDay(1), 999L, DEC.atDay(1), 12L, JAN.atDay(1), 1000L);
+        var market = new ForecastMarket(n(2000), n(1000), Map.of(), NOV);
+        var early = forecastPoints(source(Map.of()), DEC.atDay(3), september.atDay(1), sales,
+                Map.of(), market, Set.of(october));
+        var late = forecastPoints(source(Map.of()), DEC.atDay(12), september.atDay(1), sales,
+                Map.of(), market, Set.of(october));
+
+        assertEquals("recent_own", early.getFirst().salesBasis());
+        assertNull(early.getFirst().forecast().lastYearSales());
+        number(15, early.getFirst().usedMonthlySales());
+        number(12, early.getFirst().forecast().lower());
+        assertEquals("prorated", late.getFirst().salesBasis());
+        number("37.2", late.getFirst().usedMonthlySales());
+        number(15, late.getLast().usedMonthlySales());
+        assertNull(late.getLast().actualSales());
+    }
+
+    @Test
+    void manualDemandCollapsesTheIntervalAndObservedStockReanchorsBothScenarios() {
+        var source = source(Map.of(DEC.toString(), new Movement(null, null, null, n(500), null)));
+        var lastYear = DEC.minusYears(1).atDay(1);
+        var january = new Observation(null, 300L, 3, null, null, null, null, NONE, NONE, 60L, 0, null, 40L);
+        var points = forecastPoints(source, DEC.atDay(3), lastYear,
+                Map.of(lastYear, 100L, JAN.minusYears(1).atDay(1), 110L), Map.of(JAN, january),
+                ForecastMarket.EMPTY, Set.of());
+        assertTrue(points.getFirst().prudentStockEom().compareTo(points.getFirst().optimisticStockEom()) < 0);
+
+        var fixed = points.getLast();
+        assertEquals("manual", fixed.forecast().confidence());
+        assertEquals("manual_forecast", fixed.forecast().basis());
+        number(40, fixed.usedMonthlySales());
+        number(40, fixed.forecast().lower());
+        number(40, fixed.forecast().highDemand());
+        number(300, fixed.prudentStockEom());
+        number(300, fixed.optimisticStockEom());
+    }
+
+    private static List<Point> forecastPoints(Source source, LocalDate today, LocalDate coverage,
+                                              Map<LocalDate, Long> sales, Map<YearMonth, Observation> observations,
+                                              ForecastMarket market, Set<YearMonth> incomplete) {
+        return StockCategoryReport.calculate(CATEGORY, source, today, DEC, JAN, coverage, Map.of("PNK", sales),
+                Map.of("PNK", observations), Map.of(), market, Map.of("PNK", incomplete)).products().getFirst().months();
+    }
+
     private static Source source(Map<String, Movement> movements) {
         var product = new SourceProduct("Trimmer", "Company", "PNK", false, movements);
         return new Source("sheet", NOV.toString(), JAN.toString(), 5, new BigDecimal("0.5"),
@@ -456,4 +564,7 @@ class StockCategoryReportTest {
 
     private static BigDecimal n(long value) { return BigDecimal.valueOf(value); }
     private static void number(long expected, BigDecimal actual) { assertEquals(0, n(expected).compareTo(actual)); }
+    private static void number(String expected, BigDecimal actual) {
+        assertEquals(0, new BigDecimal(expected).compareTo(actual));
+    }
 }

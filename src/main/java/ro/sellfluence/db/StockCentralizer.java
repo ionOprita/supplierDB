@@ -1,5 +1,6 @@
 package ro.sellfluence.db;
 
+import ro.sellfluence.db.StockCategoryReport.ForecastEstimate;
 import ro.sellfluence.db.StockCategoryReport.TransportSettings;
 
 import java.math.BigDecimal;
@@ -20,9 +21,12 @@ public final class StockCentralizer {
     private StockCentralizer() {}
 
     public record Overview(String asOf, List<String> months, Map<String, List<String>> markers, List<Product> products) {}
+    public record Scenario(BigDecimal prudent, BigDecimal optimistic, BigDecimal demand, ForecastEstimate forecast,
+                           BigDecimal imports, BigDecimal withdrawals) {}
     public record Product(String name, String pnk, String category, List<BigDecimal> balances,
                           StockDepletionForecast.Estimate depletion, Boolean continueToSell, Boolean attention,
-                          String depletionMonth, boolean monthlyCoverageComplete) {}
+                          String depletionMonth, boolean monthlyCoverageComplete, List<Scenario> scenarios,
+                          Boolean highDemandAttention, String highDemandDepletionMonth) {}
 
     static Overview summarize(LocalDate today, List<StockCategoryReport.Report> categories,
                               Map<UUID, StockDepletionForecast.DeliveryWindow> deliveries,
@@ -31,6 +35,7 @@ public final class StockCentralizer {
         var end = current.plusMonths(8).withMonth(12);
         var air = arrival(today, settings.airMonths());
         var sea = arrival(today, settings.seaMonths());
+        var seaMonth = sea == null ? null : YearMonth.from(sea);
         var rail = railArrival(air, sea, settings);
         var months = new ArrayList<String>();
         var markers = new HashMap<String, List<String>>();
@@ -52,12 +57,29 @@ public final class StockCentralizer {
             for (var product : category.products()) {
                 if (product.withdrawn()) continue;
                 var closings = new HashMap<String, BigDecimal>();
-                for (var point : product.months()) closings.put(point.month(), point.stockEom());
+                var prudentClosings = new HashMap<String, BigDecimal>();
+                var scenarios = new HashMap<String, Scenario>();
+                boolean hasHighDemand = false;
+                for (var point : product.months()) {
+                    closings.put(point.month(), point.stockEom());
+                    if (YearMonth.parse(point.month()).isBefore(current)) continue;
+                    var forecast = point.forecast();
+                    prudentClosings.put(point.month(), point.prudentStockEom());
+                    scenarios.put(point.month(), new Scenario(point.prudentStockEom(), point.optimisticStockEom(),
+                            point.usedMonthlySales(), forecast, point.imports(), point.withdrawals()));
+                    if (forecast != null && forecast.highDemand() != null && point.usedMonthlySales() != null
+                            && forecast.highDemand().compareTo(point.usedMonthlySales()) > 0) {
+                        hasHighDemand = true;
+                    }
+                }
                 var continuing = product.pnk() == null ? null : selling.get(product.pnk());
-                var risk = monthlyRisk(closings, current, last, sea == null ? null : YearMonth.from(sea), continuing);
+                var risk = monthlyRisk(closings, current, last, seaMonth, continuing);
+                var highDemandRisk = hasHighDemand ? monthlyRisk(prudentClosings, current, last, seaMonth, continuing) : null;
                 rows.add(new Product(product.name(), product.pnk(), category.title(), months.stream().map(closings::get).toList(),
                         StockDepletionForecast.estimate(today, product.months(), deliveries, fullSalesHistory),
-                        continuing, risk.attention(), risk.firstNegative(), risk.complete()));
+                        continuing, risk.attention(), risk.firstNegative(), risk.complete(),
+                        months.stream().map(scenarios::get).toList(), highDemandRisk == null ? null : highDemandRisk.attention(),
+                        highDemandRisk == null ? null : highDemandRisk.firstNegative()));
             }
         }
         return new Overview(today.toString(), months, markers, rows);

@@ -30,6 +30,7 @@
                 <li class="sc-legend-low" id="scLowStock">Stoc redus</li>
                 <li class="sc-legend-depleted">Stoc zero sau negativ</li>
             </ul>
+            @template.stockForecastLegend(id = "scForecastLegend")
             <p id="scCoverage" hidden></p>
             <div id="scProducts"></div>
         </section>

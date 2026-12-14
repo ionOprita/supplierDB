@@ -4,6 +4,8 @@ import ch.claudio.db.DB;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import ro.sellfluence.db.StockCategoryReport.Category;
 import ro.sellfluence.db.StockCategoryReport.ClosingAdjustment;
+import ro.sellfluence.db.StockCategoryReport.ForecastMarket;
+import ro.sellfluence.db.StockCategoryReport.MarketLink;
 import ro.sellfluence.db.StockCategoryReport.Observation;
 import ro.sellfluence.db.StockCategoryReport.QuantityOverride;
 import ro.sellfluence.db.StockCategoryReport.Report;
@@ -25,6 +27,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -221,14 +224,21 @@ public final class StockCategoryTable {
     private static final class CategoryInputs {
         final Map<String, Map<YearMonth, Observation>> observations = new HashMap<>();
         final Map<String, Map<YearMonth, List<Shipment>>> shipments = new HashMap<>();
+        ForecastMarket market = ForecastMarket.EMPTY;
     }
 
-    private record ReportInputs(LocalDate coverage, Map<String, Map<LocalDate, Long>> actuals,
-                                Map<Integer, CategoryInputs> categories, Set<String> unknownCurrentSales) {
+    private record ReportInputs(LocalDate coverage, StockCategorySales.MonthlySales sales,
+                                Map<Integer, CategoryInputs> categories, boolean forProfitStock) {
+        Set<String> unknownCurrentSales() { return sales.unknownCurrentQuantities(); }
+
         Report calculate(Loaded category, LocalDate today, YearMonth from, YearMonth to) {
             var data = categories.get(category.header().id());
+            if (forProfitStock) {
+                return StockCategoryReport.calculate(category.header(), category.source(), today, from, to, coverage,
+                        sales.units(), data.observations, data.shipments);
+            }
             return StockCategoryReport.calculate(category.header(), category.source(), today, from, to, coverage,
-                    actuals, data.observations, data.shipments);
+                    sales.units(), data.observations, data.shipments, data.market, sales.incompleteMonths());
         }
     }
 
@@ -238,7 +248,7 @@ public final class StockCategoryTable {
     }
 
     private static ReportInputs readInputs(Connection c, String group, List<Loaded> categories, LocalDate today,
-                                           YearMonth to, boolean throughToday) throws SQLException {
+                                           YearMonth to, boolean forProfitStock) throws SQLException {
         var first = categories.stream().map(cat -> StockCategoryReport.month(cat.source().firstMonth()))
                 .min(YearMonth::compareTo).orElseThrow();
         var pnks = categories.stream().flatMap(cat -> cat.source().products().stream()).map(SourceProduct::pnk)
@@ -246,18 +256,37 @@ public final class StockCategoryTable {
         var coverage = StockCategorySales.firstOrderDate(c, group);
         var current = YearMonth.from(today);
         var salesEnd = to.isBefore(current) ? to : current;
-        var sales = coverage == null || salesEnd.isBefore(first) ? new StockCategorySales.MonthlySales(Map.of(), Set.of())
-                : StockCategorySales.monthly(c, group, pnks, first.atDay(1), salesEnd.atDay(1), throughToday ? today : null);
+        // The forecast tests its seasonal baseline over twelve closed months and needs their prior-year counterparts.
+        var lookback = current.minusMonths(24);
+        var salesStart = !forProfitStock && lookback.isBefore(first) ? lookback : first;
+        var sales = coverage == null || salesEnd.isBefore(salesStart) ? new StockCategorySales.MonthlySales(Map.of(), Set.of())
+                : StockCategorySales.monthly(c, group, pnks, salesStart.atDay(1), salesEnd.atDay(1), forProfitStock ? today : null);
         var inputs = new HashMap<Integer, CategoryInputs>();
         categories.forEach(cat -> inputs.put(cat.header().id(), new CategoryInputs()));
         var ids = c.createArrayOf("integer", inputs.keySet().toArray(Integer[]::new));
         try {
-            loadObservations(c, group, ids, to, inputs, throughToday ? today : null);
+            loadObservations(c, group, ids, to, inputs, forProfitStock ? today : null);
             loadShipments(c, group, ids, first, to, inputs);
         } finally {
             ids.free();
         }
-        return new ReportInputs(coverage, sales.units(), inputs, sales.unknownCurrentQuantities());
+        if (!forProfitStock) loadMarketSignals(c, categories, pnks, current, inputs);
+        return new ReportInputs(coverage, sales, inputs, forProfitStock);
+    }
+
+    private static void loadMarketSignals(Connection c, List<Loaded> categories, List<String> pnks, YearMonth current,
+                                          Map<Integer, CategoryInputs> inputs) throws SQLException {
+        var links = new HashMap<Integer, MarketLink>();
+        for (var category : categories) {
+            var source = category.source();
+            var header = category.header();
+            var link = source.marketLink() == null
+                    ? StockCategoryMarketLinks.verified(source.spreadsheetId(), header.id(), header.title()) : source.marketLink();
+            if (link != null) links.put(header.id(), link);
+        }
+        var market = StockCategoryMarket.load(c, links.values(),
+                pnks.stream().map(pnk -> pnk.toUpperCase(Locale.ROOT)).distinct().toList(), current);
+        links.forEach((id, link) -> inputs.get(id).market = market.getOrDefault(link, ForecastMarket.EMPTY));
     }
 
     private static void loadObservations(Connection c, String group, java.sql.Array ids, YearMonth to,

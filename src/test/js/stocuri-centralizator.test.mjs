@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {compareProducts, dailyDetail, depletionMonthLabel} from '../../main/resources/static/js/stocuri-centralizator.js';
+import {compareProducts, dailyDetail, depletionMonthLabel, highDemandWarning} from '../../main/resources/static/js/stocuri-centralizator.js';
 
 const asOf = '2026-03-01';
 const detail = (status, earliest = null, latest = null) => dailyDetail({status, earliest, latest}, asOf);
@@ -28,4 +28,12 @@ test('products with the earliest possible shortages precede rows without a date'
   const rows = [product('P10', null), product('P4', '2027-01-01'), product('P2', null),
     product('P3', '2026-12-29'), product('P1', '2026-12-29')];
   assert.deepEqual(rows.sort(compareProducts).map(row => row.name), ['P1', 'P3', 'P4', 'P2', 'P10']);
+});
+
+test('high-demand warnings are independent of the base depletion signal', () => {
+  const warning = highDemandWarning({attention: false, highDemandAttention: true, highDemandDepletionMonth: '2027-10'});
+  assert.equal(warning.state, 'risk');
+  assert.match(warning.details, /octombrie 2027/);
+  assert.equal(highDemandWarning({attention: false, highDemandAttention: false}).state, 'covered');
+  assert.equal(highDemandWarning({attention: false}).state, 'unknown');
 });

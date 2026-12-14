@@ -1,4 +1,5 @@
 import {GROUP_NAMES} from './stock-groups.js';
+import {appendForecastConfidence, forecastConfidence, forecastDetails} from './stock-forecast.js';
 
 const API = '/app/stocuri';
 const numberFormat = new Intl.NumberFormat('ro-RO', {maximumFractionDigits: 0, signDisplay: 'negative'});
@@ -37,6 +38,20 @@ export function depletionMonthLabel(product) {
   return product.monthlyCoverageComplete ? '—' : 'Date insuficiente';
 }
 
+export function highDemandWarning(product) {
+  if (product.highDemandAttention === true) {
+    const month = product.highDemandDepletionMonth;
+    return {state: 'risk', label: month ? 'Risc · ' + monthHeader.format(date(month + '-01')) : 'Risc',
+      details: month ? 'Primul sold lunar negativ la cerere ridicată · ' + monthYear.format(date(month + '-01')) + '.'
+        : 'Risc de sold negativ până la luna SEA, inclusiv.'};
+  }
+  if (product.highDemandAttention === false) {
+    return {state: 'covered', label: '—', details: product.continueToSell === false
+      ? 'Produsul este marcat ca necontinuat.' : 'Cu cerere ridicată, soldul lunar rămâne cel puțin zero până la luna SEA.'};
+  }
+  return {state: 'unknown', label: '—', details: 'Date insuficiente pentru evaluarea cererii ridicate.'};
+}
+
 const markerTitles = {
   Azi: 'Luna curentă',
   AIR: 'Sosirea estimată în stoc pentru o comandă plasată azi, transportată cu avionul.',
@@ -46,6 +61,7 @@ const markerTitles = {
 };
 const transportPriority = ['SEA', 'AIR', 'RAIL'];
 const attentionRule = 'Produsul se continuă și are cel puțin un sold lunar negativ între luna curentă și luna SEA, inclusiv.';
+const highDemandRule = 'Risc de sold negativ până la luna SEA când cererea este cu cel puțin 30% peste estimarea de bază.';
 
 function describe(cell, text) {
   cell.title = text;
@@ -87,6 +103,7 @@ function render(table, {asOf, months, markers, products}) {
   }
   heading('Produs');
   heading('Atenție!').title = attentionRule;
+  heading('Cerere ridicată').title = highDemandRule;
   heading('Luna epuizării').title = 'Prima lună, începând de azi, cu stoc negativ la sfârșitul lunii.';
   const columns = months.map(month => {
     const monthMarkers = markers[month] ?? [];
@@ -137,6 +154,12 @@ function render(table, {asOf, months, markers, products}) {
       attention.textContent = '—';
       describe(attention, 'Date insuficiente pentru verificarea atenționării.');
     }
+    const warning = highDemandWarning(product);
+    const highDemand = row.insertCell();
+    highDemand.dataset.metric = 'highDemandRisk';
+    highDemand.dataset.risk = warning.state;
+    highDemand.textContent = warning.label;
+    describe(highDemand, warning.details);
     const estimate = row.insertCell();
     estimate.dataset.metric = 'depletionMonth';
     estimate.dataset.status = product.depletion.status;
@@ -151,7 +174,17 @@ function render(table, {asOf, months, markers, products}) {
       if (transport) cell.dataset.transport = transport;
       cell.textContent = value == null ? '—' : numberFormat.format(value);
       cell.classList.toggle('depleted', value != null && value < 0);
-      if (value == null) cell.title = 'Stoc necunoscut';
+      const scenario = product.scenarios?.[index];
+      if (scenario) {
+        const details = forecastDetails(scenario);
+        if (scenario.demand != null) details.unshift('Vânzări estimate · ' + numberFormat.format(scenario.demand) + ' buc.');
+        if (value == null) details.unshift('Stoc necunoscut');
+        if (details.length) {
+          cell.dataset.forecastDetails = '';
+          describe(cell, details.join('\n'));
+        }
+        appendForecastConfidence(cell, scenario.forecast, true);
+      } else if (value == null) cell.title = 'Stoc necunoscut';
     });
     body.append(row);
   }
@@ -164,6 +197,7 @@ function main() {
   const retry = document.getElementById('centralizerRetry');
   const grid = document.getElementById('centralizerGrid');
   const table = document.getElementById('centralizerTable');
+  const forecastLegend = document.getElementById('centralizerForecastLegend');
   let controller;
 
   function message(text, retryAction) {
@@ -181,12 +215,15 @@ function main() {
     url.searchParams.set('group', group.value);
     history.replaceState(null, '', url);
     grid.hidden = true;
+    forecastLegend.hidden = true;
     message('Se încarcă stocurile…');
     try {
       const report = await read(API + '/' + encodeURIComponent(group.value) + '/centralizator', active.signal);
       if (active.signal.aborted) return;
       render(table, report);
       grid.hidden = !report.products.length;
+      forecastLegend.hidden = !report.products.some(product => product.scenarios?.some(scenario =>
+        forecastConfidence(scenario?.forecast)));
       message(grid.hidden ? 'Grupul nu are produse active în stocuri.' : '');
     } catch (error) {
       if (!active.signal.aborted) message(error.message, loadGroup);

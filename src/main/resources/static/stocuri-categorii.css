@@ -38,6 +38,8 @@
 }
 #stockCategories tr > :last-child { border-right: 0; }
 #stockCategories table small { display: block; color: var(--muted); font-weight: normal; font-size: .74rem; }
+#stockCategories .stock-forecast-legend { margin-top: .3rem; }
+#stockCategories td .stock-forecast-chip { margin-top: .18rem; }
 #stockCategories thead { position: sticky; top: 0; z-index: 3; }
 #stockCategories thead th { position: static; background: var(--surface); text-align: center; vertical-align: middle; }
 #stockCategories thead .sc-sticky, #stockCategories .sc-sticky {

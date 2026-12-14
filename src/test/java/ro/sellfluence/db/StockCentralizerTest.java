@@ -84,6 +84,38 @@ class StockCentralizerTest {
     }
 
     @Test
+    void showsTheCategoryForecastAndItsHighDemandWarningIndependentlyOfBaseStock() {
+        var current = YearMonth.from(TODAY);
+        var prior = current.minusYears(1);
+        var move = new StockCategoryReport.Movement(new BigDecimal("20"), new BigDecimal("-5"), null,
+                new BigDecimal("100"), null);
+        var product = new StockCategoryReport.SourceProduct("Model", "S", "PNK", false,
+                Map.of(current.toString(), move));
+        var source = new StockCategoryReport.Source(null, prior.toString(), current.toString(), 20, BigDecimal.ZERO,
+                Map.of(), List.of(product));
+        var category = new StockCategoryReport.Category("S", 1, "Category", 1);
+        var report = StockCategoryReport.calculate(category, source, TODAY, current, current, prior.atDay(1),
+                Map.of("PNK", Map.of(prior.atDay(1), 100L)), Map.of(), Map.of(), StockCategoryReport.ForecastMarket.EMPTY);
+        var row = StockCentralizer.summarize(TODAY, List.of(report), Map.of(), Map.of("PNK", true),
+                new TransportSettings(0, 0, 12, 42, 90)).products().getFirst();
+        var point = report.products().getFirst().months().getFirst();
+        var scenario = row.scenarios().getFirst();
+
+        assertEquals(0, new BigDecimal("15").compareTo(row.balances().getFirst()));
+        assertEquals(0, new BigDecimal("-15").compareTo(scenario.prudent()));
+        assertEquals(0, new BigDecimal("45").compareTo(scenario.optimistic()));
+        assertEquals(point.forecast(), scenario.forecast());
+        assertEquals(point.usedMonthlySales(), scenario.demand());
+        assertEquals(new BigDecimal("20"), scenario.imports());
+        assertEquals(new BigDecimal("-5"), scenario.withdrawals());
+        assertEquals(false, row.attention());
+        assertNull(row.depletionMonth());
+        assertEquals(true, row.highDemandAttention());
+        assertEquals(current.toString(), row.highDemandDepletionMonth());
+        assertNull(row.scenarios().get(1));
+    }
+
+    @Test
     void onlyWarehouseReceiptOrSingleStageFinalDeliveryDatesScheduleStock() {
         var first = TODAY.plusDays(2);
         var last = TODAY.plusDays(5);

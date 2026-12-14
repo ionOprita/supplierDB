@@ -395,6 +395,8 @@ class StockCategoryBrowserTest {
             var quantity = page.locator("#scClosingQty");
             var save = page.locator("#scClosingSave");
             assertThat(number).hasText("812");
+            assertThat(stock.locator(".stock-forecast-chip")).isVisible();
+            assertStockHover(stock, "Încredere în estimare");
             number.press("Enter");
             assertThat(page.locator("#scActionsDialog")).isVisible();
             page.locator("#scActionClosing").click();
@@ -533,7 +535,11 @@ class StockCategoryBrowserTest {
         page.locator("#appNavigation a[href='" + CENTRALIZER + "']").click();
         assertThat(page).hasTitle("Centralizator stoc");
         var table = page.locator("#centralizerTable");
-        assertThat(table.locator("tr[data-pnk='B1'] td[data-month='" + future + "']")).hasText("800");
+        var estimateCell = table.locator("tr[data-pnk='B1'] td[data-month='" + future + "']");
+        assertThat(estimateCell).hasText("800");
+        assertThat(estimateCell.locator(".stock-forecast-dot")).isVisible();
+        assertThat(estimateCell).hasAttribute("aria-description", Pattern.compile(".*Încredere în estimare.*", Pattern.DOTALL));
+        assertThat(table.getByText("Cerere ridicată", new Locator.GetByTextOptions().setExact(true))).isVisible();
         page.locator("#centralizerGroup").selectOption("K");
         var row = table.locator("tr[data-pnk='K1']");
         assertThat(row.locator("td[data-status='date']")).hasAttribute("aria-description", Pattern.compile(".*10 .*", Pattern.DOTALL));
