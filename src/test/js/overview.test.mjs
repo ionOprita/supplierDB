@@ -51,12 +51,26 @@ function fullMonthReport(month, overrides = {}) {
 }
 
 function fixture() {
-  const elements = Object.fromEntries(['Dashboard', 'Month', 'MonthSelect', 'Refresh', 'Status', 'Unassigned', 'Empty', 'Companies']
-    .map(suffix => [`overview${suffix}`, new Element()]));
+  let focused;
+  const createElement = tag => {
+    const node = new Element(tag);
+    node.focus = () => { focused = node; };
+    return node;
+  };
+  const elements = Object.fromEntries(['Dashboard', 'Month', 'MonthSelect', 'MonthPicker', 'PickerYear', 'PickerMonths',
+    'PreviousYear', 'NextYear', 'RangeSelect', 'RangePicker', 'RangeForm', 'RangeFrom', 'RangeTo', 'RangeError',
+    'Refresh', 'Status', 'Unassigned', 'Empty', 'Companies']
+    .map(suffix => [`overview${suffix}`, createElement()]));
   elements.overviewEmpty.hidden = true;
   elements.overviewUnassigned.hidden = true;
-  elements.overviewMonthSelect.max = '';
   elements.overviewMonthSelect.disabled = true;
+  elements.overviewMonthPicker.hidden = true;
+  elements.overviewRangeSelect.disabled = true;
+  elements.overviewRangePicker.hidden = true;
+  elements.overviewRangePicker.appendChild(elements.overviewRangeForm);
+  elements.overviewRangeForm.replaceChildren(elements.overviewRangeFrom, elements.overviewRangeTo, elements.overviewRangeError);
+  elements.overviewMonthPicker.replaceChildren(elements.overviewPreviousYear, elements.overviewPickerYear,
+    elements.overviewNextYear, elements.overviewPickerMonths);
   function find(node, id) {
     if (node.id === id) return node;
     for (const child of node.children) {
@@ -67,7 +81,7 @@ function fixture() {
   }
   const documentListeners = new Map();
   const document = {getElementById: id => elements[id] ?? find(elements.overviewCompanies, id),
-    createElement: tag => new Element(tag),
+    createElement,
     addEventListener(type, listener) {
       const listeners = documentListeners.get(type) ?? new Set();
       listeners.add(listener);
@@ -99,12 +113,29 @@ function fixture() {
   const respond = (index, data, status = 200) => requests[index].resolve({ok: status < 400, status, json: async () => data});
   const activeCharts = () => charts.filter(chart => !chart.destroyed);
   const chart = metric => activeCharts().find(chart => chart.canvas.id === `overview${metric}Chart`);
-  const select = (metric, key) => {
-    const input = byId(`${metric}Company`);
+  const select = (metric, key, filter = 'Company') => {
+    const input = byId(`${metric}${filter}`);
     input.value = key;
     return input.dispatch('change');
   };
-  return {controller, theme, requests, charts, chartState, byId, respond, activeCharts, chart, select, dispatch, documentListeners};
+  const monthChoice = month => byId('PickerMonths').children.find(button => button.dataset.month === month);
+  const selectMonth = month => {
+    if (byId('MonthPicker').hidden) byId('MonthSelect').dispatch('click');
+    const difference = Number(month.slice(0, 4)) - Number(byId('PickerYear').textContent);
+    const arrow = byId(difference < 0 ? 'PreviousYear' : 'NextYear');
+    for (let step = 0; step < Math.abs(difference); step++) arrow.dispatch('click');
+    const target = monthChoice(month);
+    assert.ok(target, `Missing month choice ${month}`);
+    return byId('PickerMonths').dispatch('click', {target});
+  };
+  const selectRange = (from, to) => {
+    if (byId('RangePicker').hidden) byId('RangeSelect').dispatch('click');
+    byId('RangeFrom').value = from;
+    byId('RangeTo').value = to;
+    return byId('RangeForm').dispatch('submit', {preventDefault() {}});
+  };
+  return {controller, theme, requests, charts, chartState, byId, respond, activeCharts, chart, select, dispatch,
+    documentListeners, monthChoice, selectMonth, selectRange, focused: () => focused};
 }
 
 test('builds complete 28, 29, 30 and 31 day calendars without local timezone shifts', () => {
@@ -129,7 +160,7 @@ test('theme changes repaint both current charts without resetting selections or 
   assert.deepEqual(page.activeCharts(), charts);
   assert.equal(page.requests.length, 1);
   assert.equal(page.byId('OrdersCompany').value, SECOND);
-  assert.equal(page.byId('MonthSelect').value, '2026-11');
+  assert.equal(page.byId('Month').textContent, 'November 2026');
   charts.forEach((chart, index) => {
     assert.equal(chart.config.data.datasets, datasets[index]);
     assert.deepEqual(chart.updates, ['none']);
@@ -154,8 +185,7 @@ test('default report shows exactly two charts with a separate exact daily line f
   await page.controller.ready;
 
   assert.equal(page.byId('Month').textContent, 'November 2026');
-  assert.equal(page.byId('MonthSelect').value, '2026-11');
-  assert.equal(page.byId('MonthSelect').max, '2026-11');
+  assert.equal(page.byId('MonthPicker').hidden, true);
   assert.equal(page.byId('Companies').children.length, 2);
   assert.equal(page.byId('Companies').children[0].getAttribute('aria-labelledby'), 'overviewOrdersTitle');
   assert.equal(page.byId('Companies').children[1].getAttribute('aria-labelledby'), 'overviewReturnsTitle');
@@ -307,8 +337,7 @@ test('help follows successful reports and retains its old through-date after a f
   const oldCopy = oldInfo.textContent;
   page.select('Orders', FIRST);
   assert.equal(page.byId('OrdersInfoText'), oldInfo, 'local filtering preserves the reporting period and help control');
-  page.byId('MonthSelect').value = '2026-10';
-  const failing = page.controller.refresh();
+  const failing = page.selectMonth('2026-10');
   page.respond(1, null, 500);
   await failing;
   assert.equal(page.byId('OrdersInfoText'), oldInfo);
@@ -381,6 +410,191 @@ test('each chart independently filters cached company data without fetching or c
   assert.equal(page.activeCharts().length, 2);
 });
 
+test('product filters combine with company filters independently and keep sparse days aligned', async () => {
+  const page = fixture();
+  const products = [
+    {pnk: 'PNK-A', name: 'Air purifier', companyKeys: [FIRST, SECOND], days: [
+      {companyKey: FIRST, day: 1, orders: 3, returns: -1},
+      {companyKey: FIRST, day: 3, orders: 8, returns: 1},
+      {companyKey: SECOND, day: 2, orders: 1, returns: 0}]},
+    {pnk: 'PNK-B', name: 'Brush', companyKeys: [FIRST], days: []}
+  ];
+  page.respond(0, report({products}));
+  await page.controller.ready;
+  assert.deepEqual(page.byId('OrdersProduct').children.map(option => option.textContent),
+    ['All products', 'Air purifier · PNK-A', 'Brush · PNK-B']);
+  const returns = page.chart('Returns');
+
+  page.select('Orders', 'PNK-A', 'Product');
+  assert.equal(page.chart('Returns'), returns);
+  assert.equal(page.byId('OrdersTotal').textContent, '12');
+  assert.match(page.byId('OrdersScope').textContent, /All companies · Air purifier · PNK-A/);
+  assert.deepEqual(page.chart('Orders').config.data.datasets.map(item => item.data.slice(0, 4)),
+    [[3, 0, 8, null], [0, 1, 0, null]]);
+
+  page.select('Returns', FIRST);
+  page.select('Returns', 'PNK-A', 'Product');
+  assert.deepEqual(page.chart('Returns').config.data.datasets[0].data.slice(0, 4), [-1, 0, 1, null]);
+  page.select('Orders', 'PNK-B', 'Product');
+  assert.deepEqual(page.chart('Orders').config.data.datasets[0].data.slice(0, 4), [0, 0, 0, null]);
+  page.select('Orders', SECOND);
+  assert.deepEqual(page.byId('OrdersProduct').children.map(option => option.value), ['', 'PNK-A']);
+  assert.equal(page.byId('OrdersProduct').value, '');
+  assert.equal(page.byId('OrdersTotal').textContent, '3');
+  assert.equal(page.byId('ReturnsProduct').value, 'PNK-A');
+  assert.equal(page.requests.length, 1);
+
+  const switching = page.selectMonth('2026-10');
+  assert.equal(page.byId('ReturnsProduct').disabled, true);
+  page.respond(1, fullMonthReport('2026-10', {products: products.map(product => ({...product, days: []}))}));
+  await switching;
+  assert.equal(page.byId('ReturnsProduct').value, 'PNK-A');
+  assert.equal(page.byId('ReturnsTotal').textContent, '0');
+  assert.equal(page.byId('ReturnsProduct').disabled, false);
+  page.select('Returns', '', 'Product');
+  page.select('Returns', '');
+  assert.equal(page.byId('ReturnsTotal').textContent, '31');
+});
+
+test('calendar arrows browse one year at a time and only a month choice loads the charts', async () => {
+  const page = fixture();
+  const trigger = page.byId('MonthSelect');
+  const picker = page.byId('MonthPicker');
+  const left = page.byId('PreviousYear');
+  const right = page.byId('NextYear');
+  page.respond(0, report());
+  await page.controller.ready;
+  trigger.dispatch('click');
+  assert.equal(picker.hidden, false);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(page.byId('PickerYear').textContent, '2026');
+  assert.equal(page.byId('PickerMonths').children.length, 12);
+  assert.equal(page.monthChoice('2026-11').getAttribute('aria-pressed'), 'true');
+  assert.equal(page.focused(), page.monthChoice('2026-11'));
+  assert.equal(page.monthChoice('2026-12').disabled, true);
+  assert.equal(right.disabled, true);
+  right.dispatch('click');
+  assert.equal(page.byId('PickerYear').textContent, '2026');
+
+  left.dispatch('click');
+  assert.equal(page.byId('PickerYear').textContent, '2025');
+  assert.equal(page.monthChoice('2025-12').disabled, false);
+  assert.equal(right.disabled, false);
+  right.dispatch('click');
+  assert.equal(page.byId('PickerYear').textContent, '2026');
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.byId('Month').textContent, 'November 2026');
+
+  const older = page.selectMonth('2025-12');
+  assert.equal(page.requests[1].url, '/app/overview?month=2025-12');
+  assert.equal(picker.hidden, true);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(trigger.getAttribute('aria-disabled'), 'true');
+  assert.equal(page.focused(), trigger);
+  trigger.dispatch('click');
+  assert.equal(picker.hidden, true);
+  page.respond(1, fullMonthReport('2025-12'));
+  await older;
+  assert.equal(page.byId('Month').textContent, 'December 2025');
+
+  trigger.dispatch('click');
+  assert.equal(page.byId('PickerYear').textContent, '2025');
+  const escape = page.dispatch('keydown', {key: 'Escape', defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; }});
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(picker.hidden, true);
+  assert.equal(page.focused(), trigger);
+  trigger.dispatch('click');
+  page.dispatch('pointerdown', {target: page.byId('Refresh')});
+  assert.equal(picker.hidden, true);
+  trigger.dispatch('click');
+  page.controller.destroy();
+  assert.equal(picker.hidden, true);
+  assert.equal(left.listeners.has('click'), false);
+  assert.equal(right.listeners.has('click'), false);
+  assert.equal(page.documentListeners.get('focusin').size, 0);
+});
+
+test('a date range spans the exact days across months and retries after a failed request', async () => {
+  const page = fixture();
+  const product = {pnk: 'PNK-A', name: 'Air purifier', companyKeys: [FIRST], days: [
+    {companyKey: FIRST, day: 1, orders: 2, returns: -1}, {companyKey: FIRST, day: 3, orders: 3, returns: 1}]};
+  const monthly = report({products: [product]});
+  page.respond(0, monthly);
+  await page.controller.ready;
+  page.select('Orders', FIRST);
+  page.select('Orders', 'PNK-A', 'Product');
+  const previous = page.activeCharts();
+
+  const trigger = page.byId('RangeSelect');
+  page.byId('MonthSelect').dispatch('click');
+  trigger.dispatch('click');
+  assert.equal(page.byId('MonthPicker').hidden, true);
+  assert.equal(page.byId('RangePicker').hidden, false);
+  assert.equal(page.byId('RangeFrom').value, '2026-11-01');
+  assert.equal(page.byId('RangeTo').value, '2026-11-03');
+  assert.equal(page.byId('RangeTo').max, '2026-11-03');
+  assert.equal(page.requests.length, 1);
+
+  const request = '/app/overview?from=2026-10-31&to=2026-11-02';
+  const attempt = page.selectRange('2026-10-31', '2026-11-02');
+  assert.equal(page.requests[1].url, request);
+  assert.equal(page.byId('RangePicker').hidden, true);
+  assert.equal(page.focused(), trigger);
+  page.respond(1, null, 500);
+  await attempt;
+  assert.deepEqual(page.activeCharts(), previous);
+  assert.equal(page.byId('Month').textContent, 'November 2026');
+  assert.match(page.byId('Status').textContent, /Unable to load Oct 31 – Nov 2, 2026/);
+  trigger.dispatch('click');
+  assert.equal(page.byId('RangeFrom').value, '2026-10-31');
+  assert.equal(page.byId('RangeTo').value, '2026-11-02');
+
+  const retry = page.byId('Refresh').dispatch('click');
+  const {month, ...data} = monthly;
+  const days = ['2026-10-31', '2026-11-01', '2026-11-02'];
+  assert.equal(page.requests[2].url, request);
+  page.respond(2, {...data, fromDate: days[0], throughDate: days.at(-1), days});
+  await retry;
+  assert.equal(page.byId('Month').textContent, 'Oct 31 – Nov 2, 2026');
+  assert.equal(page.byId('OrdersCompany').value, FIRST);
+  assert.equal(page.byId('OrdersProduct').value, 'PNK-A');
+  assert.deepEqual(page.chart('Orders').config.data.datasets[0].data, [2, 0, 3]);
+  assert.deepEqual(page.chart('Returns').config.data.labels, days);
+  assert.equal(page.byId('OrdersTotal').textContent, '5');
+  assert.match(page.byId('OrdersScope').textContent, /period total/);
+  const ticks = page.chart('Returns').config.options.scales.x.ticks;
+  assert.equal(ticks.callback.call({getLabelForValue: () => days[0]}, 0), 'Oct 31');
+  assert.equal(ticks.callback.call({getLabelForValue: () => days[1]}, 1), 'Nov 1');
+
+  const monthSelection = page.selectMonth('2026-11');
+  assert.equal(page.requests[3].url, '/app/overview?month=2026-11');
+  page.respond(3, monthly);
+  await monthSelection;
+  assert.equal(page.byId('Month').textContent, 'November 2026');
+  assert.match(page.byId('OrdersScope').textContent, /month to date/);
+});
+
+test('invalid range dates do not load reports and a one-day range is accepted', async () => {
+  const page = fixture();
+  page.respond(0, report());
+  await page.controller.ready;
+  for (const [from, to] of [['', '2026-11-03'], ['2026-11-03', '2026-11-01'], ['2026-11-01', '2026-11-04'],
+    ['2024-02-30', '2024-03-01'], ['2024-01-01', '2025-01-01']]) {
+    page.selectRange(from, to);
+    assert.equal(page.byId('RangePicker').hidden, false);
+    assert.match(page.byId('RangeError').textContent, /366 days/);
+    assert.equal(page.requests.length, 1);
+  }
+  const date = '2024-02-29';
+  const selected = page.selectRange(date, date);
+  assert.equal(page.requests[1].url, `/app/overview?from=${date}&to=${date}`);
+  page.respond(1, {fromDate: date, throughDate: date, days: [date], companies: [], unassignedReturns: 0});
+  await selected;
+  assert.equal(page.byId('Month').textContent, 'Feb 29, 2024');
+  assert.deepEqual(page.chart('Orders').config.data.labels, [date]);
+});
+
 test('signed product quantities remain exact, use unit labels, and returns are not deducted from Orders', async () => {
   const page = fixture();
   page.respond(0, report({unassignedReturns: -2, companies: [
@@ -420,15 +634,14 @@ test('month changes and Refresh preserve independent keys and colors despite rep
   const oldOrdersSelect = page.byId('OrdersCompany');
   const oldCharts = page.activeCharts();
   assert.match(page.byId('Unassigned').textContent, /1 returned unit could not be assigned.*is excluded/);
-  page.byId('MonthSelect').value = '2026-10';
-  const switching = page.byId('MonthSelect').dispatch('change');
+  const switching = page.selectMonth('2026-10');
   await page.controller.refresh();
   assert.equal(page.requests.length, 2);
   assert.equal(page.requests[1].url, '/app/overview?month=2026-10');
   assert.equal(page.byId('OrdersCompany').disabled, true);
   assert.equal(page.byId('ReturnsCompany').disabled, true);
   assert.equal(page.byId('Refresh').disabled, true);
-  assert.equal(page.byId('MonthSelect').disabled, true);
+  assert.equal(page.byId('MonthSelect').getAttribute('aria-disabled'), 'true');
   const historical = fullMonthReport('2026-10', {unassignedReturns: 2});
   historical.companies.reverse();
   page.respond(1, historical);
@@ -513,15 +726,13 @@ test('failed selection retains old filtered charts, names both months, and retri
   page.select('Orders', FIRST);
   const cards = page.byId('Companies').children;
   const charts = page.activeCharts();
-  page.byId('MonthSelect').value = '2026-10';
-  const switching = page.byId('MonthSelect').dispatch('change');
+  const switching = page.selectMonth('2026-10');
   page.requests[1].reject(new Error('Offline'));
   await switching;
   assert.equal(page.byId('Companies').children, cards);
   assert.ok(charts.every(chart => !chart.destroyed));
   assert.equal(page.byId('OrdersCompany').value, FIRST);
   assert.equal(page.byId('OrdersCompany').disabled, false);
-  assert.equal(page.byId('MonthSelect').value, '2026-10');
   assert.equal(page.byId('Month').textContent, 'November 2026');
   assert.match(page.byId('Status').textContent, /Unable to load October 2026.*Displayed figures are for November 2026.*Refresh to retry/);
   assert.equal(page.byId('Unassigned').hidden, false);
@@ -534,20 +745,20 @@ test('failed selection retains old filtered charts, names both months, and retri
   assert.equal(page.byId('Status').textContent, '');
 });
 
-test('invalid or future month input sends no request and preserves displayed charts', async () => {
+test('a disabled month and an outside pointer leave the report month intact', async () => {
   const page = fixture();
   page.respond(0, report());
   await page.controller.ready;
   const cards = page.byId('Companies').children;
-  for (const month of ['', 'bad', '2026-1', '2026-00', '2026-13', '0000-01', '2026-12', '2027-01']) {
-    page.byId('MonthSelect').value = month;
-    await page.byId('MonthSelect').dispatch('change');
-    await page.byId('Refresh').dispatch('click');
-    assert.equal(page.requests.length, 1, month);
-    assert.equal(page.byId('Companies').children, cards);
-    assert.match(page.byId('Status').textContent, /Choose a valid month up to November 2026/);
-    assert.equal(page.byId('MonthSelect').disabled, false);
-  }
+  page.byId('MonthSelect').dispatch('click');
+  const future = page.monthChoice('2026-12');
+  assert.equal(future.disabled, true);
+  page.byId('PickerMonths').dispatch('click', {target: future});
+  page.dispatch('pointerdown', {target: page.byId('OrdersCompany')});
+  assert.equal(page.byId('MonthPicker').hidden, true);
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.byId('Companies').children, cards);
+  assert.equal(page.byId('Month').textContent, 'November 2026');
 });
 
 test('current final day remains month to date while historical leap month includes every day', async () => {
@@ -556,8 +767,7 @@ test('current final day remains month to date while historical leap month includ
   await page.controller.ready;
   assert.match(page.byId('OrdersScope').textContent, /month to date/);
   assert.match(page.byId('OrdersInfoText').textContent, /Today is still in progress/);
-  page.byId('MonthSelect').value = '2028-02';
-  const switching = page.controller.refresh();
+  const switching = page.selectMonth('2028-02');
   page.respond(1, fullMonthReport('2028-02'));
   await switching;
   assert.equal(page.chart('Orders').config.data.labels.length, 29);
@@ -587,10 +797,9 @@ test('malformed, duplicate-key and incomplete historical reports cannot replace 
     assert.equal(page.byId('Companies').children, cards);
     assert.equal(page.activeCharts().length, 2);
   }
-  page.byId('MonthSelect').value = '2026-10';
   for (const [index, data] of [report(), report({month: '2026-10', throughDate: '2026-10-03',
     days: ['2026-10-01', '2026-10-02', '2026-10-03']})].entries()) {
-    const refreshing = page.controller.refresh();
+    const refreshing = index === 0 ? page.selectMonth('2026-10') : page.controller.refresh();
     page.respond(invalid.length + index + 1, data);
     await refreshing;
     assert.equal(page.byId('Companies').children, cards);
@@ -681,7 +890,7 @@ test('company labels are safe text and disposal removes chart handlers and ignor
   assert.equal(page.chartState.attempts, attempts);
   assert.equal(select.listeners.has('change'), false);
   assert.equal(page.byId('Refresh').listeners.has('click'), false);
-  assert.equal(page.byId('MonthSelect').listeners.has('change'), false);
+  assert.equal(page.byId('MonthSelect').listeners.has('click'), false);
   await page.controller.refresh();
   assert.equal(page.requests.length, 2);
 });

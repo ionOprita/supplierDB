@@ -1493,6 +1493,10 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.readTX(db -> OverviewTable.read(db, throughDate));
     }
 
+    public OverviewTable.RangeData getOverviewRange(LocalDate from, LocalDate to, LocalDate today) throws SQLException {
+        return database.readTX(db -> OverviewTable.readRange(db, from, to, today));
+    }
+
     public @NonNull List<Vendor> getAllVendors() throws SQLException {
         return database.readTX(Vendor::getVendors);
     }

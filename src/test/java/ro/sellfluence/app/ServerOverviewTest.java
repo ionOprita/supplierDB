@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import ro.sellfluence.api.API;
 import ro.sellfluence.db.OverviewTable.CompanySeries;
 import ro.sellfluence.db.OverviewTable.OverviewData;
+import ro.sellfluence.db.OverviewTable.RangeData;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
@@ -119,6 +120,53 @@ class ServerOverviewTest {
         }
     }
 
+    @Test
+    void forwardsTheTwoExactDatesOfACustomRange() throws Exception {
+        var api = new StubAPI();
+        var app = Javalin.create(config -> config.routes.get("/app/overview",
+                ctx -> Server.serveOverview(ctx, api))).start(0);
+        try (var client = HttpClient.newHttpClient()) {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + app.port()
+                    + "/app/overview?from=2024-02-28&to=2024-03-01")).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode());
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+            var json = JsonMapper.builder().build().readTree(response.body());
+            assertEquals("2024-02-28", json.get("fromDate").asString());
+            assertEquals("2024-03-01", json.get("throughDate").asString());
+            assertEquals("2024-02-29", json.get("days").get(1).asString());
+            assertEquals(3, json.get("days").size());
+            assertFalse(json.has("month"));
+            assertEquals(1, api.calls);
+        } finally {
+            app.stop();
+        }
+    }
+
+    @Test
+    void rejectsIncompleteMixedOrInvalidRangesBeforeDatabaseAccess() throws Exception {
+        var api = new API(null);
+        var app = Javalin.create(config -> config.routes.get("/app/overview",
+                ctx -> Server.serveOverview(ctx, api))).start(0);
+        try (var client = HttpClient.newHttpClient()) {
+            var base = "http://127.0.0.1:" + app.port() + "/app/overview?";
+            var today = LocalDate.now(ZoneId.of("Europe/Bucharest"));
+            for (var query : new String[]{"from=2024-02-28", "to=2024-03-01", "from=&to=2024-03-01",
+                    "month=2024-02&from=2024-02-28&to=2024-03-01", "from=2025-02-29&to=2025-03-01",
+                    "from=2024-3-01&to=2024-03-01", "from=0000-01-01&to=0000-01-01",
+                    "from=2024-03-01&to=2024-02-28", "from=2024-01-01&to=2025-01-01",
+                    "from=" + today + "&to=" + today.plusDays(2)}) {
+                var invalid = client.send(HttpRequest.newBuilder(URI.create(base + query)).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(400, invalid.statusCode(), query);
+                assertEquals("no-store", invalid.headers().firstValue("Cache-Control").orElseThrow());
+                assertTrue(JsonMapper.builder().build().readTree(invalid.body()).has("error"));
+            }
+        } finally {
+            app.stop();
+        }
+    }
+
     private static class StubAPI extends API {
         private int calls;
         private boolean fail;
@@ -145,6 +193,13 @@ class ServerOverviewTest {
             var zeros = days.stream().map(day -> 0L).toList();
             return new OverviewData(month.toString(), end.toString(), days,
                     List.of(new CompanySeries("company:Company <one>", "Company <one>", zeros, zeros)), 0);
+        }
+
+        @Override
+        public RangeData getOverviewRange(LocalDate from, LocalDate to) {
+            calls++;
+            var days = from.datesUntil(to.plusDays(1)).map(LocalDate::toString).toList();
+            return new RangeData(from.toString(), to.toString(), days, List.of(), 0, List.of());
         }
     }
 }

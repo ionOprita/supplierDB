@@ -3057,6 +3057,114 @@ body.app-shell .product-performance {
   margin: 0;
 }
 
+#overviewDashboard .overview-month-picker-anchor,
+#overviewDashboard .overview-range-picker-anchor {
+  position: relative;
+}
+
+#overviewDashboard .overview-month-trigger,
+#overviewDashboard .overview-range-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#overviewDashboard .overview-month-trigger {
+  min-inline-size: 154px;
+}
+
+#overviewDashboard .overview-month-trigger::after,
+#overviewDashboard .overview-range-trigger::after {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border-inline-end: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+#overviewDashboard .overview-month-trigger[aria-disabled="true"],
+#overviewDashboard .overview-range-trigger[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+#overviewDashboard .overview-month-picker:not([hidden]),
+#overviewDashboard .overview-range-picker:not([hidden]) {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 25;
+  box-sizing: border-box;
+  inline-size: min(288px, calc(100vw - 32px));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--app-shadow);
+}
+
+#overviewDashboard .overview-range-form,
+#overviewDashboard .overview-range-field {
+  display: grid;
+}
+
+#overviewDashboard .overview-range-form {
+  row-gap: 8px;
+}
+
+#overviewDashboard .overview-range-field {
+  row-gap: 4px;
+}
+
+#overviewDashboard .overview-range-field input[type="date"] {
+  margin: 0;
+  inline-size: 100%;
+}
+
+#overviewDashboard .overview-range-form button {
+  justify-self: end;
+}
+
+#overviewDashboard .overview-range-error {
+  margin: 0;
+  color: var(--danger);
+}
+
+#overviewDashboard .overview-picker-year,
+#overviewDashboard .overview-picker-months {
+  display: grid;
+  gap: 6px;
+}
+
+#overviewDashboard .overview-picker-year {
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  margin-block-end: 8px;
+  font-weight: 600;
+  text-align: center;
+}
+
+#overviewDashboard .overview-picker-year button {
+  padding-inline: 0;
+  font-size: 18px;
+}
+
+#overviewDashboard .overview-picker-months {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+#overviewDashboard .overview-picker-months button {
+  padding-inline: 4px;
+}
+
+#overviewDashboard .overview-picker-months button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
 .overview-dashboard .overview-status {
   margin: 0 0 16px;
   color: var(--muted);
@@ -3177,6 +3285,23 @@ body.app-shell .product-performance {
   margin: 0;
 }
 
+#overviewDashboard .overview-chart-filters {
+  display: flex;
+  flex: 1 1 272px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+#overviewDashboard .overview-chart-filters .overview-company-field {
+  flex: 1 1 128px;
+  width: auto;
+  min-width: 0;
+  max-width: 220px;
+}
+
 .overview-dashboard .overview-total {
   display: flex;
   align-items: baseline;
@@ -3215,6 +3340,25 @@ body.app-shell .product-performance {
 
   .overview-dashboard .overview-controls {
     width: 100%;
+  }
+
+  #overviewDashboard .overview-controls {
+    position: relative;
+    flex-wrap: wrap;
+  }
+
+  #overviewDashboard .overview-range-picker-anchor {
+    position: static;
+  }
+
+  #overviewDashboard .overview-month-picker:not([hidden]),
+  #overviewDashboard .overview-range-picker:not([hidden]) {
+    inset-inline-start: 0;
+    inset-inline-end: auto;
+  }
+
+  #overviewDashboard .overview-range-picker:not([hidden]) {
+    max-inline-size: 100%;
   }
 
   .overview-dashboard .overview-chart-pair {

@@ -20,6 +20,7 @@ final class OrderQuantityTable {
     }
 
     static final String PICKED_CTE = pickedCte(false);
+    static final String DASHBOARD_PRODUCT_PICKED_CTE = pickedCte(false, false, true);
 
     static final String MONTH_SQL = """
             WITH requested_periods AS (
@@ -54,6 +55,10 @@ final class OrderQuantityTable {
     }
 
     private static String pickedCte(boolean selectedProductOnly, boolean selectedVendorOnly) {
+        return pickedCte(selectedProductOnly, selectedVendorOnly, false);
+    }
+
+    private static String pickedCte(boolean selectedProductOnly, boolean selectedVendorOnly, boolean orderTiedLines) {
         return """
                 picked_order_quantities AS (
                   SELECT DISTINCT ON (r.period_start, o.id, pio.part_number_key)
@@ -65,10 +70,9 @@ final class OrderQuantityTable {
                   JOIN product_in_order pio ON pio.emag_order_surrogate_id = o.surrogate_id
                   WHERE o.status IN (4,5)
                 """ + (selectedProductOnly ? "    AND pio.part_number_key = ?\n" : "")
-                + (selectedVendorOnly ? "    AND o.vendor_id = ?\n" : "") + """
-                  ORDER BY r.period_start, o.id, pio.part_number_key, o.status, o.surrogate_id DESC
-                )
-                """;
+                + (selectedVendorOnly ? "    AND o.vendor_id = ?\n" : "")
+                + "  ORDER BY r.period_start, o.id, pio.part_number_key, o.status, o.surrogate_id DESC"
+                + (orderTiedLines ? ", pio.id" : "") + "\n)\n";
     }
 
     static void validatePeriods(String pnk, Map<LocalDate, LocalDate> inclusivePeriodEnds) {
