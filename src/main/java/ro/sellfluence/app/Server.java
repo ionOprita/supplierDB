@@ -1728,8 +1728,16 @@ public class Server {
     static void serveOverview(Context ctx, API api) {
         ctx.header("Cache-Control", "no-store");
         try {
-            var month = parseOverviewMonth(ctx.queryParam("month"));
-            ctx.json(month == null ? api.getOverview() : api.getOverview(month));
+            var monthParam = ctx.queryParam("month");
+            var from = ctx.queryParam("from");
+            var to = ctx.queryParam("to");
+            if (from != null || to != null) {
+                if (monthParam != null) throw new IllegalArgumentException("Choose either a month or a date range.");
+                ctx.json(api.getOverviewRange(parseOverviewDate(from), parseOverviewDate(to)));
+            } else {
+                var month = parseOverviewMonth(monthParam);
+                ctx.json(month == null ? api.getOverview() : api.getOverview(month));
+            }
         } catch (IllegalArgumentException e) {
             ctx.status(400).json(Map.of("error", e.getMessage()));
         } catch (SQLException e) {
@@ -1759,6 +1767,17 @@ public class Server {
             throw new IllegalArgumentException("Month must use YYYY-MM format with a year from 0001 to 9999.");
         }
         return YearMonth.parse(value);
+    }
+
+    private static LocalDate parseOverviewDate(String value) {
+        if (value != null && value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") && !value.startsWith("0000-")) {
+            try {
+                return LocalDate.parse(value);
+            } catch (DateTimeParseException e) {
+                throw new IllegalArgumentException("Enter valid dates in YYYY-MM-DD format.", e);
+            }
+        }
+        throw new IllegalArgumentException("Enter both dates in YYYY-MM-DD format.");
     }
 
     static void computeGMVForPeriod(Context ctx, API api) {

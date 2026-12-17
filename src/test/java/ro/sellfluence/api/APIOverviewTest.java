@@ -11,9 +11,22 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class APIOverviewTest {
+    @Test
+    void dateRangeIncludesBothEndpointsAndStopsAtBucharestToday() {
+        var clock = Clock.fixed(Instant.parse("2024-12-30T22:00:00Z"), ZoneId.of("UTC"));
+        var today = API.overviewDate(clock);
+        var first = LocalDate.of(2024, 1, 1);
+        assertDoesNotThrow(() -> API.validateOverviewRange(first, today, today));
+        assertDoesNotThrow(() -> API.validateOverviewRange(today, today, today));
+        assertThrows(IllegalArgumentException.class, () -> API.validateOverviewRange(first.minusDays(1), today, today));
+        assertThrows(IllegalArgumentException.class, () -> API.validateOverviewRange(today, first, today));
+        assertThrows(IllegalArgumentException.class, () -> API.validateOverviewRange(today, today.plusDays(1), today));
+    }
+
     @ParameterizedTest
     @CsvSource({
             "2026-10-31T21:59:59Z, 2026-10-31",

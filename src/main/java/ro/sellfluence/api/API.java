@@ -12,6 +12,7 @@ import ro.sellfluence.db.GMV;
 import ro.sellfluence.db.OffersTable.ProductHotness;
 import ro.sellfluence.db.OffersTable.ProductVisits;
 import ro.sellfluence.db.OverviewTable.OverviewData;
+import ro.sellfluence.db.OverviewTable.RangeData;
 import ro.sellfluence.db.GMVDashboardTable.GMVDashboardData;
 import ro.sellfluence.db.Vendor;
 import ro.sellfluence.db.EmagMirrorDB.ReturnStornoOrderDetail;
@@ -35,6 +36,7 @@ import java.time.LocalDateTime;
 import java.time.Clock;
 import java.time.YearMonth;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -77,6 +79,19 @@ public class API {
     /** Product quantities for a completed month, or through today for the current month. */
     public OverviewData getOverview(YearMonth month) throws SQLException {
         return mirrorDB.getOverview(overviewThroughDate(month, Clock.systemUTC()));
+    }
+
+    public RangeData getOverviewRange(LocalDate from, LocalDate to) throws SQLException {
+        var today = overviewDate(Clock.systemUTC());
+        validateOverviewRange(from, to, today);
+        return mirrorDB.getOverviewRange(from, to, today);
+    }
+
+    static void validateOverviewRange(LocalDate from, LocalDate to, LocalDate today) {
+        if (from == null || to == null || from.getYear() < 1 || to.getYear() > 9999
+                || from.isAfter(to) || to.isAfter(today) || ChronoUnit.DAYS.between(from, to) >= 366) {
+            throw new IllegalArgumentException("Choose a date range of up to 366 days, ending no later than today.");
+        }
     }
 
     /** Recalculate VAT-inclusive company GMV from current order data without storing it. */
