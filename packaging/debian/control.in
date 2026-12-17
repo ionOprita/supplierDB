@@ -6,7 +6,7 @@ Architecture: all
 Maintainer: Sellfusion <supplierdb@localhost>
 Depends: ca-certificates, certbot, curl, git, init-system-helpers, logrotate, maven,
  openjdk-25-jdk-headless | temurin-25-jdk, openssl, passwd, postgresql,
- postgresql-client, systemd, tzdata, util-linux, xauth,
+ postgresql-client, procps, systemd, tzdata, util-linux, xauth,
  xvfb, fonts-liberation, fonts-noto-color-emoji, libfontconfig1, libfreetype6,
  libasound2t64 | libasound2, libatk-bridge2.0-0t64 | libatk-bridge2.0-0,
  libatk1.0-0t64 | libatk1.0-0, libatspi2.0-0t64 | libatspi2.0-0,

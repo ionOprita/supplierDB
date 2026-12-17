@@ -1,0 +1,21 @@
+[Unit]
+Description=SupplierDB PostgreSQL usage probe
+PartOf=supplierdb.service
+
+[Service]
+Type=exec
+User=postgres
+Group=postgres
+ExecStart=/usr/lib/supplierdb/postgresql-usage.sh
+StandardInput=socket
+StandardOutput=inherit
+StandardError=journal
+RuntimeMaxSec=55s
+TimeoutStopSec=2s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX

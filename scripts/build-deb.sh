@@ -34,12 +34,15 @@ data_files = {
     "etc/logrotate.d/supplierdb-server": ("packaging/debian/logrotate.conf", 0o644),
     "etc/supplierdb/supplierdb.conf": ("packaging/linux/supplierdb.conf", 0o644),
     "usr/lib/systemd/system/supplierdb.service": ("packaging/linux/supplierdb.service", 0o644),
+    "usr/lib/systemd/system/supplierdb-postgresql-usage.socket": ("packaging/linux/supplierdb-postgresql-usage.socket", 0o644),
+    "usr/lib/systemd/system/supplierdb-postgresql-usage@.service": ("packaging/linux/supplierdb-postgresql-usage@.service", 0o644),
 }
 for name in (
     "setup-systemd-service.sh",
     "run-java-app.sh",
     "restart-java-service.sh",
     "renew-certificate.sh",
+    "postgresql-usage.sh",
 ):
     data_files[f"usr/lib/supplierdb/{name}"] = (f"scripts/debian/{name}", 0o755)
 

@@ -50,6 +50,7 @@ import ro.sellfluence.db.ProductTable.ProductInfo;
 import ro.sellfluence.db.ProfitCalculatorFbeTariffTable.ConflictException;
 import ro.sellfluence.db.ProfitCalculatorSettingsTable;
 import ro.sellfluence.db.ProfitCalculatorTable.OverrideConflictException;
+import ro.sellfluence.db.SystemUsage;
 import ro.sellfluence.db.Vendor;
 import ro.sellfluence.support.Arguments;
 import ro.sellfluence.support.Logs;
@@ -71,6 +72,8 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -479,6 +482,7 @@ public class Server {
                 true
         ));
         configureThreadDumpRoutes(app);
+        configureSystemUsageRoutes(app, mirrorDB::getSystemUsage, Clock.systemUTC());
         configureDeveloperDocsRoutes(app, new DeveloperDocs(Path.of("doc")));
         app.get("/admin/{page}", ctx -> renderPage(ctx, mirrorDB, ctx.pathParam("page")));
         app.post("/admin/users/{userId}/role", ctx -> changeUserRole(ctx, mirrorDB));
@@ -504,6 +508,49 @@ public class Server {
     static void configureThreadDumpRoutes(JavalinDefaultRoutingApi app) {
         app.get("/admin/thread-dump", Server::renderThreadDumpPage);
         app.get("/admin/thread-dump/snapshot", Server::serveThreadDump);
+    }
+
+    @FunctionalInterface
+    interface SystemUsageReader {
+        SystemUsage.Report read(Instant from, Instant to) throws SQLException;
+    }
+
+    static void configureSystemUsageRoutes(JavalinDefaultRoutingApi app, SystemUsageReader usage, Clock clock) {
+        app.get("/admin/usage", ctx -> {
+            setPrivateFileResponseHeaders(ctx);
+            var currentUser = requireAdmin(ctx);
+            if (currentUser == null) return;
+            ctx.render("usage.jte", Map.of(
+                    "userName", currentUser.username(),
+                    "userRole", currentUser.role().name(),
+                    "pageTitle", "Usage"
+            ));
+        });
+        app.get("/admin/usage/history", ctx -> {
+            setPrivateFileResponseHeaders(ctx);
+            if (requireAdmin(ctx) == null) return;
+            var requestedRange = ctx.queryParam("range");
+            var duration = switch (requestedRange == null ? "7d" : requestedRange) {
+                case "24h" -> Duration.ofHours(24);
+                case "7d" -> Duration.ofDays(7);
+                case "30d" -> Duration.ofDays(30);
+                default -> null;
+            };
+            if (duration == null) {
+                ctx.status(400).json(Map.of("error", "Choose the last 24 hours, 7 days, or 30 days."));
+                return;
+            }
+            var to = clock.instant();
+            var from = to.minus(duration);
+            try {
+                var report = usage.read(from, to);
+                ctx.json(Map.of("from", from.toString(), "to", to.toString(),
+                        "latest", report.latest(), "samples", report.samples()));
+            } catch (SQLException e) {
+                logger.log(SEVERE, "Failed to load system usage.", e);
+                ctx.status(500).json(Map.of("error", "Could not load usage history."));
+            }
+        });
     }
 
     static void configureDeveloperDocsRoutes(JavalinDefaultRoutingApi app, DeveloperDocs docs) {
@@ -2934,7 +2981,7 @@ public class Server {
         PassKey.Role role = currentUser.role();
 
         boolean adminOnlyPage = "users".equals(page) || "db-explorer".equals(page)
-                || "logs".equals(page) || "thread-dump".equals(page);
+                || "logs".equals(page) || "thread-dump".equals(page) || "usage".equals(page);
         boolean isAdminArea = ctx.path().startsWith("/admin/");
         if (adminOnlyPage && (role != admin || !isAdminArea)) {
             ctx.status(FORBIDDEN);

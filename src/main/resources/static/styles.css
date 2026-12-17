@@ -3333,6 +3333,45 @@ body.app-shell .product-performance {
   height: 100%;
 }
 
+.usage-latest {
+  margin-bottom: 24px;
+}
+
+.usage-table {
+  margin-top: 12px;
+  overflow-x: auto;
+}
+
+.usage-table table {
+  width: 100%;
+  margin: 0;
+}
+
+.usage-table th,
+.usage-table td {
+  text-align: left;
+}
+
+.usage-history-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.usage-history-heading h2 {
+  margin: 0 auto 0 0;
+}
+
+.usage-history-heading select {
+  width: auto;
+}
+
+#usageCharts .overview-card-title {
+  margin-bottom: 12px;
+}
+
 @media (max-width: 899px) {
   .overview-dashboard .overview-toolbar {
     flex-direction: column;

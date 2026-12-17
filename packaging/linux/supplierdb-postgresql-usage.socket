@@ -1,0 +1,11 @@
+[Unit]
+Description=SupplierDB PostgreSQL usage socket
+PartOf=supplierdb.service
+
+[Socket]
+ListenStream=/run/supplierdb-postgresql-usage.sock
+SocketUser=supplierdb
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes

@@ -592,6 +592,19 @@ class BackgroundJobTest {
     }
 
     @Test
+    void systemUsageRunsInTheLocalLaneAndUsesHourlyIntervals() {
+        var definition = BackgroundJob.systemUsageTask(_ -> {});
+        assertEquals("Collect system usage", definition.name());
+        assertEquals(BackgroundJob.localLane, definition.lane());
+        assertTrue(definition.stoppable());
+        for (var error : List.of("", "probe timed out", "Stopped on request.")) {
+            var previous = completedAttempt(definition.name(), NOW, NOW.plusMinutes(1), error);
+            assertEligibleAt(definition, previous, NOW.plusMinutes(59), false);
+            assertEligibleAt(definition, previous, NOW.plusHours(1), true);
+        }
+    }
+
+    @Test
     void allGoogleApiTasksAcceptIndividualStopRequestsWhileQueued() {
         var definitions = BackgroundJob.googleApiTaskDefinitions(null, clockAt(NOW));
         assertEquals(8, definitions.size());

@@ -1,7 +1,7 @@
 [Unit]
 Description=SupplierDB Java application
-Wants=network-online.target postgresql.service
-After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service supplierdb-postgresql-usage.socket
+After=network-online.target postgresql.service supplierdb-postgresql-usage.socket
 ConditionPathExists=/etc/supplierdb/enabled
 
 [Service]
