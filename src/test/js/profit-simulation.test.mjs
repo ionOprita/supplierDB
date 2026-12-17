@@ -46,9 +46,19 @@ test('applies FBE handling, AIR financing and turnover tax for a VAT nonpayer', 
   assert.equal(results.profitTax, 0);
   assert.equal(results.dividendTax, 0);
   assert.equal(results.netVat, 0);
-  close(results.pretaxProfit + results.totalCost - assumptions.salePrice, 5 + 6.6 + 10.5);
+  close(results.pretaxProfit + results.totalCost - assumptions.salePrice, 5 + 6.6 + 13.86);
   const sea = calculateSimulation({...assumptions, transportMethod: 'SEA'});
-  close(results.totalCost - sea.totalCost, 1 + 0.05 + 2.1);
+  close(results.totalCost - sea.totalCost, 1 + 0.05);
+});
+
+test('compounds inflation on full exposure for every transport method', () => {
+  for (const transportMethod of ['AIR', 'SEA', 'RAIL', 'TRUCK']) {
+    const assumptions = {...scenario, transportMethod};
+    const baseline = calculateSimulation(assumptions);
+    const inflated = calculateSimulation({...assumptions, inflationRate: 0.1});
+    close(inflated.totalCost - baseline.totalCost, 13.86);
+    close(baseline.netProfit - inflated.netProfit, 13.86);
+  }
 });
 
 test('leaves missing results blank and keeps zero and loss results known', () => {

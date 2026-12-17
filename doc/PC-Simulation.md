@@ -18,58 +18,6 @@ Simulation loads the same saved inputs for all users and vendor groups. Valid ch
 | Transit basis | For AIR, customs base. For SEA, RAIL or TRUCK, purchase cost. |
 | Transit financing | `Compound(transit basis, monthly capital rate, transit days)`. |
 | Post-delivery financing | `Compound(exposure per unit, monthly capital rate, average days in stock)`. |
-| Inflation | `Compound(transit basis, monthly inflation rate, transit days + average days in stock)`. |
-| FBE preparation | `Gross(FBE processing fee)`. |
-| Refusal cost | Refusal rate × FBE preparation. This estimate also applies to Minulescu when a refusal rate is entered. [^refusal] |
-| Parcel preparation | For eMAG, FBE preparation. For Minulescu, the entered own-warehouse preparation cost. |
-| Storage | For eMAG, `Gross(FBE storage fee)`. For Minulescu, zero. |
-| SMS cost | `Gross(SMS fee)`. |
-| EEE cost | `Gross(EEE fee)`. |
-| Battery cost | `Gross(battery fee)`. |
-| Packaging cost | `Gross(packaging fee)`. |
-| Defective handling | For eMAG, parcel preparation + `Gross(FBE return fee)` + `Gross(FBE withdrawal fee)` + storage. For Minulescu, parcel preparation. |
-| Defective services | Defective handling + EEE cost + battery cost + SMS cost. |
-| Defective-product cost | Return rate × (exposure per unit + transit financing + post-delivery financing + defective services). [^defects] |
-| Replacement withdrawal | For eMAG, the FBE withdrawal fee excluding VAT. For Minulescu, zero. |
-| Replacement cost | Replacement rate × `Gross(replacement withdrawal + packing fee + 2 × courier fee)`. |
-| eMAG commission cost | Price × commission rate. |
-| Genius cost | Genius order share × `Gross(Genius fee)`. |
-| eMAG Ads cost excluding VAT | Price × eMAG Ads budget rate. [^ads] |
-| Total ads cost | `Gross(eMAG Ads cost excluding VAT + Google Ads cost + social media Ads cost)`. |
-| Accounting cost | Monthly accounting cost ÷ projected group sales. |
-| Employee cost | Monthly employee cost ÷ projected group sales. |
-| Miscellaneous cost | `Gross(monthly miscellaneous cost ÷ projected group sales)`. |
-| Loan interest cost | Monthly loan interest ÷ projected group sales. |
-| Turnover tax | Under `Venit`, (price ÷ (1 + turnover-tax VAT rate) + courier fee) × income-tax rate. Under `Profit`, zero. |
-| VAT fraction of a gross amount | VAT rate ÷ (1 + VAT rate). |
-| Creditable expense base | Refusal cost + return rate × defective services + replacement cost + parcel preparation + storage + Genius cost + SMS cost + accounting cost + total ads cost + EEE cost + battery cost + packaging cost + miscellaneous cost. |
-| Net VAT | For a VAT payer, VAT fraction × price − import VAT − VAT fraction × creditable expense base. For a nonpayer, zero. A negative balance represents a modeled credit. [^vat] |
-| Base cost | Exposure per unit + refusal cost + defective-product cost + replacement cost + eMAG commission cost + parcel preparation + storage + Genius cost + SMS cost + accounting cost + total ads cost + entered review cost + EEE cost + battery cost + packaging cost + employee cost + miscellaneous cost + loan interest cost + turnover tax + net VAT. |
-| Profit before tax | Price − base cost. |
-| Profit tax | Under `Profit`, max(0, profit before tax) × profit-tax rate. Under `Venit`, zero. |
-| Dividend tax | Under `Profit`, max(0, profit before tax − profit tax) × dividend-tax rate. Under `Venit`, zero. [^dividends] |
-| Total cost per unit | Base cost + profit tax + dividend tax + transit financing + post-delivery financing + inflation. [^total] |
-| Net profit per unit | Price − total cost per unit. |
-| Cash retained per unit | Net profit per unit + purchase cost + freight cost + transit financing + post-delivery financing. |
-| Profit margin | Net profit per unit ÷ price. |
-| ROI | Net profit per unit ÷ exposure per unit. |
-| Monthly exposure | Exposure per unit × projected monthly product units. |
-| Monthly net profit | Net profit per unit × projected monthly product units. |
-
-## Proposed changes
-
-| Computed value | Formula |
-| --- | --- |
-| Purchase cost | Purchase USD × RON/USD. |
-| Freight cost | Freight USD × RON/USD. |
-| Customs base | Purchase cost + freight cost. |
-| Customs duty | Customs base × duty rate. [^import] |
-| Import VAT | (Customs base + customs duty) × import VAT rate. [^import] |
-| Exposure per unit | Customs base + customs duty + import VAT. |
-| Average days in stock | Planned days from delivery to stock depletion ÷ 2. [^stock] |
-| Transit basis | For AIR, customs base. For SEA, RAIL or TRUCK, purchase cost. |
-| Transit financing | `Compound(transit basis, monthly capital rate, transit days)`. |
-| Post-delivery financing | `Compound(exposure per unit, monthly capital rate, average days in stock)`. |
 | Inflation | `Compound(exposure per unit, monthly inflation rate, transit days + average days in stock)`. |
 | FBE preparation | `Gross(FBE processing fee)`. |
 | Refusal cost | Refusal rate × FBE preparation. This estimate also applies to Minulescu when a refusal rate is entered. [^refusal] |
@@ -107,8 +55,6 @@ Simulation loads the same saved inputs for all users and vendor groups. Valid ch
 | ROI | Net profit per unit ÷ exposure per unit. |
 | Monthly exposure | Exposure per unit × projected monthly product units. |
 | Monthly net profit | Net profit per unit × projected monthly product units. |
-
-> For AIR, SEA, RAIL, and TRUCK, should we apply inflation to the purchase cost and inbound freight only, or should we also include customs duty and import VAT? The proposed formula uses exposure per unit, which includes all four costs.
 
 [^import]: The workbook scenarios apply VAT to purchase plus freight and calculate duty on that amount including VAT. Simulation uses the [import dossier bases](stocuri.md#import-dossiers-and-landed-cost), which apply duty before VAT. The choice changes the duty and import VAT portions of landed cost.
 [^stock]: The workbook lets the operator enter average days in stock directly. That accommodates front-loaded or slow initial sales, which can make financing differ from the steady sell-through estimate used here.

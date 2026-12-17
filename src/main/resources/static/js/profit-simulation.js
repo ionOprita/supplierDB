@@ -151,7 +151,7 @@ export function calculateSimulation(input) {
     : ['SEA', 'RAIL', 'TRUCK'].includes(input.transportMethod) ? purchase : null;
   const transitFinancing = capitalCost(transitBasis, input.capitalRate, input.transitDays, input.daysPerMonth);
   const stockFinancing = capitalCost(exposure, input.capitalRate, averageStockDays, input.daysPerMonth);
-  const inflation = capitalCost(transitBasis, input.inflationRate,
+  const inflation = capitalCost(exposure, input.inflationRate,
     sum(input.transitDays, averageStockDays), input.daysPerMonth);
 
   const fbe = input.fulfillment === 'eMAG';
