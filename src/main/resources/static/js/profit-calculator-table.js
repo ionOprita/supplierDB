@@ -1,12 +1,10 @@
 import {summaryRows, productHeaderRows, categoryRows, detailedOnlyRows} from './profit-calculator-layout.js';
-import {overrideFields, overrideInputValue} from './profit-calculator-overrides.js';
 import {pageLink} from './importuri.js';
 
 const priceFormat = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const percentFormat = new Intl.NumberFormat('en-US', {style: 'percent', maximumFractionDigits: 4});
 const quantityFormat = new Intl.NumberFormat('en-US', {maximumFractionDigits: 0});
 const stockNumberFormat = new Intl.NumberFormat('en-US', {maximumFractionDigits: 4});
-const fieldsByRow = new Map(overrideFields.map(field => [field.row, field]));
 const percentageRows = new Set([53, 54, 55, 76]);
 const lotReferenceRows = new Map([[10, 'previous'], [12, 'current'], [20, 'next']]);
 const stockFields = new Map([
@@ -17,7 +15,7 @@ const stockFields = new Map([
   [21, stock => stock.next?.method], [22, stock => stock.nextDaysSinceDelivery],
   [23, stock => stock.next?.quantity]
 ]);
-const monthlyExposureHint = "Last month's gross units sold valued at the current unit import cost, including any overrides.";
+const monthlyExposureHint = "Last month's gross units sold valued at the current unit import cost.";
 const calculatedFields = new Map([[26, 'effectiveSalePriceRon'], [28, 'exposurePerUnitRon'],
   [35, 'previousMonthGrossUnits'], [36, 'previousMonthExposureRon'], [49, 'purchaseCostRon'],
   [50, 'transportCostRon'], [51, 'importVatCostRon'], [52, 'customsDutyCostRon'],
@@ -90,10 +88,7 @@ export function renderCategoryTable(products = [], options = {}) {
   const head = document.getElementById('profitCategoryHead');
   const body = document.getElementById('profitCategoryBody');
   if (!summary || !head || !body) return;
-  const controls = [];
-  const metrics = new Map();
   const detailedRows = [];
-  let summaryExposure;
   summary.replaceChildren();
   head.replaceChildren();
   body.replaceChildren();
@@ -106,7 +101,6 @@ export function renderCategoryTable(products = [], options = {}) {
     row.appendChild(label);
     const value = cell('td', 'profit-category-value', definition.sourceRow === 2 ? options.category : null);
     if (definition.sourceRow === 4) {
-      summaryExposure = value;
       label.title = monthlyExposureHint;
       value.textContent = Number.isFinite(options.previousMonthExposureRon)
         ? priceFormat.format(options.previousMonthExposureRon) : '';
@@ -158,70 +152,14 @@ export function renderCategoryTable(products = [], options = {}) {
     for (const product of products) {
       const value = cell('td', 'profit-category-value');
       value.dataset.productCode = product.productCode;
-      const field = fieldsByRow.get(definition.sourceRow);
-      if (field) {
-        const input = document.createElement(field.choices ? 'select' : 'input');
-        input.className = 'profit-override-input';
-        input.dataset.field = field.key;
-        input.dataset.productCode = product.productCode;
-        input.setAttribute('aria-label', `${field.label} ${product.name || product.pnk || product.productCode}`);
-        if (field.choices) {
-          for (const choice of ['', ...field.choices]) {
-            const option = document.createElement('option');
-            option.value = choice;
-            option.textContent = choice || 'Use default';
-            input.appendChild(option);
-          }
-        } else {
-          input.type = 'text';
-          input.inputMode = 'decimal';
-          input.placeholder = 'Use default';
-          input.autocomplete = 'off';
-        }
-        input.value = options.getOverrideValue?.(product, field)
-          ?? overrideInputValue(field, product.overrides?.[field.key]);
-        input.disabled = options.saving === true;
-        input.addEventListener(field.choices ? 'change' : 'input', () =>
-          options.onOverrideInput?.(product.productCode, field, input.value));
-        controls.push({productCode: product.productCode, field, input, cell: value});
-        value.appendChild(input);
-      } else {
-        populateMetric(value, definition, product, options.vendorGroup);
-        if (!metrics.has(product.productCode)) metrics.set(product.productCode, []);
-        metrics.get(product.productCode).push({definition, cell: value});
-      }
+      populateMetric(value, definition, product, options.vendorGroup);
       row.appendChild(value);
     }
     body.appendChild(row);
   }
   return {
-    controls,
     setSimplified(simplified) {
       for (const row of detailedRows) row.hidden = simplified;
-    },
-    refreshInputs(drafts) {
-      for (const control of controls) {
-        const state = drafts.fieldState(control.productCode, control.field);
-        control.cell.classList.toggle('is-dirty', state.dirty);
-        control.input.setCustomValidity(state.error || '');
-        control.input.setAttribute('aria-invalid', state.error ? 'true' : 'false');
-        control.input.title = state.error || '';
-      }
-    },
-    setDisabled(disabled) { for (const control of controls) control.input.disabled = disabled; },
-    updateMetrics(nextProducts, previousMonthExposureRon, unavailableRows = new Map()) {
-      if (summaryExposure) {
-        summaryExposure.textContent = Number.isFinite(previousMonthExposureRon)
-          ? priceFormat.format(previousMonthExposureRon) : '';
-      }
-      for (const product of nextProducts) {
-        for (const metric of metrics.get(product.productCode) || []) {
-          metric.cell.replaceChildren();
-          if (!unavailableRows.get(product.productCode)?.has(metric.definition.sourceRow)) {
-            populateMetric(metric.cell, metric.definition, product, options.vendorGroup);
-          }
-        }
-      }
     }
   };
 }

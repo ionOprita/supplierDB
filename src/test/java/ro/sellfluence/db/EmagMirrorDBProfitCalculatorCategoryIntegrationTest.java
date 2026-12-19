@@ -9,12 +9,11 @@ import org.junit.jupiter.api.Test;
 import ro.sellfluence.api.API;
 import ro.sellfluence.api.ProfitCalculatorCategory;
 import ro.sellfluence.api.ProfitCalculatorFbeTariffs;
-import ro.sellfluence.api.ProfitCalculatorOverrides;
 import ro.sellfluence.api.ProfitCalculatorSettings;
 import ro.sellfluence.api.ProfitCalculatorSharedSettings;
+import ro.sellfluence.api.ProfitCalculatorSimulation;
 import ro.sellfluence.db.ProfitCalculatorFbeTariffTable.Change;
 import ro.sellfluence.db.ProfitCalculatorSettingsTable.ConflictException;
-import ro.sellfluence.db.ProfitCalculatorTable.OverrideChange;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion50;
 import ro.sellfluence.db.versions.EmagMirrorDBVersion51;
 import ro.sellfluence.db.versions.SetupDB;
@@ -27,7 +26,6 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -36,6 +34,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Reads actual calculator inputs through the API, mirror, and pooled read transaction. */
@@ -175,30 +174,69 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
     }
 
     @Test
-    void subsequentReadsAndPreviewsUseSavedTariffEditsAndPreserveMeasurements() throws Exception {
-        api.saveProfitCalculatorFbeTariffs(new ProfitCalculatorFbeTariffs.Request(List.of(
-                new Change(1, 1, Map.of("orderProcessingFeeRon", "10", "extraOrderFeeRon", "0.125")))));
-        var saved = read().products().getFirst();
-        amount("10.125", saved.calculated().fbeProcessingCostRon());
+    void startupRemovesVersion70OverridesAndPreservesProductAndSimulationInputs() throws Exception {
+        // Reconstruct the last schema before migration 71 in this disposable fixture.
+        try (var db = DriverManager.getConnection(url, properties); var statement = db.createStatement()) {
+            db.setAutoCommit(false);
+            db.setSchema(schema);
+            EmagMirrorDBVersion50.version50(db);
+            statement.execute("""
+                    DELETE FROM version_info WHERE version = 71;
+                    INSERT INTO profit_calculator_override
+                        (product_code, sale_price_ron, commission_rate, purchase_price_usd,
+                         transport_price_usd, usd_ron_rate, fulfillment_source, revision)
+                    VALUES ('active', 500, 0.9, 80, 40, 5, 'Minulescu', 1);
+                    """);
+            db.commit();
+        }
+        var mapper = new ObjectMapper();
+        api.updateProfitCalculatorSimulation(ProfitCalculatorSimulation.parseChanges(mapper,
+                """
+                {"salePrice":120,"fulfillment":"eMAG"}
+                """));
 
-        var request = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("salePriceRon", "120", "fulfillmentSource", "Minulescu"))));
-        var response = preview(request);
-        var preview = response.products().getFirst();
-        amount("10.125", preview.calculated().fbeProcessingCostRon());
-        amount("2.1", preview.calculated().fbeReturnCostRon());
-        amount("4", preview.calculated().fbeWithdrawalCostRon());
-        amount("4", preview.calculated().fbeDisposalCostRon());
-        assertEquals(7L, preview.calculated().previousMonthGrossUnits());
-        amount("21.6", preview.calculated().commissionCostRon());
-        assertEquals("Minulescu", preview.overrides().fulfillmentSource());
-        amount("2", preview.calculated().parcelPreparationCostRon());
-        amount("100", read().products().getFirst().calculated().effectiveSalePriceRon());
-        assertEquals(0, read().products().getFirst().overrideRevision());
+        SetupDB.setupAndUpdateDB(database);
+
+        try (var db = DriverManager.getConnection(url, properties); var statement = db.createStatement()) {
+            db.setSchema(schema);
+            try (var rows = statement.executeQuery("""
+                    SELECT to_regclass('profit_calculator_override'), (SELECT max(version) FROM version_info)
+                    """)) {
+                assertTrue(rows.next());
+                assertNull(rows.getString(1));
+                assertEquals(71, rows.getInt(2));
+            }
+        }
+        var active = read().products().getFirst();
+        amount("100", active.emagSalePriceRon());
+        amount("100", active.calculated().effectiveSalePriceRon());
+        amount("0.18", active.calculated().effectiveCommissionRate());
+        amount("18", active.calculated().commissionCostRon());
+        assertNull(active.calculated().purchaseCostRon());
+        assertNull(active.calculated().transportCostRon());
+        assertNull(active.calculated().storageCostRon());
+        assertNull(active.calculated().parcelPreparationCostRon());
+        var simulation = mapper.readTree(api.getProfitCalculatorSimulation());
+        assertEquals(120, simulation.get("salePrice").asInt());
+        assertEquals("eMAG", simulation.get("fulfillment").asString());
     }
 
     @Test
-    void categoryAndPreviewUseTheSameEstimatedLotAndRecalculateExposure() throws Exception {
+    void subsequentReadsUseSavedTariffEditsAndPreserveMeasurements() throws Exception {
+        api.saveProfitCalculatorFbeTariffs(new ProfitCalculatorFbeTariffs.Request(List.of(
+                new Change(1, 1, Map.of("orderProcessingFeeRon", "10", "extraOrderFeeRon", "0.125")))));
+        var saved = read().products().getFirst().calculated();
+        amount("10.125", saved.fbeProcessingCostRon());
+        amount("2.1", saved.fbeReturnCostRon());
+        amount("4", saved.fbeWithdrawalCostRon());
+        amount("4", saved.fbeDisposalCostRon());
+        assertEquals(7L, saved.previousMonthGrossUnits());
+        amount("18", saved.commissionCostRon());
+        assertNull(saved.parcelPreparationCostRon());
+    }
+
+    @Test
+    void categoryUsesTheEstimatedLotForCostsAndExposure() throws Exception {
         executeFixture("""
                 INSERT INTO stock_category (vendor_group, sheet_id, title, position, source)
                 VALUES ('S', 1, 'Trimmers', 1, '{
@@ -261,21 +299,6 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("120.12", loaded.previousMonthExposureRon());
         amount("120.12", response.previousMonthExposureRon());
         assertNull(response.products().getLast().calculated().stock());
-
-        var request = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("purchasePriceUsd", "3", "usdRonRate", "6"))));
-        var preview = preview(request);
-        var revised = preview.products().getFirst().calculated();
-        assertEquals(lot, revised.stock());
-        amount("18", revised.purchaseCostRon());
-        amount("3", revised.transportCostRon());
-        amount("2.86", revised.importVatCostRon());
-        amount("1.3", revised.customsDutyCostRon());
-        assertEquals(2.10, revised.transitFinancingCostRon().doubleValue(), 1e-12);
-        amount("25.16", revised.exposurePerUnitRon());
-        amount("176.12", revised.previousMonthExposureRon());
-        amount("176.12", preview.previousMonthExposureRon());
-        amount("120.12", read().previousMonthExposureRon());
     }
 
     @Test
@@ -321,13 +344,6 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         assertEquals(0.125, active.returnRate());
         assertEquals(0.125, active.refusalRate());
         assertEquals(7L, active.previousMonthGrossUnits());
-
-        var request = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("salePriceRon", "120"))));
-        var preview = preview(request).products().getFirst().calculated();
-        assertEquals(active.returnRate(), preview.returnRate());
-        assertEquals(active.refusalRate(), preview.refusalRate());
-        assertEquals(active.previousMonthGrossUnits(), preview.previousMonthGrossUnits());
     }
 
     @Test
@@ -436,7 +452,7 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
     }
 
     @Test
-    void settingsSavesAreIndependentAndCategoryPreviewsUseTheCommittedValues() throws Exception {
+    void settingsSavesAreIndependentAndCategoryUsesTheCommittedValues() throws Exception {
         var mapper = new ObjectMapper();
         var edit = ProfitCalculatorSettings.parse(mapper, """
                 {"vendorGroup":"S","section":"generalCosts","expectedRevision":1,"values":{
@@ -467,21 +483,11 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("5.082", loaded.geniusCostRon());
         amount("0", loaded.accountingCostPerUnitRon());
         amount("0", loaded.employeeCostPerUnitRon());
-        var ownWarehousePreview = preview(new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("fulfillmentSource", "Minulescu")))));
-        amount("1.250000000000000001", ownWarehousePreview.products().getFirst().calculated().parcelPreparationCostRon());
-        var fbePreview = preview(new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("fulfillmentSource", "eMAG")))));
-        var preview = fbePreview.products().getFirst().calculated();
-        amount("4.84", preview.parcelPreparationCostRon());
-        assertEquals(loaded.geniusCostRon(), preview.geniusCostRon());
-        assertEquals(loaded.accountingCostPerUnitRon(), preview.accountingCostPerUnitRon());
-        assertEquals(loaded.employeeCostPerUnitRon(), preview.employeeCostPerUnitRon());
-        assertEquals(loaded.miscellaneousCostPerUnitRon(), preview.miscellaneousCostPerUnitRon());
+        assertNull(loaded.parcelPreparationCostRon());
     }
 
     @Test
-    void sharedVatAppliesAcrossGroupsAndPricePreviewsWithIndependentGroupSettings() throws Exception {
+    void sharedVatAppliesAcrossGroupsWithIndependentGroupSettings() throws Exception {
         executeFixture("""
                 UPDATE product SET emag_sale_price_ron = 121, income_profit_tax = 'Venit' WHERE product_code = 'active';
                 INSERT INTO product (product_code, name, emag_pnk, vendor, category, retracted,
@@ -511,31 +517,20 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("6.60", read("K").products().getFirst().calculated().turnoverTaxCostRon());
         amount("3.052", read("K").products().getFirst().calculated().geniusCostRon());
 
-        var change = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("salePriceRon", "242"))));
-        amount("7.65", preview(change).products().getFirst().calculated().turnoverTaxCostRon());
-        amount("4.02", read().products().getFirst().calculated().turnoverTaxCostRon());
-        api.saveProfitCalculatorOverrides(change);
-        var clearPrice = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 1, Collections.singletonMap("salePriceRon", null))));
-        amount("4.02", preview(clearPrice).products().getFirst().calculated().turnoverTaxCostRon());
+        executeFixture("UPDATE product SET emag_sale_price_ron = 242 WHERE product_code = 'active'");
         amount("7.65", read().products().getFirst().calculated().turnoverTaxCostRon());
 
         api.saveProfitCalculatorSharedSettings(new ProfitCalculatorSharedSettings.Request(2, null));
         assertEquals(new ProfitCalculatorSharedSettings.Response(3, null), api.getProfitCalculatorSharedSettings());
-        assertNull(preview(clearPrice).products().getFirst().calculated().turnoverTaxCostRon());
+        assertNull(read().products().getFirst().calculated().turnoverTaxCostRon());
         assertNull(read("K").products().getFirst().calculated().turnoverTaxCostRon());
     }
 
     @Test
-    void replacementRatesRefreshAtomicallyAndDriveCostsInEligibleCategoryPreviews() throws Exception {
+    void replacementRatesRefreshAtomicallyAndOnlyKnownZeroSetsCostWithoutFulfillment() throws Exception {
         var mirror = new EmagMirrorDB(database);
         var captured = CLOCK.instant();
         var positive = new BigDecimal("0.10");
-        var minulescu = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("fulfillmentSource", "Minulescu"))));
-        var fbe = new ProfitCalculatorOverrides.Request("S", "Trimmers", List.of(
-                new OverrideChange("active", 0, Map.of("fulfillmentSource", "eMAG"))));
         assertNull(read().products().getFirst().calculated().replacementRate());
         assertNull(read().products().getFirst().calculated().inflationCostRon());
 
@@ -545,8 +540,8 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("0.10", loaded.products().getFirst().calculated().replacementRate());
         assertNull(loaded.products().getFirst().calculated().replacementCostRon());
         assertNull(loaded.products().getLast().calculated().replacementRate());
-        amount("3.267", preview(minulescu).products().getFirst().calculated().replacementCostRon());
-        amount("3.751", preview(fbe).products().getFirst().calculated().replacementCostRon());
+        assertNull(loaded.products().getFirst().calculated().parcelPreparationCostRon());
+        assertNull(loaded.products().getFirst().calculated().storageCostRon());
 
         assertThrows(SQLException.class, () -> mirror.replaceProfitCalculatorReplacementRates(
                 Map.of("ACTIVE", new BigDecimal("1.01")), captured.plusSeconds(1)));
@@ -563,7 +558,7 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("0", zero.inflationCostRon());
 
         assertEquals(1, mirror.replaceProfitCalculatorReplacementRates(Map.of("active", positive), captured.plusSeconds(3)));
-        var unknown = preview(fbe).products().getFirst().calculated();
+        var unknown = read().products().getFirst().calculated();
         assertNull(unknown.replacementRate());
         assertNull(unknown.replacementCostRon());
         amount("0", unknown.inflationCostRon());
@@ -585,13 +580,6 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         var method = API.class.getDeclaredMethod("getProfitCalculatorCategory", String.class, String.class, Clock.class);
         method.setAccessible(true);
         return (ProfitCalculatorCategory.Response) method.invoke(api, vendorGroup, "Trimmers", CLOCK);
-    }
-
-    private ProfitCalculatorCategory.Response preview(ProfitCalculatorOverrides.Request request) throws Exception {
-        var method = API.class.getDeclaredMethod("previewProfitCalculatorCategory",
-                ProfitCalculatorOverrides.Request.class, Clock.class);
-        method.setAccessible(true);
-        return (ProfitCalculatorCategory.Response) method.invoke(api, request, CLOCK);
     }
 
     private static void amount(String expected, BigDecimal actual) {

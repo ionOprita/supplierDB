@@ -1,6 +1,6 @@
 # Profit calculator maintenance notes
 
-The [formula reference](ProfitCalculator.md) covers the values currently shown in **By Category**, their units and their blank or zero behavior. Workbook row numbers refer to the **Actual** area. Product overrides are shared, reviewable inputs. Manual replacements of individual worksheet formulas do not define a product-specific rule in the application.
+The formula reference covers **By Category** calculations, including pending formulas, and identifies which rows appear in both views. Workbook row numbers refer to the **Actual** area. **By Category** reads product and import data. Use **Simulation** for hypothetical inputs. [Formula reference](ProfitCalculator.md) · [Simulation](PC-Simulation.md)
 
 ## Decisions awaiting confirmation
 
@@ -10,6 +10,7 @@ The [formula reference](ProfitCalculator.md) covers the values currently shown i
 | 5. Import costs and timing | Stocuri dossiers supply landed costs. Estimated FIFO uses the product stock balance to select the current lot. Prior-month exposure values gross units at the current estimated landed cost. | Which source can identify the actual lot for each sale if historical lot-level costing is needed? |
 | 6. Operating expenses | The application stores FBE processing tariffs and selected group expenses. Other rows, including eMAG advertising, have incomplete coverage or attribution. | Identify the owner, source and period for FBE storage, environmental fees, packaging, SMS, review acquisition and lending. For advertising, confirm which monthly report and PNK matching rules reproduce the relevant spend. |
 | 7. FBE tier selection | Each dimension selects its nearest covering threshold, and the highest selected ID wins. Identical dimensional limits on the four extra-large tiers therefore select tier 12. | Confirm whether tier selection should also use weight, girth, orientation or a requirement that every axis fit. The existing dimension rule applies until a replacement is approved. |
+| Fulfillment source | Parcel preparation and storage stay blank. Replacement cost is zero for a known zero replacement rate. Other fulfillment-dependent branches need the dispatch source. | Identify a reliable source for how each product is fulfilled. |
 
 ## Dependencies and checks
 

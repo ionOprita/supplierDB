@@ -889,13 +889,6 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.writeTX(db -> ProfitCalculatorReplacementRateTable.replace(db, snapshot, capturedAt));
     }
 
-    public void saveProfitCalculatorOverrides(List<ProfitCalculatorTable.OverrideChange> changes) throws SQLException {
-        database.writeTX(db -> {
-            ProfitCalculatorTable.saveOverrides(db, changes);
-            return true;
-        });
-    }
-
     public List<ProfitCalculatorFbeTariffTable.Tariff> readProfitCalculatorFbeTariffs() throws SQLException {
         return database.readTX(ProfitCalculatorFbeTariffTable::readTariffs);
     }
