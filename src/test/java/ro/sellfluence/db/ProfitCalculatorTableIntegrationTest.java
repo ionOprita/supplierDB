@@ -3,9 +3,6 @@ package ro.sellfluence.db;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import ro.sellfluence.db.ProfitCalculatorTable.OverrideChange;
-import ro.sellfluence.db.ProfitCalculatorTable.OverrideConflictException;
-import ro.sellfluence.db.versions.EmagMirrorDBVersion50;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -15,18 +12,11 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.List;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -73,7 +63,6 @@ class ProfitCalculatorTableIntegrationTest {
                     PRIMARY KEY (id, emag_order_surrogate_id)
                 );
                 """);
-        EmagMirrorDBVersion50.version50(db);
     }
 
     @AfterEach
@@ -113,6 +102,7 @@ class ProfitCalculatorTableIntegrationTest {
     @Test
     void readsNullableReferenceValuesAndPreservesZeroPriceAndFalseVatStatus() throws SQLException {
         var vendor = addVendor("S");
+        execute("UPDATE vendor SET company_name = 'Sellfusion SRL'");
         addProduct("reference", "S. 1 - Reference", "PNK1", vendor, "Trimmers", false, true);
         addProduct("zero", "S. 2 - Zero", "PNK2", vendor, "Trimmers", false, true);
         addProduct("missing", "S. 3 - Missing", "PNK3", vendor, "Trimmers", false, true);
@@ -131,6 +121,7 @@ class ProfitCalculatorTableIntegrationTest {
 
         assertEquals(0, new BigDecimal("169.99").compareTo(reference.emagSalePriceRon()));
         assertEquals("Profit", reference.incomeProfitTax());
+        assertEquals("Sellfusion SRL", reference.companyName());
         assertEquals(Boolean.TRUE, reference.vatPayer());
         assertEquals(0, BigDecimal.ZERO.compareTo(zero.emagSalePriceRon()));
         assertEquals("Venit", zero.incomeProfitTax());
@@ -231,132 +222,6 @@ class ProfitCalculatorTableIntegrationTest {
         assertEquals(0L, product("zero").previousMonthGrossUnits());
         assertEquals(0L, product("only-storno").previousMonthGrossUnits());
         assertNull(product("unknown").previousMonthGrossUnits(), "A partial sum must not hide an unknown quantity");
-    }
-
-    @Test
-    void savesAndReloadsSharedOverridesWithoutChangingProductMasterData() throws SQLException {
-        var vendor = addVendor("S");
-        execute("UPDATE vendor SET company_name = 'Sellfusion SRL'");
-        addProduct("reference", "S. 1 - Reference", "PNK1", vendor, "Trimmers", false, true);
-        setReferenceValues("reference", new BigDecimal("169.99"), "Profit", true);
-
-        ProfitCalculatorTable.saveOverrides(db, List.of(new OverrideChange("reference", 0, Map.of(
-                "salePriceRon", "149.99", "commissionRate", "0.14", "purchasePriceUsd", "10.25",
-                "transportPriceUsd", "0", "usdRonRate", "4.5555", "fulfillmentSource", "eMAG"))));
-        var saved = product("reference");
-        assertEquals("Sellfusion SRL", saved.companyName());
-        assertEquals(1, saved.overrideRevision());
-        assertEquals(0, new BigDecimal("149.99").compareTo(saved.overrides().salePriceRon()));
-        assertEquals(0, new BigDecimal("0.14").compareTo(saved.overrides().commissionRate()));
-        assertEquals(0, new BigDecimal("10.25").compareTo(saved.overrides().purchasePriceUsd()));
-        assertEquals(0, BigDecimal.ZERO.compareTo(saved.overrides().transportPriceUsd()));
-        assertEquals(0, new BigDecimal("4.5555").compareTo(saved.overrides().usdRonRate()));
-        assertEquals("eMAG", saved.overrides().fulfillmentSource());
-        assertEquals(0, new BigDecimal("169.99").compareTo(saved.emagSalePriceRon()));
-        assertEquals("Profit", saved.incomeProfitTax());
-        assertTrue(saved.vatPayer());
-
-        var changed = new LinkedHashMap<String, String>();
-        changed.put("salePriceRon", null);
-        changed.put("commissionRate", "0");
-        ProfitCalculatorTable.saveOverrides(db, List.of(new OverrideChange("reference", 1, changed)));
-        var cleared = product("reference");
-        assertEquals(2, cleared.overrideRevision());
-        assertNull(cleared.overrides().salePriceRon());
-        assertEquals(0, BigDecimal.ZERO.compareTo(cleared.overrides().commissionRate()));
-        assertEquals(0, new BigDecimal("10.25").compareTo(cleared.overrides().purchasePriceUsd()));
-        assertEquals("eMAG", cleared.overrides().fulfillmentSource());
-    }
-
-    @Test
-    void staleRevisionsRollbackTheWholeBatchIncludingEarlierInserts() throws SQLException {
-        var vendor = addVendor("S");
-        addProduct("a-first", "S. 1 - First", "PNK1", vendor, "Trimmers", false, true);
-        addProduct("z-conflict", "S. 2 - Conflict", "PNK2", vendor, "Trimmers", false, true);
-        ProfitCalculatorTable.saveOverrides(db,
-                List.of(new OverrideChange("z-conflict", 0, Map.of("salePriceRon", "100"))));
-
-        var conflict = assertThrows(OverrideConflictException.class, () -> ProfitCalculatorTable.saveOverrides(db, List.of(
-                new OverrideChange("a-first", 0, Map.of("salePriceRon", "20")),
-                new OverrideChange("z-conflict", 0, Map.of("salePriceRon", "200")))));
-        assertEquals("z-conflict", conflict.productCode());
-        assertEquals(0, product("a-first").overrideRevision());
-        assertNull(product("a-first").overrides().salePriceRon());
-        assertEquals(0, new BigDecimal("100").compareTo(product("z-conflict").overrides().salePriceRon()));
-
-        ProfitCalculatorTable.saveOverrides(db,
-                List.of(new OverrideChange("z-conflict", 1, Map.of("salePriceRon", "120"))));
-        assertThrows(OverrideConflictException.class, () -> ProfitCalculatorTable.saveOverrides(db,
-                List.of(new OverrideChange("z-conflict", 1, Map.of("commissionRate", "0.2")))));
-        assertEquals(2, product("z-conflict").overrideRevision());
-        assertNull(product("z-conflict").overrides().commissionRate());
-    }
-
-    @Test
-    void clearingEveryFieldRetainsItsRevisionAndOverridesCanBeStoredForIneligibleProducts() throws SQLException {
-        var vendor = addVendor("S");
-        addProduct("retracted", "S. 1 - Retracted", null, vendor, "Trimmers", true, false);
-        ProfitCalculatorTable.saveOverrides(db,
-                List.of(new OverrideChange("retracted", 0, Map.of("salePriceRon", "0"))));
-        var clearing = new LinkedHashMap<String, String>();
-        clearing.put("salePriceRon", null);
-        ProfitCalculatorTable.saveOverrides(db, List.of(new OverrideChange("retracted", 1, clearing)));
-
-        var saved = product("retracted");
-        assertEquals(2, saved.overrideRevision());
-        assertEquals(ProfitCalculatorTable.Overrides.empty(), saved.overrides());
-        assertTrue(saved.retracted());
-        assertNull(saved.pnk());
-        assertThrows(IllegalArgumentException.class, () -> ProfitCalculatorTable.saveOverrides(db,
-                List.of(new OverrideChange("not-a-product", 0, Map.of("salePriceRon", "1")))));
-        assertEquals(2, product("retracted").overrideRevision());
-    }
-
-    @Test
-    void concurrentCreationAndUpdateRejectTheOtherWritersStaleRevision() throws Exception {
-        var vendor = addVendor("S");
-        addProduct("shared", "S. 1 - Shared", "SHARED", vendor, "Trimmers", false, true);
-        db.commit();
-        var properties = new Properties();
-        var user = System.getenv("ADS_TEST_DB_USER");
-        var password = System.getenv("ADS_TEST_DB_PASSWORD");
-        if (user != null) properties.setProperty("user", user);
-        if (password != null) properties.setProperty("password", password);
-        try (var other = DriverManager.getConnection(System.getenv("ADS_TEST_DB_URL"), properties)) {
-            other.setAutoCommit(false);
-            try (var statement = other.createStatement()) {
-                statement.execute("SET search_path TO " + schema);
-                statement.execute("SET lock_timeout TO '5s'");
-            }
-            assertConcurrentConflict(other, new OverrideChange("shared", 0, Map.of("salePriceRon", "100")),
-                    new OverrideChange("shared", 0, Map.of("salePriceRon", "200")));
-            assertEquals(1, product("shared").overrideRevision());
-            assertConcurrentConflict(other, new OverrideChange("shared", 1, Map.of("salePriceRon", "110")),
-                    new OverrideChange("shared", 1, Map.of("commissionRate", "0.2")));
-            assertEquals(2, product("shared").overrideRevision());
-            assertEquals(0, new BigDecimal("110").compareTo(product("shared").overrides().salePriceRon()));
-            assertNull(product("shared").overrides().commissionRate());
-            other.rollback();
-        }
-    }
-
-    private void assertConcurrentConflict(Connection other, OverrideChange first, OverrideChange second) throws Exception {
-        ProfitCalculatorTable.saveOverrides(db, List.of(first));
-        var started = new CountDownLatch(1);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            var conflict = executor.submit(() -> {
-                started.countDown();
-                try {
-                    ProfitCalculatorTable.saveOverrides(other, List.of(second));
-                    return null;
-                } catch (OverrideConflictException error) {
-                    return error;
-                }
-            });
-            assertTrue(started.await(5, TimeUnit.SECONDS));
-            db.commit();
-            assertNotNull(conflict.get(5, TimeUnit.SECONDS));
-        }
     }
 
     private ProfitCalculatorTable.CategoryProduct product(String code) throws SQLException {

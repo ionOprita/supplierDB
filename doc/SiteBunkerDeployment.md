@@ -172,6 +172,26 @@ After the VPS health check passes, deployment trims cached Git worktrees in `/va
 
 For a divergent live release the tool uses the previous deployment's source revision as its merge base. A conflict or unknown baseline stops promotion. Resolve it on a branch based on the displayed live commit. If a deployment fails after the marker advances, inspect the service and database before attempting recovery. A newly started version may already have migrated data. [Deployment script](../scripts/deploy-to-vps.sh)
 
+### Enable PostgreSQL usage collection
+
+Before deploying the release with **System → Usage**, build and install a newer `supplierdb-server` Debian package on the VPS using the installation steps above. This installs the PostgreSQL usage socket and its helper. `supplierdb.service` starts the socket, which invokes the helper as `postgres` when the hourly local task requests a sample.
+
+On staging, verify the socket with `sudo systemctl is-active supplierdb-postgresql-usage.socket`. Then connect as the application account and check that both readings are present. The first is proportional resident RAM in bytes and the second is allocated directory bytes. A `-` indicates an unavailable reading. Check `sudo journalctl -u 'supplierdb-postgresql-usage@*.service'` for probe errors.
+
+```bash
+sudo -u supplierdb python3 - <<'PY'
+import socket
+
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(60)
+    connection.connect('/run/supplierdb-postgresql-usage.sock')
+    with connection.makefile() as response:
+        print(response.readline().strip())
+PY
+```
+
+After the app deploy, run **Collect system usage** from **System → Tasks** if the first scheduled sample has yet to run. Compare the latest values on **System → Usage** with `top`, `df -B1 /`, and `sudo -u postgres du -s -B1 -- /var/lib/postgresql`. The Java reading corresponds to the JVM's `Pss` in `/proc/<pid>/smaps_rollup`. The PostgreSQL reading sums that field across the `postgres` processes. The kernel reports those fields in KiB. Confirm another hourly sample appears and both samples remain visible after a restart.
+
 ## Operating checks
 
 - Restart a pinned release with `sudo /usr/lib/supplierdb/restart-java-service.sh`. An empty `APP_REF` selects fast-forward updates from `origin/master` and may start the last cached build if preparation fails. The launcher rejects older or divergent revisions after startup. A package upgrade can restart an active service.

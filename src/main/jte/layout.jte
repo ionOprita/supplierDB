@@ -166,6 +166,7 @@
                 <ul class="app-nav-list">
                     <li><a class="app-nav-link" href="/private/tasks">Tasks</a></li>
                     @if(userRole.equals("admin"))
+                        <li><a class="app-nav-link" href="/admin/usage">Usage</a></li>
                         <li><a class="app-nav-link" href="/admin/users">Administrate Users</a></li>
                         <li><a class="app-nav-link" href="/admin/db-explorer/products">DB Explorer</a></li>
                         <li><a class="app-nav-link" href="/admin/logs">Server Logs</a></li>

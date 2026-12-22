@@ -299,8 +299,26 @@ public class BackgroundJob {
         definitions.addAll(emagApiTaskDefinitions(db));
 
         definitions.add(reviewsTask(checkpoint -> FetchReviews.fetchReviews(db, clock, checkpoint)));
+        if ("Linux".equalsIgnoreCase(System.getProperty("os.name"))) {
+            definitions.add(systemUsageTask(checkpoint -> {
+                var sampledAt = clock.instant();
+                if (db.hasSystemUsageSample(sampledAt)) return;
+
+                var sample = LinuxSystemUsage.collect(sampledAt, checkpoint);
+                checkpoint.run();
+                if (!sample.hasMeasurements()) {
+                    throw new IllegalStateException("No system usage measurements were available.");
+                }
+                db.saveSystemUsage(sample);
+            }));
+        }
         definitions.addAll(dashboardTaskDefinitions(db, clock, dashboardAliases));
         return List.copyOf(definitions);
+    }
+
+    static TaskDefinition systemUsageTask(StoppableAction action) {
+        return new TaskDefinition("Collect system usage", localLane, executeHourly, executeHourly,
+                runAlways, null, true, action);
     }
 
     static TaskDefinition importTrackingTask(StoppableAction action) {
@@ -441,7 +459,7 @@ public class BackgroundJob {
                 emagDashboardLane + ":" + alias,
                 executeHourly,
                 executeHourly,
-                runAlways,
+                runOnlyInTheEvening,
                 null,
                 true,
                 action

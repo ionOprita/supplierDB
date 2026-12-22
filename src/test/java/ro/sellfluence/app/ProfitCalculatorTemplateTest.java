@@ -42,8 +42,7 @@ class ProfitCalculatorTemplateTest {
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitCategorySelect\""));
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitCategoryTable\""));
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitCategorySummaryBody\""));
-            assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitOverrideDialog\""));
-            assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitOverrideReview\""));
+            assertFalse(html.contains("id=\"profitOverride"));
             assertEquals(page.equals("profit-simulation"), html.contains("<form id=\"profitSimulationInputs\""));
             assertEquals(page.equals("profit-simulation"), html.contains("id=\"profitSimulationResults\""));
             assertEquals(page.equals("profit-fbe-tariffs"), html.contains("id=\"fbeTariffBody\""));

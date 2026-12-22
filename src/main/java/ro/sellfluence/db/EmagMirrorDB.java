@@ -494,6 +494,21 @@ public class EmagMirrorDB implements ProductPerformanceSource {
         return database.readTX(db -> TaskHistory.readCollectionDays(db, taskName, from, to, today));
     }
 
+    public boolean hasSystemUsageSample(Instant at) throws SQLException {
+        return database.readTX(db -> SystemUsage.exists(db, at));
+    }
+
+    public boolean saveSystemUsage(SystemUsage.Sample sample) throws SQLException {
+        return database.writeTX(db -> {
+            db.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            return SystemUsage.insert(db, sample);
+        });
+    }
+
+    public SystemUsage.Report getSystemUsage(Instant fromInclusive, Instant toExclusive) throws SQLException {
+        return database.readTX(db -> SystemUsage.read(db, fromInclusive, toExclusive));
+    }
+
     public record ReturnStornoOrderDetail(LocalDateTime time, String orderId, String vendor, String pnk, String name,
                                           int quantity) {
     }
@@ -872,13 +887,6 @@ public class EmagMirrorDB implements ProductPerformanceSource {
             throws SQLException {
         var snapshot = Map.copyOf(rates);
         return database.writeTX(db -> ProfitCalculatorReplacementRateTable.replace(db, snapshot, capturedAt));
-    }
-
-    public void saveProfitCalculatorOverrides(List<ProfitCalculatorTable.OverrideChange> changes) throws SQLException {
-        database.writeTX(db -> {
-            ProfitCalculatorTable.saveOverrides(db, changes);
-            return true;
-        });
     }
 
     public List<ProfitCalculatorFbeTariffTable.Tariff> readProfitCalculatorFbeTariffs() throws SQLException {

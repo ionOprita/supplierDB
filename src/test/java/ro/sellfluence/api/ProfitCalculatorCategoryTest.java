@@ -7,15 +7,12 @@ import ro.sellfluence.db.ProfitCalculatorStockTable.Lot;
 import ro.sellfluence.db.ProfitCalculatorStockTable.ProductStock;
 import ro.sellfluence.db.ProfitCalculatorTable.CategoryData;
 import ro.sellfluence.db.ProfitCalculatorTable.CategoryProduct;
-import ro.sellfluence.db.ProfitCalculatorTable.OverrideChange;
-import ro.sellfluence.db.ProfitCalculatorTable.Overrides;
 import ro.sellfluence.db.ProfitCalculatorTable.ReturnRates;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -23,7 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ProfitCalculatorCategoryTest {
     @Test
@@ -49,10 +45,6 @@ class ProfitCalculatorCategoryTest {
                 response.products().stream().map(ProfitCalculatorCategory.Product::productCode).toList());
         assertTrue(response.products().subList(0, 6).stream().noneMatch(ProfitCalculatorCategory.Product::retracted));
         assertTrue(response.products().subList(6, 10).stream().allMatch(ProfitCalculatorCategory.Product::retracted));
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", products,
-                List.of(new OverrideChange("ten", 0, Map.of("salePriceRon", "123.45"))));
-        assertEquals(expectedOrder,
-                preview.products().stream().map(ProfitCalculatorCategory.Product::productCode).toList());
     }
 
     @Test
@@ -71,7 +63,9 @@ class ProfitCalculatorCategoryTest {
         var json = mapper.readTree(mapper.writeValueAsString(response));
         assertEquals(4, json.size());
         assertTrue(json.get("previousMonthExposureRon").isNull());
-        assertEquals(11, json.get("products").get(0).size());
+        assertEquals(9, json.get("products").get(0).size());
+        assertFalse(json.get("products").get(0).has("overrides"));
+        assertFalse(json.get("products").get(0).has("overrideRevision"));
         assertTrue(json.get("products").get(0).get("emagSalePriceRon").isNull());
         assertTrue(json.get("products").get(0).get("incomeProfitTax").isNull());
         assertTrue(json.get("products").get(0).get("vatPayer").isNull());
@@ -137,52 +131,28 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void evaluatesPriceCommissionAndUsdConversionsWithoutIntermediateRounding() {
-        var overrides = new Overrides(new BigDecimal("123.456"), new BigDecimal("0.14"),
-                new BigDecimal("2.555"), new BigDecimal("0.125"), new BigDecimal("4.56789"), "eMAG");
+    void leavesImportCostsBlankWhenThereIsNoCurrentLot() {
         var source = new CategoryProduct("code", "S. 1 - Product", "PNK", false,
-                new BigDecimal("169.99"), "Profit", false, "Selling company", overrides, 4);
-
+                new BigDecimal("169.99"), "Profit", true, "Company", new BigDecimal("0.14"), 1L);
         var product = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source)).products().getFirst();
 
-        assertEquals("Selling company", product.companyName());
-        assertEquals(overrides, product.overrides());
-        assertEquals(4, product.overrideRevision());
-        assertEquals(new BigDecimal("169.99"), product.emagSalePriceRon(), "Reference price is unchanged");
-        assertEquals(new BigDecimal("123.456"), product.calculated().effectiveSalePriceRon());
+        assertEquals("Company", product.companyName());
+        assertEquals(new BigDecimal("169.99"), product.calculated().effectiveSalePriceRon());
         assertEquals(new BigDecimal("0.14"), product.calculated().effectiveCommissionRate());
-        assertEquals(new BigDecimal("17.28384"), product.calculated().commissionCostRon());
-        assertEquals(new BigDecimal("11.67095895"), product.calculated().purchaseCostRon());
-        assertEquals(new BigDecimal("0.57098625"), product.calculated().transportCostRon());
-    }
-
-    @Test
-    void leavesUnknownCostsBlankAndPreservesZeroOverrides() {
-        var source = new CategoryProduct("code", "S. 1 - Product", "PNK", false,
-                new BigDecimal("169.99"), "Profit", true, "Company",
-                new Overrides(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("2"), null, null), 1);
-        var product = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source)).products().getFirst();
-        assertEquals(BigDecimal.ZERO, product.calculated().effectiveSalePriceRon());
-        assertEquals(BigDecimal.ZERO, product.calculated().effectiveCommissionRate());
-        assertEquals(BigDecimal.ZERO, product.calculated().commissionCostRon());
-        assertNull(product.calculated().purchaseCostRon(), "A zero USD amount still requires a known exchange rate");
+        assertNull(product.calculated().purchaseCostRon());
         assertNull(product.calculated().transportCostRon());
-
-        var fallback = ProfitCalculatorCategory.create("S", "Trimmers", List.of(new CategoryProduct(
-                "fallback", "S. 2 - Product", "PNK", false, new BigDecimal("199.99"), "Profit", true)))
-                .products().getFirst();
-        assertEquals(new BigDecimal("199.99"), fallback.calculated().effectiveSalePriceRon());
-        assertNull(fallback.calculated().effectiveCommissionRate());
-        assertNull(fallback.calculated().commissionCostRon());
+        assertNull(product.calculated().importVatCostRon());
+        assertNull(product.calculated().customsDutyCostRon());
+        assertNull(product.calculated().exposurePerUnitRon());
     }
 
     @Test
     void usesEachProductsStoredCommissionFractionWithoutIntermediateRounding() {
         var first = new CategoryProduct("first", "S. 1 - Product", "PNK1", false,
-                new BigDecimal("169.99"), "Profit", true, "Company", Overrides.empty(), 0,
+                new BigDecimal("169.99"), "Profit", true, "Company",
                 new BigDecimal("0.14"), 12L);
         var second = new CategoryProduct("second", "S. 2 - Product", "PNK2", false,
-                new BigDecimal("123.456"), "Profit", true, "Company", Overrides.empty(), 0,
+                new BigDecimal("123.456"), "Profit", true, "Company",
                 new BigDecimal("0.1425"), 4L);
         var products = ProfitCalculatorCategory.create("S", "Trimmers", List.of(second, first)).products();
 
@@ -195,7 +165,7 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void exposesReturnAndRefusalRatesAsNullableFractionsDuringLoadsAndPreviews() {
+    void exposesReturnAndRefusalRatesAsNullableFractions() {
         var data = new CategoryData(List.of(
                 new CategoryProduct("rated", "S. 1 - Rated", "RATED", false),
                 new CategoryProduct("missing", "S. 2 - Missing", null, false),
@@ -204,12 +174,8 @@ class ProfitCalculatorCategoryTest {
                         "RETRACTED", new ReturnRates(0.3, 0.1)));
 
         var response = ProfitCalculatorCategory.create("S", "Trimmers", data);
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data,
-                List.of(new OverrideChange("rated", 0, Map.of("salePriceRon", "120"))));
-
-        assertEquals(0.0, preview.products().getFirst().calculated().returnRate());
-        assertNull(preview.products().getFirst().calculated().refusalRate());
-        assertEquals(new BigDecimal("120"), preview.products().getFirst().calculated().effectiveSalePriceRon());
+        assertEquals(0.0, response.products().getFirst().calculated().returnRate());
+        assertNull(response.products().getFirst().calculated().refusalRate());
         for (var product : response.products().subList(1, 3)) {
             assertNull(product.calculated().returnRate());
             assertNull(product.calculated().refusalRate());
@@ -222,9 +188,8 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void returnsFbeReferenceFeesAndPreservesMeasurementsDuringOverridePreviews() {
-        var saved = new Overrides(null, null, null, null, null, "Minulescu");
-        var source = measuredProduct("code", "PNK", false, saved,
+    void returnsFbeReferenceFeesFromTheProductMeasurements() {
+        var source = measuredProduct("code", "PNK", false,
                 new BigDecimal("100"), new BigDecimal("2500"));
         var tariffs = List.of(fbeTariff(new BigDecimal("3.5")));
         var response = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source), tariffs);
@@ -234,17 +199,6 @@ class ProfitCalculatorCategoryTest {
         assertEquals(new BigDecimal("4"), original.calculated().fbeWithdrawalCostRon());
         assertEquals(new BigDecimal("4"), original.calculated().fbeDisposalCostRon());
 
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(source), List.of(
-                new OverrideChange("code", 3, Map.of("salePriceRon", "123.45", "fulfillmentSource", "eMAG"))),
-                tariffs).products().getFirst();
-        assertEquals(original.calculated().fbeProcessingCostRon(), preview.calculated().fbeProcessingCostRon());
-        assertEquals(original.calculated().fbeReturnCostRon(), preview.calculated().fbeReturnCostRon());
-        assertEquals(original.calculated().fbeWithdrawalCostRon(), preview.calculated().fbeWithdrawalCostRon());
-        assertEquals(original.calculated().fbeDisposalCostRon(), preview.calculated().fbeDisposalCostRon());
-        assertEquals(new BigDecimal("123.45"), preview.calculated().effectiveSalePriceRon());
-        assertEquals(7L, preview.calculated().previousMonthGrossUnits());
-        assertEquals(saved, source.overrides(), "Preview does not change the source");
-
         var mapper = new ObjectMapper();
         var json = mapper.readTree(mapper.writeValueAsString(response)).get("products").get(0).get("calculated");
         for (var field : List.of("fbeProcessingCostRon", "fbeReturnCostRon", "fbeWithdrawalCostRon", "fbeDisposalCostRon")) {
@@ -253,64 +207,35 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void usesGroupWarehouseAndVatSettingsForRefusalAndFulfillmentCosts() {
-        var source = measuredProduct("code", "PNK", false,
-                new Overrides(null, null, null, null, null, "Minulescu"),
-                new BigDecimal("100"), new BigDecimal("2500"));
+    void calculatesWarehouseReferenceAndRefusalCostsWhileFulfillmentIsUnknown() {
+        var source = measuredProduct("code", "PNK", false, new BigDecimal("100"), new BigDecimal("2500"));
         var settings = new CategorySettings(new BigDecimal("0.21"), new BigDecimal("2.001"),
                 null, null, null, null, null);
         var data = new CategoryData(List.of(source), List.of(fbeTariff(new BigDecimal("3.5"))),
                 Map.of("PNK", new ReturnRates(0.1, 0.12345678)), settings);
 
-        var original = ProfitCalculatorCategory.create("S", "Trimmers", data).products().getFirst().calculated();
-        assertEquals(new BigDecimal("2.001"), original.warehousePreparationCostRon());
-        assertEquals(new BigDecimal("2.001"), original.parcelPreparationCostRon());
-        assertEquals(new BigDecimal("0.59753081520"), original.refusalCostRon());
-        assertNull(original.defectiveProductCostRon());
-
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("code", 3, Map.of("fulfillmentSource", "eMAG"))))
-                .products().getFirst().calculated();
-        assertEquals(new BigDecimal("4.840"), preview.parcelPreparationCostRon());
-        assertEquals(original.warehousePreparationCostRon(), preview.warehousePreparationCostRon());
-        assertEquals(original.refusalCostRon(), preview.refusalCostRon());
-
-        var cleared = new LinkedHashMap<String, String>();
-        cleared.put("fulfillmentSource", null);
-        var clearedPreview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("code", 3, cleared))).products().getFirst().calculated();
-        assertNull(clearedPreview.parcelPreparationCostRon());
-        assertEquals(original.refusalCostRon(), clearedPreview.refusalCostRon());
+        var calculated = ProfitCalculatorCategory.create("S", "Trimmers", data).products().getFirst().calculated();
+        assertEquals(new BigDecimal("2.001"), calculated.warehousePreparationCostRon());
+        assertEquals(new BigDecimal("0.59753081520"), calculated.refusalCostRon());
+        assertNull(calculated.defectiveProductCostRon());
+        assertNull(calculated.parcelPreparationCostRon());
+        assertNull(calculated.storageCostRon());
     }
 
     @Test
-    void usesTheVerifiedReplacementRateAndWarehouseSpecificCostsInLoadsAndPreviews() {
-        var source = measuredProduct("code", "PNK", false,
-                new Overrides(null, null, null, null, null, "Minulescu"),
-                new BigDecimal("100"), new BigDecimal("2500"));
+    void keepsReplacementCostBlankForAPositiveRateWhileFulfillmentIsUnknown() {
+        var source = measuredProduct("code", "PNK", false, new BigDecimal("100"), new BigDecimal("2500"));
         var rate = new BigDecimal("0.1");
         var settings = replacementSettings(new BigDecimal("0.21"), new BigDecimal("1.25"),
-                new BigDecimal("13.37"), BigDecimal.ZERO);
+                new BigDecimal("13.37"), new BigDecimal("0.015"));
         var data = new CategoryData(List.of(source), List.of(fbeTariff(new BigDecimal("3.5"))),
                 Map.of(), settings, Map.of("PNK", rate));
-        var original = ProfitCalculatorCategory.create("S", "Trimmers", data).products().getFirst().calculated();
-        assertEquals(rate, original.replacementRate());
-        assertEquals(new BigDecimal("3.38679"), original.replacementCostRon());
-        assertEquals(BigDecimal.ZERO, original.inflationCostRon());
 
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("code", 3, Map.of("fulfillmentSource", "eMAG"))))
-                .products().getFirst().calculated();
-        assertEquals(rate, preview.replacementRate());
-        assertEquals(new BigDecimal("3.87079"), preview.replacementCostRon());
-        assertEquals(BigDecimal.ZERO, preview.inflationCostRon());
-
-        var cleared = new LinkedHashMap<String, String>();
-        cleared.put("fulfillmentSource", null);
-        var clearedPreview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("code", 3, cleared))).products().getFirst().calculated();
-        assertEquals(rate, clearedPreview.replacementRate());
-        assertNull(clearedPreview.replacementCostRon());
+        var calculated = ProfitCalculatorCategory.create("S", "Trimmers", data).products().getFirst().calculated();
+        assertEquals(rate, calculated.replacementRate());
+        assertEquals(new BigDecimal("4"), calculated.fbeWithdrawalCostRon());
+        assertNull(calculated.replacementCostRon());
+        assertNull(calculated.inflationCostRon());
     }
 
     @Test
@@ -331,20 +256,6 @@ class ProfitCalculatorCategoryTest {
             var expectedInflation = item.retracted() || item.pnk().isBlank() ? null : BigDecimal.ZERO;
             assertEquals(expectedInflation, values.inflationCostRon(), item.productCode());
         }
-
-        var eMag = measuredProduct("emag", "EMAG", false, new Overrides(null, null, null, null, null, "eMAG"),
-                null, null);
-        var warehouse = measuredProduct("warehouse", "WAREHOUSE", false,
-                new Overrides(null, null, null, null, null, "Minulescu"), null, null);
-        var rate = new BigDecimal("0.01");
-        var withMissingInputs = new CategoryData(List.of(eMag, warehouse), List.of(), Map.of(),
-                replacementSettings(BigDecimal.ZERO, null, BigDecimal.ONE, new BigDecimal("0.015")),
-                Map.of("EMAG", rate, "WAREHOUSE", rate));
-        for (var item : ProfitCalculatorCategory.create("S", "Trimmers", withMissingInputs).products()) {
-            assertEquals(rate, item.calculated().replacementRate(), item.productCode());
-            assertNull(item.calculated().replacementCostRon(), item.productCode());
-            assertNull(item.calculated().inflationCostRon(), item.productCode());
-        }
     }
 
     private static CategorySettings replacementSettings(BigDecimal vat, BigDecimal packing,
@@ -354,7 +265,7 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void appliesDateCalculGeniusAndOverheadPerUnitToEligibleProductsDuringLoadsAndPreviews() {
+    void appliesDateCalculGeniusAndOverheadPerUnitToEligibleProducts() {
         var inputs = List.of(
                 new CategoryProduct("eligible", "S. 1 - Eligible", "PNK", false, null, "Profit", false),
                 new CategoryProduct("no-pnk", "S. 2 - No PNK", " \t", false),
@@ -365,21 +276,16 @@ class ProfitCalculatorCategoryTest {
         var data = new CategoryData(inputs, List.of(), Map.of(), settings);
 
         var response = ProfitCalculatorCategory.create("S", "Trimmers", data);
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("eligible", 0, Map.of("salePriceRon", "120", "fulfillmentSource", "eMAG"))));
-
-        for (var result : List.of(response, preview)) {
-            var eligible = result.products().getFirst().calculated();
-            assertEquals(new BigDecimal("3.3880"), eligible.geniusCostRon());
-            assertEquals(new BigDecimal("1.234567"), eligible.accountingCostPerUnitRon());
-            assertEquals(new BigDecimal("24.56789"), eligible.employeeCostPerUnitRon());
-            assertEquals(new BigDecimal("2.83827038"), eligible.miscellaneousCostPerUnitRon());
-            for (var ineligible : result.products().subList(1, 3)) {
-                assertNull(ineligible.calculated().geniusCostRon());
-                assertNull(ineligible.calculated().accountingCostPerUnitRon());
-                assertNull(ineligible.calculated().employeeCostPerUnitRon());
-                assertNull(ineligible.calculated().miscellaneousCostPerUnitRon());
-            }
+        var eligible = response.products().getFirst().calculated();
+        assertEquals(new BigDecimal("3.3880"), eligible.geniusCostRon());
+        assertEquals(new BigDecimal("1.234567"), eligible.accountingCostPerUnitRon());
+        assertEquals(new BigDecimal("24.56789"), eligible.employeeCostPerUnitRon());
+        assertEquals(new BigDecimal("2.83827038"), eligible.miscellaneousCostPerUnitRon());
+        for (var ineligible : response.products().subList(1, 3)) {
+            assertNull(ineligible.calculated().geniusCostRon());
+            assertNull(ineligible.calculated().accountingCostPerUnitRon());
+            assertNull(ineligible.calculated().employeeCostPerUnitRon());
+            assertNull(ineligible.calculated().miscellaneousCostPerUnitRon());
         }
     }
 
@@ -411,6 +317,7 @@ class ProfitCalculatorCategoryTest {
         var inputs = List.of(
                 new CategoryProduct("venit", "S. 1", "VENIT", false, price, " venit ", false),
                 new CategoryProduct("missing-price", "S. 2", "NOPRICE", false, null, "Venit", true),
+                new CategoryProduct("zero-price", "S. 7", "ZEROPRICE", false, BigDecimal.ZERO, "Venit", true),
                 new CategoryProduct("profit", "S. 3", "PROFIT", false, null, "Profit", true),
                 new CategoryProduct("unknown-regime", "S. 4", "UNKNOWN", false, price, "other", false),
                 new CategoryProduct("no-pnk", "S. 5", " ", false, price, "Venit", true),
@@ -419,7 +326,8 @@ class ProfitCalculatorCategoryTest {
                 taxAndFinancingSettings(new BigDecimal("0.00"), new BigDecimal("0.21"), new BigDecimal("13"),
                         new BigDecimal("0.03")));
         var products = ProfitCalculatorCategory.create("S", "Trimmers", data).products();
-        var expectedTax = Map.of("venit", new BigDecimal("3.39"), "profit", BigDecimal.ZERO);
+        var expectedTax = Map.of("venit", new BigDecimal("3.39"), "profit", BigDecimal.ZERO,
+                "zero-price", new BigDecimal("0.39"));
         for (var product : products) {
             var values = product.calculated();
             assertEquals(expectedTax.get(product.productCode()), values.turnoverTaxCostRon(), product.productCode());
@@ -427,10 +335,6 @@ class ProfitCalculatorCategoryTest {
             assertEquals(expectedFinancing, values.transitFinancingCostRon(), product.productCode());
             assertEquals(expectedFinancing, values.postDeliveryFinancingCostRon(), product.productCode());
         }
-
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("venit", 0, Map.of("salePriceRon", "0"))));
-        assertEquals(new BigDecimal("0.39"), preview.products().getFirst().calculated().turnoverTaxCostRon());
     }
 
     @Test
@@ -456,35 +360,22 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void valuesExposureAndCompoundingFromEstimatedLotCostsAndKeepsTheLotDuringPreviews() {
+    void valuesExposureAndCompoundingFromTheCurrentLotCosts() {
         var current = stockLot("AIR", new BigDecimal("4"));
         var data = stockCategory(current, List.of(stockProduct("selling", 7L), stockProduct("no-sales", 0L)));
         var response = ProfitCalculatorCategory.create("S", "Trimmers", data);
         var calculated = response.products().get(1).calculated();
         assertEquals(current.id(), calculated.stock().current().id());
+        assertEquals(new BigDecimal("20"), calculated.purchaseCostRon());
+        assertEquals(new BigDecimal("4"), calculated.transportCostRon());
+        assertEquals(new BigDecimal("5"), calculated.importVatCostRon());
+        assertEquals(BigDecimal.ONE, calculated.customsDutyCostRon());
         assertEquals(new BigDecimal("30"), calculated.exposurePerUnitRon());
         assertEquals(new BigDecimal("210"), calculated.previousMonthExposureRon());
         assertEquals(new BigDecimal("210"), response.previousMonthExposureRon());
         assertEquals(2.4, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
         assertEquals(3, calculated.postDeliveryFinancingCostRon().doubleValue(), 1e-12);
         assertEquals(0.4824, calculated.inflationCostRon().doubleValue(), 1e-12);
-
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("selling", 0, Map.of("purchasePriceUsd", "0", "usdRonRate", "4.5"))));
-        var revised = preview.products().get(1).calculated();
-        assertEquals(current.id(), revised.stock().current().id());
-        assertEquals(new BigDecimal("4"), revised.transportCostRon());
-        assertEquals(new BigDecimal("5"), revised.importVatCostRon());
-        assertEquals(new BigDecimal("1"), revised.customsDutyCostRon());
-        assertEquals(0, new BigDecimal("70").compareTo(preview.previousMonthExposureRon()));
-
-        var partial = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("selling", 0, Map.of("purchasePriceUsd", "3"))));
-        assertNull(partial.products().get(1).calculated().purchaseCostRon());
-        assertNull(partial.previousMonthExposureRon());
-        var rateOnly = ProfitCalculatorCategory.preview("S", "Trimmers", data, List.of(
-                new OverrideChange("selling", 0, Map.of("usdRonRate", "4.5"))));
-        assertEquals(response.previousMonthExposureRon(), rateOnly.previousMonthExposureRon());
     }
 
     @Test
@@ -493,6 +384,7 @@ class ProfitCalculatorCategoryTest {
         var response = ProfitCalculatorCategory.create("S", "Trimmers", data);
         var calculated = response.products().getFirst().calculated();
         assertNull(response.previousMonthExposureRon());
+        assertNull(calculated.transportCostRon());
         assertNull(calculated.postDeliveryFinancingCostRon());
         assertEquals(2, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
         assertEquals(0.402, calculated.inflationCostRon().doubleValue(), 1e-12);
@@ -502,7 +394,7 @@ class ProfitCalculatorCategoryTest {
     }
 
     private static CategoryProduct stockProduct(String code, Long units) {
-        return new CategoryProduct(code, code, code, false, null, null, null, null, null, 0, null, units);
+        return new CategoryProduct(code, code, code, false, null, null, null, null, null, units);
     }
 
     private static Lot stockLot(String method, BigDecimal freight) {
@@ -520,8 +412,7 @@ class ProfitCalculatorCategoryTest {
 
     @Test
     void distinguishesZeroRatesAndFeesFromUnavailableInputsAndIneligibleProducts() {
-        var emag = new Overrides(null, null, null, null, null, "eMAG");
-        var source = measuredProduct("code", "PNK", false, emag,
+        var source = measuredProduct("code", "PNK", false,
                 new BigDecimal("100"), new BigDecimal("1000"));
         var tariffs = List.of(fbeTariff(new BigDecimal("3.5")));
         var missingVat = new CategoryData(List.of(source), tariffs, Map.of("PNK", new ReturnRates(null, 0.1)),
@@ -538,12 +429,12 @@ class ProfitCalculatorCategoryTest {
         assertNull(zero.warehousePreparationCostRon());
         assertNull(zero.refusalCostRon());
         assertEquals(BigDecimal.ZERO, zero.defectiveProductCostRon());
-        assertEquals(new BigDecimal("3.5"), zero.parcelPreparationCostRon());
+        assertNull(zero.parcelPreparationCostRon());
 
         var inputs = List.of(
-                measuredProduct("eligible", "ZERO", false, emag, null, null),
-                measuredProduct("retracted", "RETRACTED", true, emag, null, null),
-                measuredProduct("no-pnk", null, false, emag, null, null));
+                measuredProduct("eligible", "ZERO", false, null, null),
+                measuredProduct("retracted", "RETRACTED", true, null, null),
+                measuredProduct("no-pnk", null, false, null, null));
         var zeroRates = new ReturnRates(0.0, 0.0);
         var rates = Map.of("ZERO", zeroRates, "RETRACTED", zeroRates);
         var unavailable = new CategoryData(inputs, tariffs, rates);
@@ -564,8 +455,8 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void usesTheProvidedCurrentTariffsWithoutCachingOrChangingOverrides() {
-        var source = measuredProduct("code", "PNK", false, Overrides.empty(),
+    void usesTheProvidedCurrentTariffsWithoutCaching() {
+        var source = measuredProduct("code", "PNK", false,
                 new BigDecimal("100"), new BigDecimal("2500"));
         var old = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source),
                 List.of(fbeTariff(new BigDecimal("3.5")))).products().getFirst();
@@ -573,19 +464,17 @@ class ProfitCalculatorCategoryTest {
                 List.of(fbeTariff(new BigDecimal("8.123456789")))).products().getFirst();
         assertEquals(new BigDecimal("4.0"), old.calculated().fbeProcessingCostRon());
         assertEquals(new BigDecimal("8.623456789"), current.calculated().fbeProcessingCostRon());
-        assertEquals(old.overrides(), current.overrides());
-        assertEquals(old.overrideRevision(), current.overrideRevision());
     }
 
     @Test
     void keepsFbeReferenceFeesUnknownForMissingMeasurementsAndIneligibleProducts() {
         var tariffs = List.of(fbeTariff(new BigDecimal("3.5")));
         var inputs = List.of(
-                measuredProduct("retracted", "PNK", true, Overrides.empty(), new BigDecimal("100"), new BigDecimal("2500")),
-                measuredProduct("null-pnk", null, false, Overrides.empty(), new BigDecimal("100"), new BigDecimal("2500")),
-                measuredProduct("blank-pnk", " \t", false, Overrides.empty(), new BigDecimal("100"), new BigDecimal("2500")),
-                measuredProduct("missing-length", "PNK", false, Overrides.empty(), null, new BigDecimal("2500")),
-                measuredProduct("missing-weight", "PNK", false, Overrides.empty(), new BigDecimal("100"), null));
+                measuredProduct("retracted", "PNK", true, new BigDecimal("100"), new BigDecimal("2500")),
+                measuredProduct("null-pnk", null, false, new BigDecimal("100"), new BigDecimal("2500")),
+                measuredProduct("blank-pnk", " \t", false, new BigDecimal("100"), new BigDecimal("2500")),
+                measuredProduct("missing-length", "PNK", false, null, new BigDecimal("2500")),
+                measuredProduct("missing-weight", "PNK", false, new BigDecimal("100"), null));
         var response = ProfitCalculatorCategory.create("S", "Trimmers", inputs, tariffs);
         for (var product : response.products()) {
             assertNull(product.calculated().fbeProcessingCostRon());
@@ -595,10 +484,10 @@ class ProfitCalculatorCategoryTest {
         }
     }
 
-    private static CategoryProduct measuredProduct(String code, String pnk, boolean retracted, Overrides overrides,
+    private static CategoryProduct measuredProduct(String code, String pnk, boolean retracted,
                                                     BigDecimal lengthMm, BigDecimal weightG) {
         return new CategoryProduct(code, "Product " + code, pnk, retracted, new BigDecimal("169.99"),
-                "Profit", true, "Company", overrides, 3, new BigDecimal("0.18"), 7L,
+                "Profit", true, "Company", new BigDecimal("0.18"), 7L,
                 lengthMm, new BigDecimal("100"), new BigDecimal("10"), weightG);
     }
 
@@ -612,13 +501,13 @@ class ProfitCalculatorCategoryTest {
     @Test
     void distinguishesZeroCommissionAndGrossUnitsFromMissingValues() {
         var zero = new CategoryProduct("zero", "S. 1 - Product", "PNK1", false,
-                new BigDecimal("169.99"), "Profit", true, "Company", Overrides.empty(), 0,
+                new BigDecimal("169.99"), "Profit", true, "Company",
                 BigDecimal.ZERO, 0L);
         var missing = new CategoryProduct("missing", "S. 2 - Product", "PNK2", false,
-                new BigDecimal("169.99"), "Profit", true, "Company", Overrides.empty(), 0,
+                new BigDecimal("169.99"), "Profit", true, "Company",
                 null, null);
         var noPrice = new CategoryProduct("no-price", "S. 3 - Product", "PNK3", false,
-                null, "Profit", true, "Company", Overrides.empty(), 0, new BigDecimal("0.18"), 7L);
+                null, "Profit", true, "Company", new BigDecimal("0.18"), 7L);
         var response = ProfitCalculatorCategory.create("S", "Trimmers", List.of(zero, missing, noPrice));
 
         assertEquals(BigDecimal.ZERO, response.products().getFirst().calculated().effectiveCommissionRate());
@@ -637,44 +526,16 @@ class ProfitCalculatorCategoryTest {
     }
 
     @Test
-    void clearingCommissionOverrideRestoresProductDefaultAndPreservesGrossUnitsInPreviews() {
-        var saved = new Overrides(null, BigDecimal.ZERO, null, null, null, null);
-        var source = new CategoryProduct("code", "Product", "PNK", false,
-                new BigDecimal("169.99"), "Profit", true, "Company", saved, 2,
-                new BigDecimal("0.18"), 42L);
-        var original = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source)).products().getFirst();
-        assertEquals(BigDecimal.ZERO, original.calculated().effectiveCommissionRate(), "Zero is a real override");
-        assertEquals(new BigDecimal("0.00"), original.calculated().commissionCostRon());
-
-        var clear = new LinkedHashMap<String, String>();
-        clear.put("commissionRate", null);
-        var fallback = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(source),
-                List.of(new OverrideChange("code", 2, clear))).products().getFirst();
-        assertEquals(new BigDecimal("0.18"), fallback.calculated().effectiveCommissionRate());
-        assertEquals(new BigDecimal("30.5982"), fallback.calculated().commissionCostRon());
-        assertEquals(42L, fallback.calculated().previousMonthGrossUnits());
-
-        clear.put("salePriceRon", "200");
-        var changedPrice = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(source),
-                List.of(new OverrideChange("code", 2, clear))).products().getFirst();
-        assertEquals(new BigDecimal("36.00"), changedPrice.calculated().commissionCostRon());
-        assertEquals(42L, changedPrice.calculated().previousMonthGrossUnits());
-        assertEquals(saved, source.overrides(), "Previews leave saved overrides untouched");
-        assertEquals(2, changedPrice.overrideRevision());
-    }
-
-    @Test
     void evaluatesIndependentlyKnownZerosWithoutPriceOrOtherCostInputs() {
-        var overrides = new Overrides(null, null, null, null, null, "Minulescu");
         var originalRegime = " \tprOFit\u2003";
         var source = new CategoryProduct("code", "Product", "PNK", false,
-                null, originalRegime, false, null, overrides, 3);
+                null, originalRegime, false);
         var product = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source)).products().getFirst();
         var calculated = product.calculated();
 
         assertEquals(BigDecimal.ZERO, calculated.googleAdsCostRon());
         assertEquals(BigDecimal.ZERO, calculated.socialMediaAdsCostRon());
-        assertEquals(BigDecimal.ZERO, calculated.storageCostRon());
+        assertNull(calculated.storageCostRon());
         assertEquals(BigDecimal.ZERO, calculated.turnoverTaxCostRon());
         assertEquals(BigDecimal.ZERO, calculated.vatCostRon());
         assertNull(calculated.profitTaxCostRon(), "Profit tax still needs its unimplemented profit inputs");
@@ -688,8 +549,7 @@ class ProfitCalculatorCategoryTest {
     @Test
     void evaluatesVenitTaxExemptionsWithoutInventingTheOtherTaxBranches() {
         var source = new CategoryProduct("code", "Product", "PNK", false,
-                null, "\u2003vENIt\t", true, null,
-                new Overrides(null, null, null, null, null, "eMAG"), 0);
+                null, "\u2003vENIt\t", true);
         var calculated = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source))
                 .products().getFirst().calculated();
 
@@ -699,7 +559,7 @@ class ProfitCalculatorCategoryTest {
         assertEquals(BigDecimal.ZERO, calculated.dividendTaxCostRon());
         assertNull(calculated.turnoverTaxCostRon());
         assertNull(calculated.vatCostRon());
-        assertNull(calculated.storageCostRon(), "The eMAG storage tariff is not available");
+        assertNull(calculated.storageCostRon());
     }
 
     @Test
@@ -713,7 +573,7 @@ class ProfitCalculatorCategoryTest {
                     .products().getFirst().calculated();
             assertEquals(BigDecimal.ZERO, calculated.googleAdsCostRon());
             assertEquals(BigDecimal.ZERO, calculated.socialMediaAdsCostRon());
-            assertNull(calculated.storageCostRon(), "A missing fulfillment selection is not Minulescu");
+            assertNull(calculated.storageCostRon());
             assertNull(calculated.turnoverTaxCostRon());
             assertNull(calculated.vatCostRon(), "Unknown VAT status must not be treated as false");
             assertNull(calculated.profitTaxCostRon());
@@ -724,95 +584,40 @@ class ProfitCalculatorCategoryTest {
     @Test
     void serializesKnownZeroCostsAsNumbersAndUnknownCostsAsNull() {
         var source = new CategoryProduct("code", "Product", "PNK", false,
-                null, "Profit", false, null,
-                new Overrides(null, null, null, null, null, "Minulescu"), 1);
+                null, "Profit", false);
         var response = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source));
         var mapper = new ObjectMapper();
         var calculated = mapper.readTree(mapper.writeValueAsString(response))
                 .get("products").get(0).get("calculated");
 
-        for (var field : List.of("googleAdsCostRon", "socialMediaAdsCostRon", "storageCostRon",
+        for (var field : List.of("googleAdsCostRon", "socialMediaAdsCostRon",
                 "turnoverTaxCostRon", "vatCostRon")) {
             assertTrue(calculated.get(field).isNumber(), field);
             assertEquals(0, calculated.get(field).asInt(), field);
         }
         assertTrue(calculated.get("profitTaxCostRon").isNull());
         assertTrue(calculated.get("dividendTaxCostRon").isNull());
+        assertTrue(calculated.get("storageCostRon").isNull());
+        assertTrue(calculated.get("parcelPreparationCostRon").isNull());
+        assertTrue(calculated.get("replacementCostRon").isNull());
     }
 
     @Test
-    void previewsFulfillmentChangesAndClearingWithoutChangingSavedStorage() {
-        var saved = new Overrides(null, null, null, null, null, "Minulescu");
-        var source = new CategoryProduct("code", "Product", "PNK", false,
-                null, "Profit", false, null, saved, 2);
-        var changes = new LinkedHashMap<String, String>();
-        changes.put("fulfillmentSource", "eMAG");
-        var emag = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(source),
-                List.of(new OverrideChange("code", 2, changes))).products().getFirst();
-        assertNull(emag.calculated().storageCostRon());
-        assertEquals("eMAG", emag.overrides().fulfillmentSource());
-
-        changes.put("fulfillmentSource", null);
-        var cleared = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(source),
-                List.of(new OverrideChange("code", 2, changes))).products().getFirst();
-        assertNull(cleared.calculated().storageCostRon());
-        assertNull(cleared.overrides().fulfillmentSource());
-        assertEquals(saved, source.overrides());
-        assertEquals(BigDecimal.ZERO, ProfitCalculatorCategory.create("S", "Trimmers", List.of(source))
-                .products().getFirst().calculated().storageCostRon());
-        assertEquals(2, cleared.overrideRevision());
-
-        var withoutSource = new CategoryProduct("code", "Product", "PNK", false);
-        var minulescu = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(withoutSource),
-                List.of(new OverrideChange("code", 0, Map.of("fulfillmentSource", "Minulescu"))))
-                .products().getFirst();
-        assertEquals(BigDecimal.ZERO, minulescu.calculated().storageCostRon());
-        assertNull(withoutSource.overrides().fulfillmentSource());
-    }
-
-    @Test
-    void previewsOnlyCategoryProductsAndClearingOverridesRestoresTheReferencePrice() {
-        var saved = new Overrides(new BigDecimal("149"), new BigDecimal("0.14"),
-                new BigDecimal("5"), null, new BigDecimal("4"), "Minulescu");
-        var source = new CategoryProduct("code", "S. 1 - Product", "PNK", false,
-                new BigDecimal("169.99"), "Profit", true, "Company", saved, 2);
-        var clear = new LinkedHashMap<String, String>();
-        clear.put("salePriceRon", null);
-        clear.put("commissionRate", null);
-
-        var preview = ProfitCalculatorCategory.preview("S", "Trimmers", List.of(source),
-                List.of(new OverrideChange("code", 2, clear))).products().getFirst();
-
-        assertEquals(new BigDecimal("169.99"), preview.calculated().effectiveSalePriceRon());
-        assertNull(preview.calculated().effectiveCommissionRate());
-        assertNull(preview.calculated().commissionCostRon());
-        assertEquals(new BigDecimal("20"), preview.calculated().purchaseCostRon());
-        assertEquals(saved, source.overrides(), "Preview does not mutate saved values");
-        assertEquals(2, preview.overrideRevision());
-        assertThrows(IllegalArgumentException.class, () -> ProfitCalculatorCategory.preview("S", "Trimmers",
-                List.of(source), List.of(new OverrideChange("foreign", 0, Map.of("salePriceRon", "1")))));
-    }
-
-    @Test
-    void retainsEditableOverridesButSuppressesOutputsForIneligibleProducts() {
-        var saved = new Overrides(new BigDecimal("149"), new BigDecimal("0.14"),
-                new BigDecimal("5"), new BigDecimal("1"), new BigDecimal("4"), "Minulescu");
+    void suppressesCalculatedValuesForIneligibleProducts() {
         for (var input : List.of(
                 new CategoryProduct("retracted", "Name", "PNK", true,
-                        new BigDecimal("169.99"), "Profit", false, "Company", saved, 7,
+                        new BigDecimal("169.99"), "Profit", false, "Company",
                         new BigDecimal("0.18"), 42L),
                 new CategoryProduct("retracted-venit", "Name", "PNK", true,
-                        new BigDecimal("169.99"), "Venit", false, "Company", saved, 7,
+                        new BigDecimal("169.99"), "Venit", false, "Company",
                         new BigDecimal("0.18"), 42L),
                 new CategoryProduct("missing", "Name", " \t", false,
-                        new BigDecimal("169.99"), "Profit", false, "Company", saved, 7,
+                        new BigDecimal("169.99"), "Profit", false, "Company",
                         new BigDecimal("0.18"), 42L),
                 new CategoryProduct("null-pnk", "Name", null, false,
-                        new BigDecimal("169.99"), "Venit", false, "Company", saved, 7,
+                        new BigDecimal("169.99"), "Venit", false, "Company",
                         new BigDecimal("0.18"), 42L))) {
             var result = ProfitCalculatorCategory.create("S", "Trimmers", List.of(input)).products().getFirst();
-            assertEquals(saved, result.overrides());
-            assertEquals(7, result.overrideRevision());
             assertNull(result.companyName());
             assertNull(result.emagSalePriceRon());
             assertNull(result.calculated().effectiveSalePriceRon());
@@ -829,22 +634,5 @@ class ProfitCalculatorCategoryTest {
             assertNull(result.calculated().dividendTaxCostRon());
             assertNull(result.calculated().previousMonthGrossUnits());
         }
-    }
-
-    @Test
-    void serializesOverrideDecimalsAsExactStringsForEditingRoundTrips() {
-        var exact = "9007199254740993.1234567890123456789";
-        var tinyRate = "0.0000000000000000000001";
-        var saved = new Overrides(new BigDecimal(exact), new BigDecimal("0.14"),
-                null, null, new BigDecimal(tinyRate), null);
-        var source = new CategoryProduct("code", "Product", "PNK", false,
-                new BigDecimal("169.99"), "Profit", true, "Company", saved, 1);
-        var response = ProfitCalculatorCategory.create("S", "Trimmers", List.of(source));
-        var mapper = new ObjectMapper();
-        var json = mapper.readTree(mapper.writeValueAsString(response));
-        assertTrue(json.get("products").get(0).get("overrides").get("salePriceRon").isTextual());
-        assertEquals(exact, json.get("products").get(0).get("overrides").get("salePriceRon").asString());
-        assertEquals("0.14", json.get("products").get(0).get("overrides").get("commissionRate").asString());
-        assertEquals(tinyRate, json.get("products").get(0).get("overrides").get("usdRonRate").asString());
     }
 }

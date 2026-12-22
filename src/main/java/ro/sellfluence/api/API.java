@@ -191,23 +191,8 @@ public class API {
         return ProfitCalculatorCategory.create(vendorGroup, category, data);
     }
 
-    public ProfitCalculatorCategory.Response previewProfitCalculatorCategory(ProfitCalculatorOverrides.Request request)
-            throws SQLException {
-        return previewProfitCalculatorCategory(request, Clock.systemUTC());
-    }
-
-    ProfitCalculatorCategory.Response previewProfitCalculatorCategory(
-            ProfitCalculatorOverrides.Request request, Clock clock) throws SQLException {
-        var data = mirrorDB.readProfitCalculatorCategoryData(request.vendorGroup(), request.category(), overviewDate(clock));
-        return ProfitCalculatorCategory.preview(request.vendorGroup(), request.category(), data, request.changes());
-    }
-
     static YearMonth profitCalculatorPreviousMonth(Clock clock) {
         return YearMonth.from(overviewDate(clock)).minusMonths(1);
-    }
-
-    public void saveProfitCalculatorOverrides(ProfitCalculatorOverrides.Request request) throws SQLException {
-        mirrorDB.saveProfitCalculatorOverrides(request.changes());
     }
 
     public ProfitCalculatorFbeTariffs.Response getProfitCalculatorFbeTariffs() throws SQLException {
