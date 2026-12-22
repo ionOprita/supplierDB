@@ -459,7 +459,7 @@ public class BackgroundJob {
                 emagDashboardLane + ":" + alias,
                 executeHourly,
                 executeHourly,
-                runAlways,
+                runOnlyInTheEvening,
                 null,
                 true,
                 action
