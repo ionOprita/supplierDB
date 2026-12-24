@@ -5,7 +5,6 @@ const sections = [
     {key: 'geniusEasyboxRate', label: 'Comenzi Genius la easybox (%)', percent: true, bounded: true},
     {key: 'monthlyCapitalRate', label: 'Costul banilor pe lună (%)', percent: true, signed: true},
     {key: 'monthlyInflationRate', label: 'Inflație pe lună (%)', percent: true, signed: true},
-    {key: 'averageDaysPerMonth', label: 'Zile într-o lună în medie', positive: true},
     {key: 'previousMonthUnits', label: 'Total vânzări luna anterioară', computed: true},
     {key: 'vatRate', label: 'Valoare TVA (%)', percent: true, bounded: true},
     {key: 'incomeTaxRate', label: 'Impozit pe venit (%)', percent: true, bounded: true},
@@ -63,7 +62,6 @@ function parseInput(field, raw) {
   const atLeast100 = whole.length > 3 || whole.length === 3 && whole >= '100';
   if (field.bounded && atLeast100 && normalized !== '100') return {error: 'Enter a percentage from 0 to 100.'};
   if (field.signed && normalized.startsWith('-') && atLeast100) return {error: 'Enter a percentage greater than −100.'};
-  if (field.positive && normalized === '0') return {error: 'Enter a value greater than zero.'};
   const value = field.percent ? shiftDecimal(normalized, -2) : normalized;
   return value.length <= 64 ? {value} : {error: 'Use at most 64 decimal characters after conversion.'};
 }

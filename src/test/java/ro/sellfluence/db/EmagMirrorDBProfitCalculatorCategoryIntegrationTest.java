@@ -32,6 +32,7 @@ import java.util.Properties;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -299,7 +300,9 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
         amount("3", loaded.transportCostRon());
         amount("2.86", loaded.importVatCostRon());
         amount("1.3", loaded.customsDutyCostRon());
-        assertEquals(1.30, loaded.transitFinancingCostRon().doubleValue(), 1e-12);
+        var financingFactor = Math.pow(1.10, 10 / (365.0 / 12)) - 1;
+        assertEquals(13 * financingFactor, loaded.transitFinancingCostRon().doubleValue(), 1e-12);
+        assertFalse(api.getProfitCalculatorSettings("S", CLOCK).general().values().containsKey("averageDaysPerMonth"));
         amount("17.16", loaded.exposurePerUnitRon());
         amount("120.12", loaded.previousMonthExposureRon());
         amount("120.12", response.previousMonthExposureRon());

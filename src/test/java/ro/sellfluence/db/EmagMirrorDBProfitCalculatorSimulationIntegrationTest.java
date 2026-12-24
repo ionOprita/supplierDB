@@ -27,7 +27,7 @@ class EmagMirrorDBProfitCalculatorSimulationIntegrationTest {
     @Test
     void rejectsInvalidEdits() {
         for (var invalid : List.of("{\"netProfit\":2}", "{\"commissionRate\":101}", "{\"exchangeRate\":0}",
-                "{\"monthlyUnits\":1.5}", "{\"regime\":\"Other\"}")) {
+                "{\"monthlyUnits\":1.5}", "{\"regime\":\"Other\"}", "{\"daysPerMonth\":30}")) {
             assertThrows(IllegalArgumentException.class, () -> ProfitCalculatorSimulation.parseChanges(MAPPER, invalid));
         }
     }
@@ -48,6 +48,9 @@ class EmagMirrorDBProfitCalculatorSimulationIntegrationTest {
             try {
                 db.setSchema(schema);
                 EmagMirrorDBVersion68.version68(db);
+                sql.execute("""
+                        UPDATE profit_calculator_simulation SET inputs = '{"daysPerMonth":30}' WHERE id = 1
+                        """);
                 var config = new HikariConfig();
                 config.setJdbcUrl(url);
                 config.setDataSourceProperties(properties);
@@ -79,6 +82,7 @@ class EmagMirrorDBProfitCalculatorSimulationIntegrationTest {
                     assertEquals("Profit", saved.get("regime").asString());
                     assertEquals(0, saved.get("dutyRate").asInt());
                     assertFalse(saved.has("commissionRate"));
+                    assertFalse(saved.has("daysPerMonth"));
                 }
             } finally {
                 sql.execute("DROP SCHEMA " + schema + " CASCADE");

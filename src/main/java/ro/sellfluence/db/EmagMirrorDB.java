@@ -958,8 +958,9 @@ public class EmagMirrorDB implements ProductPerformanceSource {
 
     public String readProfitCalculatorSimulation() throws SQLException {
         return database.readTX(db -> {
-            try (var statement = db.prepareStatement("SELECT inputs FROM profit_calculator_simulation WHERE id = 1");
-                 var row = statement.executeQuery()) {
+            try (var statement = db.prepareStatement("""
+                    SELECT inputs - 'daysPerMonth' FROM profit_calculator_simulation WHERE id = 1
+                    """); var row = statement.executeQuery()) {
                 if (!row.next()) throw new SQLException("Shared Simulation inputs are missing.");
                 return row.getString(1);
             }

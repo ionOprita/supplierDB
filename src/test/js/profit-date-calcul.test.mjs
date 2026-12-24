@@ -37,7 +37,7 @@ function settings(group = 'S') {
   return {
     vendorGroup: group,
     general: {revision: 7, values: {geniusEasyboxRate: '0.35', monthlyCapitalRate: '0',
-      monthlyInflationRate: '0.015', averageDaysPerMonth: '30.416666666666668', vatRate: '0.21',
+      monthlyInflationRate: '0.015', vatRate: '0.21',
       incomeTaxRate: '0.03', profitTaxRate: '0.16', dividendTaxRate: '0.16', unaccountedStornoRate: '0'}},
     generalCosts: {revision: 5, values: {packingCostRon: '1', courierCostRon: group === 'K' ? '11' : '13',
       geniusCostRon: '8', monthlyAccountingCostRon: '1600', warehousePreparationCostRon: '2'}},
@@ -141,7 +141,7 @@ test('uses the default group and displays editable percentages and read-only cos
   assert.equal(page.editors.hidden, false);
   assert.equal(page.input('general', 'vatRate').value, '21');
   assert.equal(page.input('general', 'monthlyInflationRate').value, '1.5');
-  assert.equal(page.input('general', 'averageDaysPerMonth').value, '30.416666666666668');
+  assert.equal(page.input('general', 'averageDaysPerMonth'), undefined);
   assert.equal(page.input('employees', 'amountRon-0').value, '');
   assert.equal(page.output('previousMonthUnits').textContent, '1,276');
   assert.match(page.output('previousMonthUnits').attributes.get('aria-label'), /2026-10/);

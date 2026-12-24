@@ -373,9 +373,11 @@ class ProfitCalculatorCategoryTest {
         assertEquals(new BigDecimal("30"), calculated.exposurePerUnitRon());
         assertEquals(new BigDecimal("210"), calculated.previousMonthExposureRon());
         assertEquals(new BigDecimal("210"), response.previousMonthExposureRon());
-        assertEquals(2.4, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
-        assertEquals(3, calculated.postDeliveryFinancingCostRon().doubleValue(), 1e-12);
-        assertEquals(0.4824, calculated.inflationCostRon().doubleValue(), 1e-12);
+        var financingFactor = Math.pow(1.10, 30 / (365.0 / 12)) - 1;
+        var inflationFactor = Math.pow(1.01, 60 / (365.0 / 12)) - 1;
+        assertEquals(24 * financingFactor, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
+        assertEquals(30 * financingFactor, calculated.postDeliveryFinancingCostRon().doubleValue(), 1e-12);
+        assertEquals(24 * inflationFactor, calculated.inflationCostRon().doubleValue(), 1e-12);
     }
 
     @Test
@@ -386,8 +388,10 @@ class ProfitCalculatorCategoryTest {
         assertNull(response.previousMonthExposureRon());
         assertNull(calculated.transportCostRon());
         assertNull(calculated.postDeliveryFinancingCostRon());
-        assertEquals(2, calculated.transitFinancingCostRon().doubleValue(), 1e-12);
-        assertEquals(0.402, calculated.inflationCostRon().doubleValue(), 1e-12);
+        assertEquals(20 * (Math.pow(1.10, 30 / (365.0 / 12)) - 1),
+                calculated.transitFinancingCostRon().doubleValue(), 1e-12);
+        assertEquals(20 * (Math.pow(1.01, 60 / (365.0 / 12)) - 1),
+                calculated.inflationCostRon().doubleValue(), 1e-12);
 
         var unknownUnits = stockCategory(stockLot("AIR", BigDecimal.ONE), List.of(stockProduct("selling", null)));
         assertNull(ProfitCalculatorCategory.create("S", "Trimmers", unknownUnits).previousMonthExposureRon());
@@ -406,7 +410,7 @@ class ProfitCalculatorCategoryTest {
         var thirty = new BigDecimal("30");
         var stock = new ProductStock(null, lot, null, thirty, thirty, thirty, BigDecimal.TEN, null);
         var settings = new CategorySettings(null, null, null, null, null, null, null,
-                new BigDecimal("0.10"), null, null, null, null, new BigDecimal("0.01"), thirty);
+                new BigDecimal("0.10"), null, null, null, null, new BigDecimal("0.01"));
         return new CategoryData(products, List.of(), Map.of(), settings, Map.of(), Map.of("selling", stock));
     }
 

@@ -16,7 +16,7 @@ public final class ProfitCalculatorSimulation {
     private static final Set<String> PERCENTAGES = Set.of("commissionRate", "dutyRate", "importVatRate", "capitalRate",
             "inflationRate", "returnRate", "refusalRate", "replacementRate", "geniusShare", "emagAdsRate", "vatRate",
             "turnoverVatRate", "incomeTaxRate", "profitTaxRate", "dividendTaxRate");
-    private static final Set<String> POSITIVE = Set.of("exchangeRate", "daysPerMonth");
+    private static final Set<String> POSITIVE = Set.of("exchangeRate");
     private static final Set<String> UNITS = Set.of("monthlyUnits", "groupMonthlyUnits");
     private static final Map<String, Set<String>> CHOICES = Map.of(
             "transportMethod", Set.of("AIR", "SEA", "RAIL", "TRUCK"),

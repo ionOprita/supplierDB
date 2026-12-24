@@ -12,7 +12,7 @@ A product needs a nonblank PNK and must be active for its reference values and c
 
 **Show always** marks rows visible in both views, even when their values are blank. **Implemented** marks calculations available in full when their inputs are known. A blank implementation cell indicates an Actual worksheet formula. The formula column notes partial zero cases that the application already calculates. [Calculator formulas](../src/main/java/ro/sellfluence/api/ProfitCalculatorCategory.java) · [UI row mapping](../src/main/resources/static/js/profit-calculator-layout.js)
 
-`Gross(x)` is `x × (1 + group VAT)`. `Compound(basis, rate, days)` is `basis × ((1 + rate)^(days ÷ average days per month) − 1)`. A known zero monthly rate gives zero without requiring the basis or dates. The **transit basis** is purchase plus freight for AIR and purchase alone for SEA, RAIL and TRUCK. **Shared VAT** is the separate turnover-tax rate. **Previous-month group gross units** count sales across all selling accounts for the group's product catalog. [Date Calcul settings](#date-calcul)
+`Gross(x)` is `x × (1 + group VAT)`. `Compound(basis, rate, days)` is `basis × ((1 + rate)^(days ÷ (365 ÷ 12)) − 1)`. A known zero monthly rate gives zero without requiring the basis or dates. The **transit basis** is purchase plus freight for AIR and purchase alone for SEA, RAIL and TRUCK. **Shared VAT** is the separate turnover-tax rate. **Previous-month group gross units** count sales across all selling accounts for the group's product catalog. [Date Calcul settings](#date-calcul)
 
 | Computed value | Formula | Show always | Implemented | Sheet row |
 | --- | --- | :---: | :---: | ---: |
@@ -134,7 +134,8 @@ Each vendor group has current general settings, operating costs and two named mo
 
 | Source cell(s) | Field or unit | Application rule |
 | --- | --- | --- |
-| C4–C7 | Genius order share, monthly capital rate, monthly inflation rate, average days/month | C4–C6 are percentages. C7 is positive days/month. |
+| C4–C6 | Genius order share, monthly capital rate, monthly inflation rate | Percentages. |
+| C7 | Average days per month | Fixed at `365 ÷ 12` for financing and inflation calculations. |
 | C8 | Previous-month gross units | Sum status-4 line quantities across **all selling accounts** for PNKs in the selected group's product catalog, including withdrawn products. The period is the previous Bucharest calendar month. No sales gives zero. A matching null quantity makes the total unknown. Row 35 instead filters the selling account's group. |
 | C9–C13 | Group VAT, income tax, profit tax, dividend tax, unaccounted storno | Percentages. The application uses C9 in expenses and C10 in turnover tax. The worksheet uses C11–C13 for profit tax, dividend tax and eMAG Ads. |
 | C21–C24, C28 | Packing, courier, Genius, monthly accounting, warehouse preparation | Current group amounts in RON excluding VAT. Accounting is RON/month, the other amounts apply per unit or shipment. |

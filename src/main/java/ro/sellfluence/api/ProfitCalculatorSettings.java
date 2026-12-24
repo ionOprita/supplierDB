@@ -116,7 +116,6 @@ public final class ProfitCalculatorSettings {
             case "geniusEasyboxRate", "vatRate", "incomeTaxRate", "profitTaxRate", "dividendTaxRate" ->
                     number.signum() < 0 || number.compareTo(BigDecimal.ONE) > 0;
             case "monthlyCapitalRate", "monthlyInflationRate" -> number.compareTo(NEGATIVE_ONE) <= 0;
-            case "averageDaysPerMonth" -> number.signum() <= 0;
             default -> number.signum() < 0;
         };
         if (outOfRange) throw new IllegalArgumentException("Value outside the allowed range for " + field + ".");

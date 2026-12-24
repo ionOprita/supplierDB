@@ -17,7 +17,6 @@ const inputGroups = [
     ['transportMethod', 'Metoda de transport', ['AIR', 'SEA', 'RAIL', 'TRUCK']],
     ['transitDays', 'Zile în tranzit'],
     ['depletionDays', 'Zile de la livrare până la epuizarea stocului'],
-    ['daysPerMonth', 'Zile într-o lună în medie', 'positive'],
     ['capitalRate', 'Costul banilor pe lună (%)', 'percent'],
     ['inflationRate', 'Inflație pe lună (%)', 'percent']
   ]],
@@ -125,9 +124,9 @@ function applyRate(rate, amount) {
   return rate === 0 ? 0 : multiply(amount, rate);
 }
 
-function capitalCost(basis, monthlyRate, days, daysPerMonth) {
+function capitalCost(basis, monthlyRate, days, averageDaysPerMonth) {
   if (monthlyRate === 0) return 0;
-  const months = divide(days, daysPerMonth);
+  const months = divide(days, averageDaysPerMonth);
   if (months === null || !Number.isFinite(monthlyRate)) return null;
   return multiply(basis, Math.expm1(Math.log1p(monthlyRate) * months));
 }
@@ -138,7 +137,7 @@ function positiveTax(taxableAmount, rate) {
 }
 
 // Numeric rates are fractions. Missing operands are null and balances may be negative.
-export function calculateSimulation(input) {
+export function calculateSimulation(input, averageDaysPerMonth) {
   const gross = amount => multiply(amount, sum(1, input.vatRate));
   const purchase = multiply(input.purchaseUsd, input.exchangeRate);
   const freight = multiply(input.freightUsd, input.exchangeRate);
@@ -149,10 +148,10 @@ export function calculateSimulation(input) {
   const averageStockDays = divide(input.depletionDays, 2);
   const transitBasis = input.transportMethod === 'AIR' ? customsBase
     : ['SEA', 'RAIL', 'TRUCK'].includes(input.transportMethod) ? purchase : null;
-  const transitFinancing = capitalCost(transitBasis, input.capitalRate, input.transitDays, input.daysPerMonth);
-  const stockFinancing = capitalCost(exposure, input.capitalRate, averageStockDays, input.daysPerMonth);
+  const transitFinancing = capitalCost(transitBasis, input.capitalRate, input.transitDays, averageDaysPerMonth);
+  const stockFinancing = capitalCost(exposure, input.capitalRate, averageStockDays, averageDaysPerMonth);
   const inflation = capitalCost(exposure, input.inflationRate,
-    sum(input.transitDays, averageStockDays), input.daysPerMonth);
+    sum(input.transitDays, averageStockDays), averageDaysPerMonth);
 
   const fbe = input.fulfillment === 'eMAG';
   const warehouse = input.fulfillment === 'Minulescu';
@@ -271,6 +270,7 @@ function readControl({kind, control, error}) {
 }
 
 function mountSimulation(form, results, status, retry) {
+  const averageDaysPerMonth = Number(form.dataset.averageDaysPerMonth);
   const controls = inputGroups.flatMap(([title, fields]) => {
     const group = element('fieldset', null, 'card date-calcul-card');
     const grid = element('div', null, 'date-calcul-fields');
@@ -302,10 +302,11 @@ function mountSimulation(form, results, status, retry) {
   let timer;
   const refresh = () => {
     draft = Object.fromEntries(controls.map(control => [control.key, readControl(control)]));
-    const values = calculateSimulation(Object.fromEntries(controls.map(({key, kind}) => {
+    const inputs = Object.fromEntries(controls.map(({key, kind}) => {
       const value = draft[key];
       return [key, value != null && kind === 'percent' ? value / 100 : value];
-    })));
+    }));
+    const values = calculateSimulation(inputs, averageDaysPerMonth);
     for (const {key, output, format} of outputs) {
       const value = values[key];
       output.value = value === null ? '—' : formats[format].format(value === 0 ? 0 : value);

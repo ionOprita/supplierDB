@@ -1140,9 +1140,7 @@ code {
 }
 
 .developer-doc {
-  max-width: 100ch;
   line-height: 1.6;
-  overflow-wrap: anywhere;
 }
 
 .developer-doc :is(h1, h2, h3, h4, h5, h6) {
@@ -1157,12 +1155,8 @@ code {
 
 .developer-doc tr > :first-child {
   width: 22%;
-  overflow-wrap: break-word;
 }
 
-.developer-doc tr > :first-child code {
-  overflow-wrap: anywhere;
-}
 
 .developer-doc thead th {
   position: static;

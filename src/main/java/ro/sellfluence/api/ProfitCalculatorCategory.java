@@ -16,6 +16,8 @@ import java.util.UUID;
 
 /** The selected category's product columns and the implemented database-backed reference values. */
 public final class ProfitCalculatorCategory {
+    public static final BigDecimal AVERAGE_DAYS_PER_MONTH =
+            BigDecimal.valueOf(365).divide(BigDecimal.valueOf(12), MathContext.DECIMAL128);
     private static final ReturnRates UNKNOWN_RATES = new ReturnRates(null, null);
 
     private ProfitCalculatorCategory() {
@@ -114,13 +116,12 @@ public final class ProfitCalculatorCategory {
         var transitBasis = transitBasis(currentLot, purchase, transport);
         var transitDays = currentLot == null ? null : currentLot.transitDays();
         var averageStockDays = stock == null ? null : stock.averageCurrentDaysInStock();
-        var daysPerMonth = settings.averageDaysPerMonth();
         var transitFinancing = eligible
-                ? capitalCost(transitBasis, settings.monthlyCapitalRate(), transitDays, daysPerMonth) : null;
+                ? capitalCost(transitBasis, settings.monthlyCapitalRate(), transitDays) : null;
         var postDeliveryFinancing = eligible
-                ? capitalCost(exposure, settings.monthlyCapitalRate(), averageStockDays, daysPerMonth) : null;
+                ? capitalCost(exposure, settings.monthlyCapitalRate(), averageStockDays) : null;
         var inflationCost = eligible ? capitalCost(transitBasis, settings.monthlyInflationRate(),
-                addKnown(transitDays, averageStockDays), daysPerMonth) : null;
+                addKnown(transitDays, averageStockDays)) : null;
         var vatRate = settings.vatRate();
         var vatMultiplier = vatRate == null ? null : BigDecimal.ONE.add(vatRate);
         var replacementRate = eligible ? data.replacementRatesByPnk().get(product.pnk()) : null;
@@ -176,14 +177,11 @@ public final class ProfitCalculatorCategory {
         };
     }
 
-    private static BigDecimal capitalCost(BigDecimal basis, BigDecimal monthlyRate,
-                                          BigDecimal days, BigDecimal daysPerMonth) {
+    private static BigDecimal capitalCost(BigDecimal basis, BigDecimal monthlyRate, BigDecimal days) {
         if (monthlyRate == null) return null;
         if (monthlyRate.signum() == 0) return BigDecimal.ZERO;
-        if (basis == null || days == null || days.signum() < 0 || daysPerMonth == null || daysPerMonth.signum() <= 0) {
-            return null;
-        }
-        var months = days.divide(daysPerMonth, MathContext.DECIMAL128);
+        if (basis == null || days == null || days.signum() < 0) return null;
+        var months = days.divide(AVERAGE_DAYS_PER_MONTH, MathContext.DECIMAL128);
         double factor = StrictMath.expm1(StrictMath.log1p(monthlyRate.doubleValue()) * months.doubleValue());
         return Double.isFinite(factor) ? basis.multiply(BigDecimal.valueOf(factor), MathContext.DECIMAL128) : null;
     }

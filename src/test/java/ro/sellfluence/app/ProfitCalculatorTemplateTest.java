@@ -8,6 +8,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static ro.sellfluence.api.ProfitCalculatorCategory.AVERAGE_DAYS_PER_MONTH;
 
 class ProfitCalculatorTemplateTest {
     @Test
@@ -44,6 +45,8 @@ class ProfitCalculatorTemplateTest {
             assertEquals(page.equals("profit-by-category"), html.contains("id=\"profitCategorySummaryBody\""));
             assertFalse(html.contains("id=\"profitOverride"));
             assertEquals(page.equals("profit-simulation"), html.contains("<form id=\"profitSimulationInputs\""));
+            assertEquals(page.equals("profit-simulation"), html.contains(
+                    "data-average-days-per-month=\"" + AVERAGE_DAYS_PER_MONTH.toPlainString() + "\""));
             assertEquals(page.equals("profit-simulation"), html.contains("id=\"profitSimulationResults\""));
             assertEquals(page.equals("profit-fbe-tariffs"), html.contains("id=\"fbeTariffBody\""));
             assertEquals(page.equals("profit-date-calcul"), html.contains("id=\"dateCalculGroup\""));

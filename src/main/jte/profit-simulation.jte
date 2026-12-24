@@ -1,3 +1,5 @@
+@import ro.sellfluence.api.ProfitCalculatorCategory
+
 @param String userName
 @param String userRole
 @param String pageTitle
@@ -8,7 +10,8 @@
         <p id="profitSimulationStatus" class="muted" role="status">Se încarcă simularea comună…</p>
         <button id="profitSimulationRetry" type="button" hidden>Încearcă din nou</button>
         <div class="profit-simulation">
-            <form id="profitSimulationInputs" autocomplete="off" aria-label="Date pentru simulare"></form>
+            <form id="profitSimulationInputs" autocomplete="off" aria-label="Date pentru simulare"
+                  data-average-days-per-month="${ProfitCalculatorCategory.AVERAGE_DAYS_PER_MONTH.toPlainString()}"></form>
             <section id="profitSimulationResults" aria-label="Rezultatele simulării"></section>
         </div>
         <noscript><p>Activați JavaScript pentru a folosi simulatorul.</p></noscript>
