@@ -809,26 +809,30 @@ class BackgroundJobTest {
     }
 
     @Test
-    void offersAreEligibleAllDayButWaitAnHourFromStartAfterSuccessFailureOrStop() {
+    void offersAreEligibleInTheEveningAndWaitAnHourFromStartAfterSuccessFailureOrStop() {
         var definition = BackgroundJob.offersTask("sellfusion", _ -> {});
-        for (var hour : List.of(0, 7, 14, 23)) {
-            var now = NOW.withHour(hour);
+        var eveningStart = NOW.withHour(19);
+        var midnight = eveningStart.plusDays(1).withHour(0);
+        for (var now : List.of(eveningStart, midnight.minusNanos(1))) {
             var firstRun = new HoldingExecutor();
             new BackgroundJob(new FakeTaskStore(), firstRun, clockAt(now), List.of(definition)).performWork();
-            assertEquals(1, firstRun.queuedCount(), "Offers should be eligible at hour " + hour);
+            assertEquals(1, firstRun.queuedCount(), "Offers should be eligible at " + now);
+        }
+        for (var now : List.of(eveningStart.minusNanos(1), midnight)) {
+            var firstRun = new HoldingExecutor();
+            new BackgroundJob(new FakeTaskStore(), firstRun, clockAt(now), List.of(definition)).performWork();
+            assertEquals(0, firstRun.queuedCount(), "Offers should be outside the window at " + now);
+        }
 
-            for (var error : List.of("", "login failed", "Stopped on request.")) {
-                var store = new FakeTaskStore();
-                var lastAttempt = now.minusMinutes(59);
-                store.put(completedAttempt(definition.name(), lastAttempt, lastAttempt.plusMinutes(5), error));
-                var tooEarly = new HoldingExecutor();
-                new BackgroundJob(store, tooEarly, clockAt(now), List.of(definition)).performWork();
-                assertEquals(0, tooEarly.queuedCount());
+        var lateStart = midnight.minusMinutes(30);
+        for (var error : List.of("", "login failed", "Stopped on request.")) {
+            var lastAttempt = completedAttempt(definition.name(), eveningStart, eveningStart.plusMinutes(5), error);
+            assertEligibleAt(definition, lastAttempt, eveningStart.plusHours(1).minusNanos(1), false);
+            assertEligibleAt(definition, lastAttempt, eveningStart.plusHours(1), true);
 
-                var due = new HoldingExecutor();
-                new BackgroundJob(store, due, clockAt(now.plusMinutes(1)), List.of(definition)).performWork();
-                assertEquals(1, due.queuedCount());
-            }
+            var lateAttempt = completedAttempt(definition.name(), lateStart, lateStart.plusMinutes(5), error);
+            assertEligibleAt(definition, lateAttempt, lateStart.plusHours(1), false);
+            assertEligibleAt(definition, lateAttempt, eveningStart.plusDays(1), true);
         }
     }
 
@@ -957,7 +961,7 @@ class BackgroundJobTest {
         var reviewTask = BackgroundJob.reviewsTask(_ -> completed.incrementAndGet());
         var store = new FakeTaskStore();
         var executor = new HoldingExecutor();
-        var job = new BackgroundJob(store, executor, clockAt(NOW.withHour(3)), List.of(
+        var job = new BackgroundJob(store, executor, clockAt(NOW), List.of(
                 reviewTask,
                 task("orders", BackgroundJob.emagApiLane, () -> {}),
                 task("sheets", BackgroundJob.googleApiLane, () -> {}),
@@ -987,17 +991,16 @@ class BackgroundJobTest {
     }
 
     @Test
-    void dueOffersTakePriorityOverAdsAndShareTheirLane() {
-        var now = NOW.withHour(3);
+    void eveningOffersShareTheirAccountLaneWithAds() {
+        var now = NOW;
         var definitions = BackgroundJob.dashboardTaskDefinitions(null, clockAt(now), List.of("sellfusion", "second"));
         var job = new BackgroundJob(new FakeTaskStore(), new HoldingExecutor(), clockAt(now), definitions);
 
         job.performWork();
 
-        assertEquals(Map.of(
-                BackgroundJob.emagDashboardLane + ":sellfusion", "Fetch offers for sellfusion",
-                BackgroundJob.emagDashboardLane + ":second", "Fetch offers for second"
-        ), activeTasks(job));
+        var active = activeTasks(job);
+        assertEquals("Fetch offers for sellfusion", active.get(BackgroundJob.emagDashboardLane + ":sellfusion"));
+        assertEquals("Fetch offers for second", active.get(BackgroundJob.emagDashboardLane + ":second"));
         var blocked = job.requestRun(BackgroundJob.adsCampaignsTaskName("sellfusion"));
         assertEquals(BUSY, blocked.status());
         assertEquals("Fetch offers for sellfusion", blocked.blockingTaskName());
