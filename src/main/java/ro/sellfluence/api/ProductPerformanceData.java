@@ -42,6 +42,7 @@ import static java.math.RoundingMode.HALF_EVEN;
  */
 public final class ProductPerformanceData {
     static final String OFFERS_SNAPSHOT_SOURCE = "eMAG offers snapshot";
+    private static final String CAMPAIGN_SOURCE = "eMAG campaign API";
     private static final Primitives ZERO = new Primitives(0L, 0L, BigDecimal.ZERO, BigDecimal.ZERO, 0L, 0L);
     private static final ReviewDay NO_REVIEWS = new ReviewDay(0, 0, 0);
 
@@ -49,7 +50,8 @@ public final class ProductPerformanceData {
             new ColumnGroup("overview", "Product metrics", List.of(
                     column("period", "Period", "date"),
                     column("stock", "Stock", "integer",
-                            "Latest quantity reported for the selected seller account. Stock is shown for reference only."),
+                            "Latest quantity for this account from the Marketplace API. Dates without an API capture "
+                                    + "use the seller's dashboard snapshot. Stock is shown for reference only."),
                     column("orders", "Ordered units", "integer",
                             "Units finalized during this period minus units storned during this period in the selected account. "
                                     + "A later storno is deducted on its own date."),
@@ -58,15 +60,15 @@ public final class ProductPerformanceData {
                                     + "Includes eMAG-funded vouchers and deducts seller-funded discounts."),
                     column("clicks", "Clicks", "integer"),
                     column("salesPrice", "Sales Price (incl. VAT)", "decimal",
-                            "Mean of the available daily offer prices, including VAT, during the selected period. "
-                                    + "Each day has equal weight; this is not the average price paid in orders."),
+                            "Mean of daily offer prices including VAT. Each date counts once, using the Marketplace API "
+                                    + "when captured and the seller's dashboard snapshot otherwise."),
                     column("conversion", "Conv.", "percent",
                             "Ordered units / Clicks × 100% for the selected product and eMAG account. "
                                     + "Includes organic and Ads traffic and deducts units storned during the period. "
                                     + "The window is approximate because eMAG does not expose the clicks counter's exact cutoff time."),
                     column("performance", "Perform.", "text",
-                            "The eMAG 30-day classification, including for 14-day rows. The report looks for the "
-                                    + "period's closing-day snapshot first. Estimates identify their actual observation date."),
+                            "Closing-day product classification from eligible campaign offers. eMAG does not specify "
+                                    + "the campaign rating window. Historical dashboard classifications cover 30 days."),
                     column("reviews", "Reviews received", "integer",
                             "Number of reviews eMAG published for this product variant during the displayed dates in Romania. "
                                     + "These reviews are shared by sellers of the same variant."),
@@ -535,32 +537,44 @@ public final class ProductPerformanceData {
                     new VisitsValue(null, null, null, "missing",
                             "eMAG supplies rolling 14- and 30-day visits only. This row shows the current period through today."),
                     new HotnessValue(null, null, "missing",
-                            "eMAG reports a rolling 30-day classification.", null), Map.of());
+                            "Product classifications are shown only for closed periods.", null), Map.of());
         }
         var end = period.endDate();
         var visits = visitsFor(end, period.windowDays(), visitsByDate.get(end));
-        var performance = hotnessFor(end, hotnessByDate.get(end));
-        var nextDay = end.plusDays(1);
-        // The database readers retain the snapshot date even when this product was missing or ambiguous.
-        if (!missedCloseFallbackDates.contains(nextDay)
-                || visits.snapshotDate() != null || performance.snapshotDate() != null) {
-            return new ClosingMetrics(visits, performance, Map.of());
-        }
+        var rating = hotnessByDate.get(end);
+        var performance = hotnessFor(end, rating);
         var provenance = new LinkedHashMap<String, CellProvenance>();
+        boolean campaignSnapshot = rating != null && rating.fromApi();
+        if (campaignSnapshot && "available".equals(performance.status())) {
+            provenance.put("performance", new CellProvenance("observed", CAMPAIGN_SOURCE, end, null,
+                    "Campaign eligibility rating recorded on the closing day. The rating window is unspecified.", null));
+        }
+        var nextDay = end.plusDays(1);
+        if (!missedCloseFallbackDates.contains(nextDay)) {
+            return new ClosingMetrics(visits, performance, provenance);
+        }
+        // A campaign capture says nothing about dashboard availability. Historically both metrics
+        // came from one dashboard capture, even if the product itself was absent or ambiguous.
+        boolean dashboardMissed = visits.snapshotDate() == null && (campaignSnapshot || performance.snapshotDate() == null);
         var laterVisits = visitsFor(nextDay, period.windowDays(), visitsByDate.get(nextDay));
-        if (laterVisits.clicks() != null) {
+        if (dashboardMissed && laterVisits.clicks() != null) {
             String reason = "The rolling " + period.windowDays()
                     + "-day visits counter was captured one day after the missed close.";
             visits = new VisitsValue(laterVisits.clicks(), nextDay, laterVisits.capturedAt(), "estimated", reason);
             provenance.put("clicks", new CellProvenance("estimated", OFFERS_SNAPSHOT_SOURCE, nextDay,
                     period.windowDays(), reason, null));
         }
-        var laterPerformance = hotnessFor(nextDay, hotnessByDate.get(nextDay));
-        if ("available".equals(laterPerformance.status())) {
-            String reason = "The 30-day performance classification was captured one day after the missed close.";
+        var laterRating = hotnessByDate.get(nextDay);
+        var laterPerformance = hotnessFor(nextDay, laterRating);
+        if (performance.snapshotDate() == null && "available".equals(laterPerformance.status())
+                && (dashboardMissed || laterRating.fromApi())) {
+            String reason = laterRating.fromApi()
+                    ? "The campaign rating was captured one day after the missed close."
+                    : "The 30-day performance classification was captured one day after the missed close.";
             performance = new HotnessValue(laterPerformance.label(), nextDay, "estimated", reason, laterPerformance.type());
-            provenance.put("performance", new CellProvenance("estimated", OFFERS_SNAPSHOT_SOURCE, nextDay,
-                    30, reason, null));
+            provenance.put("performance", new CellProvenance("estimated",
+                    laterRating.fromApi() ? CAMPAIGN_SOURCE : OFFERS_SNAPSHOT_SOURCE, nextDay,
+                    laterRating.fromApi() ? null : 30, reason, null));
         }
         return new ClosingMetrics(visits, performance, provenance);
     }

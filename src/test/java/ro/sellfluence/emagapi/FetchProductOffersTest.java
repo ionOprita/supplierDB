@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -19,9 +20,10 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 class FetchProductOffersTest {
     private static final UUID VENDOR = UUID.randomUUID();
+    private static final List<CampaignRating> RATINGS = List.of(new CampaignRating(42, "PNK", 100, 2));
     private static final List<ProductOfferPage> PAGES = List.of(
             ProductOfferPage.parse(1, """
-                    {"isError":false,"results":[{"id":42,"future_property":{"value":5}}]}
+                    {"isError":false,"results":[{"id":42,"part_number_key":"PNK","status":1,"future_property":{"value":5}}]}
                     """),
             ProductOfferPage.parse(2, """
                     {"isError":false,"results":[]}
@@ -36,7 +38,12 @@ class FetchProductOffersTest {
             assertSame(checkpoint, check);
             now.set(completion);
             return PAGES;
-        }, (vendorId, fetchDate, fetchedAt, pages, check) -> {
+        }, (pages, check) -> {
+            assertSame(PAGES, pages);
+            assertSame(checkpoint, check);
+            return RATINGS;
+        }, (vendorId, fetchDate, fetchedAt, pages, ratings, check) -> {
+            assertEquals(Optional.of(RATINGS), ratings);
             assertEquals(VENDOR, vendorId);
             assertEquals(LocalDate.of(2026, 9, 25), fetchDate);
             assertEquals(completion, fetchedAt);
@@ -48,12 +55,28 @@ class FetchProductOffersTest {
     }
 
     @Test
+    void storesOffersEvenWhenCampaignReadFailsButDoesNotSwallowInterrupts() throws Exception {
+        var count = FetchProductOffers.collect(VENDOR, Instant::now, _ -> PAGES,
+                (_, _) -> { throw new IOException("Campaign service unavailable"); },
+                (_, _, _, pages, ratings, _) -> {
+                    assertSame(PAGES, pages);
+                    assertEquals(Optional.empty(), ratings);
+                    return 1;
+                }, () -> {});
+        assertEquals(1, count);
+        assertThrows(InterruptedException.class, () -> FetchProductOffers.collect(VENDOR, Instant::now, _ -> PAGES,
+                (_, _) -> { throw new InterruptedException(); },
+                (_, _, _, _, _, _) -> fail("Interrupted fetch must not be stored"), () -> {}));
+    }
+
+    @Test
     void preservesThePreviousSnapshotIfStoppedAfterTheFetch() {
         var stopped = new AtomicBoolean();
         assertThrows(CancellationException.class, () -> FetchProductOffers.collect(VENDOR, Instant::now, _ -> {
             stopped.set(true);
             return PAGES;
-        }, (_, _, _, _, _) -> fail("Cancelled fetch must not be stored"), () -> {
+        }, (_, _) -> fail("Cancelled fetch must not read campaigns"),
+                (_, _, _, _, _, _) -> fail("Cancelled fetch must not be stored"), () -> {
             if (stopped.get()) throw new CancellationException();
         }));
     }
@@ -63,10 +86,11 @@ class FetchProductOffersTest {
         var fetchError = new IOException("Page 2 failed");
         assertSame(fetchError, assertThrows(IOException.class, () -> FetchProductOffers.collect(
                 VENDOR, Instant::now, _ -> { throw fetchError; },
-                (_, _, _, _, _) -> fail("Incomplete fetch must not be stored"), () -> {})));
+                (_, _) -> fail("Incomplete fetch must not read campaigns"),
+                (_, _, _, _, _, _) -> fail("Incomplete fetch must not be stored"), () -> {})));
 
         var storeError = new SQLException("Cannot store snapshot");
         assertSame(storeError, assertThrows(SQLException.class, () -> FetchProductOffers.collect(
-                VENDOR, Instant::now, _ -> PAGES, (_, _, _, _, _) -> { throw storeError; }, () -> {})));
+                VENDOR, Instant::now, _ -> PAGES, (_, _) -> RATINGS, (_, _, _, _, _, _) -> { throw storeError; }, () -> {})));
     }
 }

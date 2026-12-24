@@ -393,6 +393,59 @@ class ProductPerformanceReportTest {
     }
 
     @Test
+    void campaignRatingIsIndependentOfDashboardLoginAndLateClicks() throws Exception {
+        var end = date("2026-11-15");
+        var next = end.plusDays(1);
+        var source = new Source();
+        source.first = date("2026-11-02");
+        source.offers = List.of(offer(end.toString(), "20"));
+        source.visits = Map.of();
+        source.hotness = Map.of(end, new ProductHotness("available", "super_hot", "Super Hot", end, true));
+
+        var row = novemberReport(source, FOURTEEN_DAYS).rows().getFirst();
+        assertEquals("Super Hot", row.values().get("performance"));
+        assertEquals("observed", row.cellProvenance().get("performance").quality());
+        assertEquals("eMAG campaign API", row.cellProvenance().get("performance").source());
+        assertNull(row.cellProvenance().get("performance").sourceWindowDays());
+        assertNull(row.values().get("clicks"));
+        assertNull(row.values().get("conversion"));
+        assertEquals(10, row.values().get("stock"));
+        assertEquals(new BigDecimal("20.00"), row.values().get("salesPrice"));
+
+        source.visits = Map.of(next, visits(next, "available", 100L, 200L));
+        row = novemberReport(source, FOURTEEN_DAYS).rows().getFirst();
+        assertEquals(100L, row.values().get("clicks"));
+        assertEquals("estimated", row.visitsStatus());
+        assertEquals(0.07, ((BigDecimal) row.values().get("conversion")).doubleValue(), 1e-15);
+        assertEquals("available", row.performanceStatus());
+        assertEquals(end, row.performanceSnapshotDate());
+    }
+
+    @Test
+    void campaignEstimateDoesNotChangeClosingDayVisitsOrOverrideAnUnratedApiSnapshot() throws Exception {
+        var end = date("2026-11-15");
+        var next = end.plusDays(1);
+        var source = new Source();
+        source.first = date("2026-11-02");
+        source.visits = Map.of(end, visits(end, "available", 100L, 200L));
+        var later = new ProductHotness("available", "hot", "Hot", next, true);
+        source.hotness = Map.of(next, later);
+        var row = novemberReport(source, FOURTEEN_DAYS).rows().getFirst();
+        assertEquals("available", row.visitsStatus());
+        assertEquals("Hot", row.values().get("performance"));
+        assertEquals("estimated", row.performanceStatus());
+        assertEquals(next, row.performanceSnapshotDate());
+        assertEquals("eMAG campaign API", row.cellProvenance().get("performance").source());
+        assertNull(row.cellProvenance().get("performance").sourceWindowDays());
+
+        source.hotness = Map.of(end, new ProductHotness("missing", null, null, end, true), next, later);
+        row = novemberReport(source, FOURTEEN_DAYS).rows().getFirst();
+        assertNull(row.values().get("performance"));
+        assertEquals(100L, row.values().get("clicks"));
+        assertEquals("available", row.visitsStatus());
+    }
+
+    @Test
     void anExistingClosingDayAccountSnapshotPreventsBorrowing() throws Exception {
         var source = new Source();
         var end = date("2026-11-15");

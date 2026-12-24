@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import ro.sellfluence.db.versions.SetupDB;
+import ro.sellfluence.emagapi.CampaignRating;
 import ro.sellfluence.emagapi.FetchProductOffers;
 import ro.sellfluence.emagapi.ProductOfferPage;
 
@@ -19,6 +20,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
@@ -175,6 +177,28 @@ class ApiProductOfferTableIntegrationTest {
     }
 
     @Test
+    void failedRatingReadRetainsOnlySameDayRatingsForUnchangedActiveListings() throws SQLException {
+        var pages = List.of(ProductOfferPage.parse(1, """
+                {"isError":false,"results":[{"id":1,"part_number_key":"ONE","status":1},
+                    {"id":2,"part_number_key":"TWO","status":1}]}
+                """), ProductOfferPage.parse(2, EMPTY));
+        var ratings = List.of(new CampaignRating(1, "ONE", 55, 1), new CampaignRating(2, "TWO", 55, 3));
+        mirror.storeApiProductOfferSnapshot(first, DAY, FETCHED, pages, Optional.of(ratings), () -> {});
+        assertEquals(2, count("SELECT count(*) FROM api_product_offer_rating WHERE campaign_id = 55"));
+        assertEquals(1, count("SELECT count(*) FROM api_product_offer_snapshot WHERE campaign_ratings_enabled"));
+        store(first, DAY.plusDays(1), pages);
+        store(second, DAY, pages);
+        store(first, DAY, List.of(ProductOfferPage.parse(1, """
+                {"isError":false,"results":[{"id":1,"part_number_key":"ONE","status":1},
+                    {"id":2,"part_number_key":"CHANGED","status":1}]}
+                """), ProductOfferPage.parse(2, EMPTY)));
+        assertEquals(1, count("SELECT count(*) FROM api_product_offer_rating"));
+        assertEquals(1, count("SELECT performance FROM api_product_offer_rating WHERE pnk = 'ONE'"));
+        mirror.storeApiProductOfferSnapshot(first, DAY, FETCHED, pages, Optional.of(List.of()), () -> {});
+        assertEquals(0, count("SELECT count(*) FROM api_product_offer_rating"));
+    }
+
+    @Test
     void incompleteAndCancelledReplacementsLeavePreviousSnapshotIntact() throws SQLException {
         store(first, DAY, sample("original"));
         var pages = sample("new");
@@ -223,7 +247,14 @@ class ApiProductOfferTableIntegrationTest {
                 FROM api_product_offer_page, json_array_elements(body->'results') AS offer
                 WHERE json_typeof(offer->'characteristics') = 'array'
                 """));
-        System.out.printf("Verified %d API offers, %d response pages and %d characteristics.%n", stored, pages, characteristics);
+        int active = count("SELECT count(*) FROM api_product_offer WHERE status = 1");
+        int ratings = count("SELECT count(*) FROM api_product_offer_rating");
+        assertEquals(ratings, count("""
+                SELECT count(*) FROM api_product_offer_rating r JOIN api_product_offer o USING (vendor_id, fetch_date)
+                WHERE o.id = r.offer_id AND btrim(o.part_number_key) = r.pnk AND o.status = 1
+                """));
+        System.out.printf("Verified %d API offers, %d response pages and %d characteristics. Ratings for %d of %d active offers.%n",
+                stored, pages, characteristics, ratings, active);
     }
 
     private static List<ProductOfferPage> sample(String name) {

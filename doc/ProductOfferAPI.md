@@ -4,7 +4,13 @@ Open **System → Tasks** and select **Fetch API product offers for <account>** 
 
 The task runs hourly from 19:00 until midnight in the server's time zone. It shares the eMAG API lane with order and return jobs. A manual run uses the same collector. The task requests `/api-3/product_offer/read` without filters, in pages of 100, including inactive and end-of-life offers. It continues past short pages until it receives an empty results array.
 
-The **last complete run per vendor and Bucharest date** replaces that day's API snapshot in one transaction. The date comes from fetch completion. An empty first page is a successful zero-offer snapshot. A failed request, API error (including HTTP 200 with `isError: true`), invalid page, cancellation before commit or database failure leaves previous data intact. The [dashboard collector](EmagDashboardAPI.md), its coverage calendar and Product Performance keep their own data source.
+The **last complete run per vendor and Bucharest date** replaces that day's API snapshot in one transaction. The date comes from fetch completion. An empty first page is a successful zero-offer snapshot. A failed product-offer request, API error (including HTTP 200 with `isError: true`), invalid page, cancellation before commit or database failure leaves previous data intact. [Product Performance](ProductPerformance.md#offer-history-and-missing-captures) combines these observations with the original dashboard history.
+
+## Campaign ratings
+
+For active listings the same task checks up to three active campaigns from `/campaigns/read`. It pages through `/campaigns/{campaign_id}/eligible-offers` until it covers the listings or runs out of eligible offers. A rating requires a matching seller product ID and PNK. Unrecognized or conflicting codes remain unknown. [Observed field names and eligibility limitations](OffersCompare.md#product-hotness-and-visits)
+
+Migration 73 adds `api_product_offer_rating` (vendor, date, offer ID, PNK, source campaign and rating code) and marks new captures with `campaign_ratings_enabled`. Existing captures keep their original data. If campaign retrieval fails, the task logs a warning and still stores stock and prices. It retains earlier ratings from the same day for unchanged active listings. A successful campaign read replaces the day's ratings, even when the result is empty.
 
 ## Storage
 

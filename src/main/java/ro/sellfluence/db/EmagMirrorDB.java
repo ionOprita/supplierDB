@@ -20,6 +20,7 @@ import ro.sellfluence.emagdashboard.AdsKeyword;
 import ro.sellfluence.emagdashboard.AdsCampaignSnapshot;
 import ro.sellfluence.emagdashboard.AdsSearchPhrase;
 import ro.sellfluence.emagdashboard.AdsTargetedProduct;
+import ro.sellfluence.emagapi.CampaignRating;
 import ro.sellfluence.emagapi.CancellationReason;
 import ro.sellfluence.emagapi.LockerDetails;
 import ro.sellfluence.emagapi.OrderResult;
@@ -276,8 +277,15 @@ public class EmagMirrorDB implements ProductPerformanceSource {
      */
     public int storeApiProductOfferSnapshot(UUID vendorId, LocalDate fetchDate, Instant fetchedAt,
                                            List<ProductOfferPage> pages, Runnable checkpoint) throws SQLException {
+        return storeApiProductOfferSnapshot(vendorId, fetchDate, fetchedAt, pages, Optional.empty(), checkpoint);
+    }
+
+    /** An absent rating read preserves earlier matching ratings for this date. A successful empty read clears them. */
+    public int storeApiProductOfferSnapshot(UUID vendorId, LocalDate fetchDate, Instant fetchedAt,
+                                           List<ProductOfferPage> pages, Optional<List<CampaignRating>> ratings,
+                                           Runnable checkpoint) throws SQLException {
         return database.writeTX(db -> ApiProductOfferTable.storeSnapshot(
-                db, vendorId, fetchDate, fetchedAt, pages, checkpoint));
+                db, vendorId, fetchDate, fetchedAt, pages, ratings, checkpoint));
     }
 
     public OffersTable.ProductVisits getLatestProductVisits(UUID vendorId, String pnk, LocalDate today)
@@ -296,7 +304,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     }
 
     /**
-     * Earliest offer or dated sales event for the selected account, including zero-stock offers.
+     * Earliest offer, dashboard visits or dated sales event for the selected account, including zero-stock offers.
      * Also checks the PNK stored for the internal product code when locating sales events.
      */
     public Optional<LocalDate> getFirstProductPerformanceActivity(UUID vendorId, String productCode, String pnk)
@@ -316,23 +324,34 @@ public class EmagMirrorDB implements ProductPerformanceSource {
                     UNION
                     SELECT emag_pnk FROM product WHERE product_code = ?
                 ), activity AS (
-                    SELECT MIN(o.fetch_date) AS activity_date
+                    SELECT MIN(a.fetch_date) AS activity_date
+                    FROM api_product_offer AS a
+                    WHERE a.vendor_id = ? AND %s
+                    UNION ALL
+                    SELECT MIN(o.fetch_date)
                     FROM offers_offer AS o
                     JOIN vendor AS v ON v.id = o.vendor_id
+                    JOIN offers_snapshot AS s USING (vendor_id, fetch_date)
+                    LEFT JOIN api_product_offer_snapshot AS api USING (vendor_id, fetch_date)
                     WHERE %s AND o.vendor_id = ? AND regexp_replace(o.doc_product_part_number_key,
                         '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
+                        AND (api.vendor_id IS NULL OR NOT api.campaign_ratings_enabled
+                            OR (s.visits_fetched_at IS NOT NULL AND (o.product_performance_visits IS NOT NULL
+                                OR o.product_performance_visits_last14 IS NOT NULL)))
                     UNION ALL
                     SELECT MIN(event_date)
                     FROM product_performance_sale_event
                     WHERE vendor_id = ? AND pnk IN (SELECT pnk FROM requested_pnks)
                 )
                 SELECT MIN(activity_date) FROM activity
-                """.formatted(OffersTable.REPORT_SELLER_MATCH))) {
+                """.formatted(OffersTable.REPORT_API_MATCH, OffersTable.REPORT_SELLER_MATCH))) {
             statement.setString(1, normalizedPnk);
             statement.setString(2, productCode);
             statement.setObject(3, vendorId);
             statement.setString(4, normalizedPnk);
             statement.setObject(5, vendorId);
+            statement.setString(6, normalizedPnk);
+            statement.setObject(7, vendorId);
             try (var rows = statement.executeQuery()) {
                 rows.next();
                 return Optional.ofNullable(rows.getObject(1, LocalDate.class));

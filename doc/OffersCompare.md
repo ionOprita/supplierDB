@@ -1,6 +1,6 @@
 # eMAG offer sources
 
-Use the [Marketplace API snapshots](ProductOfferAPI.md) to inspect seller-submitted products and warehouse data. Use the **seller dashboard** for dated offer, visits and performance observations. SupplierDB stores the two sources separately per vendor and date. Product Performance continues to read the dashboard snapshots.
+SupplierDB stores the [Marketplace API](ProductOfferAPI.md) and seller dashboard snapshots separately per vendor and date. [Product Performance](ProductPerformance.md#offer-history-and-missing-captures) uses API stock, prices and campaign ratings alongside dashboard visits and historical offers.
 
 | Data | Marketplace API | Seller dashboard |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ The [Marketplace specification v4.5.2](../eMAG-API-Specification.json) lists two
 | `GET /documentation/find_by_eans` | The two public example EANs returned `results[ean].products[].hotness` as text (`SUPER COLD`). Match the returned `part_number_key` because an EAN bucket contains a list. Whether this rating corresponds to the seller's dashboard rating remains unverified. |
 | `GET /campaigns/{campaign_id}/eligible-offers` | Campaign 2432 returned `product_performance`. The specification calls it `max_product_performance` and describes the best rating. Codes 1 through 5 correspond to Super Hot, Hot, Regular, Cold and Super Cold. |
 
-Matching by account, `ext_id` and PNK, the campaign codes agreed with the dashboard on all 19 active Sellfusion and 38 active Zoopie Solutions offers. The seven inactive Sellfusion offers were absent. Eligibility depends on the campaign, and the API does not specify the rating window. Check additional dates before relying on this correspondence.
+Matching by account, `ext_id` and PNK, the campaign codes agreed with the dashboard on all 19 active Sellfusion and 38 active Zoopie Solutions offers. The seven inactive Sellfusion offers were absent. Eligibility depends on the campaign, and the API does not specify the rating window. The report identifies campaign ratings in the cell details. Coverage can change between campaigns.
 
 Of the 64 seller listings, 63 had EANs. One active Sellfusion listing had none. Among 25 PNKs shared by Sellfusion's two sellers, dashboard ratings differed for 20. Avoid carrying a rating from one seller to another based on PNK alone.
 

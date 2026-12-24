@@ -36,6 +36,10 @@ public class OffersTable {
                 = nullif(lower(regexp_replace(v.vendor_name, '^[[:space:]]+|[[:space:]]+$', '', 'g')), '')
             """;
 
+    static final String REPORT_API_MATCH = """
+            a.status IN (0, 1) AND regexp_replace(a.part_number_key, '^[[:space:]]+|[[:space:]]+$', '', 'g') = ?
+            """;
+
     /**
      * Select the account's offer once per captured day. A complete snapshot without that seller's
      * listing is an observation too: it clears a previously displayed quantity without inventing zero.
@@ -58,6 +62,30 @@ public class OffersTable {
                 """.formatted(REPORT_SELLER_MATCH, dates);
     }
 
+    /**
+     * An API snapshot owns the whole day, even if the product was absent or ambiguous. Retain
+     * dashboard days before API collection and during gaps. Older API snapshots had no ratings.
+     */
+    private static String hybridReportDays(String dates, boolean ratings) {
+        return reportOfferDays(dates) + """
+                , api_days AS (
+                    SELECT s.vendor_id, s.fetch_date, COUNT(a.position) AS matching_offers,
+                           CASE WHEN COUNT(a.position) = 1 THEN MIN(a.page_number) END AS page_number,
+                           CASE WHEN COUNT(a.position) = 1 THEN MIN(a.position) END AS position
+                    FROM api_product_offer_snapshot s
+                    LEFT JOIN api_product_offer a ON a.vendor_id = s.vendor_id AND a.fetch_date = s.fetch_date
+                        AND %s
+                    WHERE s.vendor_id = ? AND %s %s
+                    GROUP BY s.vendor_id, s.fetch_date
+                ), dashboard_days AS (
+                    SELECT d.* FROM report_days d
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM api_days a WHERE a.vendor_id = d.vendor_id AND a.fetch_date = d.fetch_date
+                    )
+                )
+                """.formatted(REPORT_API_MATCH, dates, ratings ? "AND s.campaign_ratings_enabled" : "");
+    }
+
     /** One captured day with this seller's offer count; salesPrice includes VAT and has two decimals. */
     public record DailyProductOffer(LocalDate fetchDate, long matchingOffers, Integer stock, BigDecimal salesPrice) {
     }
@@ -70,7 +98,21 @@ public class OffersTable {
 
     /** eMAG classification observed on one day; it is not an aggregate over the report interval. */
     public record ProductHotness(String status, String hotnessType, String hotnessName,
-                                 @JsonFormat(shape = JsonFormat.Shape.STRING) LocalDate snapshotDate) {
+                                 @JsonFormat(shape = JsonFormat.Shape.STRING) LocalDate snapshotDate, boolean fromApi) {
+        public ProductHotness(String status, String hotnessType, String hotnessName, LocalDate snapshotDate) {
+            this(status, hotnessType, hotnessName, snapshotDate, false);
+        }
+
+        static ProductHotness campaign(LocalDate date, int code) {
+            return switch (code) {
+                case 1 -> new ProductHotness("available", "super_hot", "Super Hot", date, true);
+                case 2 -> new ProductHotness("available", "hot", "Hot", date, true);
+                case 3 -> new ProductHotness("available", "regular", "Regular", date, true);
+                case 4 -> new ProductHotness("available", "cold", "Cold", date, true);
+                case 5 -> new ProductHotness("available", "super_cold", "Super Cold", date, true);
+                default -> new ProductHotness("missing", null, null, date, true);
+            };
+        }
     }
 
     static ProductVisits getLatestProductVisits(Connection db, UUID vendorId, String pnk, LocalDate today)
@@ -152,9 +194,8 @@ public class OffersTable {
     }
 
     /**
-     * Reads the classification on each exact requested day, including older snapshots collected
-     * before visits provenance was recorded. Select the same unique offer as visits before joining
-     * its stock details; absent classifications never borrow from another offer or another date.
+     * Match a rating by both seller product ID and PNK. Dashboard-only history retains the
+     * classification from the unique seller's offer, even before visits provenance was recorded.
      */
     static Map<LocalDate, ProductHotness> getProductHotnessForDates(
             Connection db, UUID vendorId, String pnk, Collection<LocalDate> dates) throws SQLException {
@@ -167,19 +208,32 @@ public class OffersTable {
         if (pnk == null || pnk.isBlank()) return Map.copyOf(result);
 
         var sqlDates = db.createArrayOf("date", requestedDates.stream().map(java.sql.Date::valueOf).toArray());
-        try (var statement = db.prepareStatement(reportOfferDays("s.fetch_date = ANY (?)") + """
-                SELECT d.fetch_date, d.matching_offers, stock.hotness_type, stock.hotness_name
-                FROM report_days AS d
+        try (var statement = db.prepareStatement(hybridReportDays("s.fetch_date = ANY (?)", true) + """
+                SELECT d.fetch_date, d.matching_offers, stock.hotness_type, stock.hotness_name,
+                       false AS from_api, NULL AS performance
+                FROM dashboard_days AS d
                 LEFT JOIN offers_stock AS stock USING (vendor_id, fetch_date, offer_id)
+                UNION ALL
+                SELECT d.fetch_date, d.matching_offers, NULL, NULL, true, r.performance
+                FROM api_days d
+                LEFT JOIN api_product_offer a USING (vendor_id, fetch_date, page_number, position)
+                LEFT JOIN api_product_offer_rating r ON r.vendor_id = d.vendor_id AND r.fetch_date = d.fetch_date
+                    AND a.status = 1 AND r.offer_id = a.id AND r.pnk = ?
                 """)) {
-            statement.setString(1, pnk.strip());
-            statement.setObject(2, vendorId);
-            statement.setArray(3, sqlDates);
+            for (int offset : new int[]{0, 3}) {
+                statement.setString(offset + 1, pnk.strip());
+                statement.setObject(offset + 2, vendorId);
+                statement.setArray(offset + 3, sqlDates);
+            }
+            statement.setString(7, pnk.strip());
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     var date = rows.getObject("fetch_date", LocalDate.class);
+                    boolean fromApi = rows.getBoolean("from_api");
                     if (rows.getLong("matching_offers") > 1) {
-                        result.put(date, new ProductHotness("ambiguous", null, null, date));
+                        result.put(date, new ProductHotness("ambiguous", null, null, date, fromApi));
+                    } else if (fromApi) {
+                        result.put(date, ProductHotness.campaign(date, rows.getInt("performance")));
                     } else {
                         var type = rows.getString("hotness_type");
                         var name = rows.getString("hotness_name");
@@ -217,28 +271,45 @@ public class OffersTable {
         if (pnk == null || pnk.isBlank()) return List.of();
 
         var result = new ArrayList<DailyProductOffer>();
-        try (var statement = db.prepareStatement(reportOfferDays("s.fetch_date BETWEEN ? AND ?") + """
+        try (var statement = db.prepareStatement(hybridReportDays("s.fetch_date BETWEEN ? AND ?", false) + """
                 SELECT d.fetch_date, d.matching_offers, o.ext_stock AS stock,
                        o.ext_sale_price AS net_sales_price, os.vat_id
-                FROM report_days AS d
+                FROM dashboard_days AS d
                 LEFT JOIN offers_offer AS o USING (vendor_id, fetch_date, offer_id)
                 LEFT JOIN offers_stock AS os USING (vendor_id, fetch_date, offer_id)
-                ORDER BY d.fetch_date
+                UNION ALL
+                SELECT d.fetch_date, d.matching_offers, COALESCE(a.general_stock, (
+                           SELECT CASE WHEN COUNT(*) = COUNT(w.value) THEN SUM(w.value) END
+                           FROM api_product_offer_warehouse_value w
+                           WHERE w.vendor_id = a.vendor_id AND w.fetch_date = a.fetch_date
+                               AND w.page_number = a.page_number AND w.offer_position = a.position AND w.kind = 'stock'
+                       )), a.sale_price, a.vat_id
+                FROM api_days d
+                LEFT JOIN api_product_offer a USING (vendor_id, fetch_date, page_number, position)
+                ORDER BY fetch_date
                 """)) {
-            statement.setString(1, pnk.strip());
-            statement.setObject(2, vendorId);
-            statement.setObject(3, firstDate);
-            statement.setObject(4, lastDate);
+            for (int offset : new int[]{0, 4}) {
+                statement.setString(offset + 1, pnk.strip());
+                statement.setObject(offset + 2, vendorId);
+                statement.setObject(offset + 3, firstDate);
+                statement.setObject(offset + 4, lastDate);
+            }
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     result.add(new DailyProductOffer(rows.getObject("fetch_date", LocalDate.class),
-                            rows.getLong("matching_offers"), rows.getObject("stock", Integer.class),
+                            rows.getLong("matching_offers"), reportInteger(rows, "stock"),
                             EmagRomaniaVat.grossPrice(rows.getBigDecimal("net_sales_price"),
-                                    rows.getObject("vat_id", Integer.class))));
+                                    reportInteger(rows, "vat_id"))));
                 }
             }
         }
         return List.copyOf(result);
+    }
+
+    // Warehouse sums and API identifiers are BIGINT. Values outside the report range are unknown.
+    private static Integer reportInteger(ResultSet rows, String column) throws SQLException {
+        long value = rows.getLong(column);
+        return rows.wasNull() || value < Integer.MIN_VALUE || value > Integer.MAX_VALUE ? null : (int) value;
     }
 
     /** The caller owns the transaction so a failed replacement preserves the previous snapshot. */

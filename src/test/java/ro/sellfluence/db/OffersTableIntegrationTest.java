@@ -3,6 +3,9 @@ package ro.sellfluence.db;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import ro.sellfluence.db.versions.EmagMirrorDBVersion73;
+import ro.sellfluence.emagapi.CampaignRating;
+import ro.sellfluence.emagapi.ProductOfferPage;
 import ro.sellfluence.emagdashboard.Measurements;
 import ro.sellfluence.emagdashboard.Offer;
 import ro.sellfluence.emagdashboard.Offers;
@@ -25,6 +28,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -365,6 +369,126 @@ class OffersTableIntegrationTest {
                     day.atStartOfDay().atOffset(ZoneOffset.UTC), false), visits.get(day));
             assertEquals(new OffersTable.ProductHotness("missing", null, null, day), hotness.get(day));
         }
+    }
+
+    @Test
+    void usesOneSnapshotPerDayWithApiPriorityAndPreservesDashboardVisitsAndHistory() throws SQLException {
+        var thirdDay = SECOND_DAY.plusDays(1);
+        var dashboard = offer("""
+                {"id":"old", "sellerName":"SELLFUSION FBE", "docProductPartNumberKey":"PNK-1",
+                 "extStock":31, "extSalePrice":100, "offerStock":{"vatId":9,"hotnessName":"Cold"},
+                 "productPerformanceVisitsLast14":11, "productPerformanceVisits":21}
+                """);
+        for (var day : List.of(FIRST_DAY, SECOND_DAY, thirdDay)) {
+            OffersTable.storeSnapshot(db, firstVendor, day, snapshot(dashboard), day.atStartOfDay().toInstant(ZoneOffset.UTC));
+        }
+        OffersTable.storeSnapshot(db, secondVendor, SECOND_DAY, snapshot(withSeller(dashboard, MAIN)));
+        storeApi(SECOND_DAY, """
+                {"id":31,"part_number_key":" PNK-1 ","status":1,"general_stock":0,"stock":[{"value":10}],
+                 "sale_price":50,"vat_id":10},
+                {"id":11,"part_number_key":"PNK-1","status":2,"general_stock":44},
+                {"id":12,"part_number_key":"pnk-1","status":1,"general_stock":99}
+                """, new CampaignRating(31, "PNK-1", 55, 1));
+
+        var dates = List.of(FIRST_DAY, SECOND_DAY, thirdDay);
+        assertEquals(List.of(
+                new OffersTable.DailyProductOffer(FIRST_DAY, 1, 31, new BigDecimal("121.00")),
+                new OffersTable.DailyProductOffer(SECOND_DAY, 1, 0, new BigDecimal("55.50")),
+                new OffersTable.DailyProductOffer(thirdDay, 1, 31, new BigDecimal("121.00"))),
+                OffersTable.getDailyProductOffers(db, firstVendor, " PNK-1 ", FIRST_DAY, thirdDay));
+        var ratings = OffersTable.getProductHotnessForDates(db, firstVendor, " PNK-1 ", dates);
+        assertEquals(new OffersTable.ProductHotness("available", null, "Cold", FIRST_DAY), ratings.get(FIRST_DAY));
+        assertEquals(new OffersTable.ProductHotness("available", "super_hot", "Super Hot", SECOND_DAY, true),
+                ratings.get(SECOND_DAY));
+        assertEquals(new OffersTable.ProductHotness("available", null, "Cold", thirdDay), ratings.get(thirdDay));
+        var visits = OffersTable.getProductVisitsForDates(db, firstVendor, "PNK-1", dates).get(SECOND_DAY);
+        assertEquals(11L, visits.visits14());
+        assertEquals(21L, visits.visits30());
+        assertEquals(31, OffersTable.getDailyProductOffers(db, secondVendor, "PNK-1", SECOND_DAY, SECOND_DAY)
+                .getFirst().stock());
+        assertEquals("Cold", OffersTable.getProductHotnessForDates(db, secondVendor, "PNK-1", dates)
+                .get(SECOND_DAY).hotnessName());
+
+        // Recreate the version 72 schema with a populated snapshot and apply the upgrade.
+        execute("DROP TABLE api_product_offer_rating");
+        execute("ALTER TABLE api_product_offer_snapshot DROP COLUMN campaign_ratings_enabled");
+        EmagMirrorDBVersion73.version73(db);
+        assertEquals(new OffersTable.ProductHotness("available", null, "Cold", SECOND_DAY),
+                OffersTable.getProductHotnessForDates(db, firstVendor, "PNK-1", dates).get(SECOND_DAY));
+        assertEquals(0, OffersTable.getDailyProductOffers(db, firstVendor, "PNK-1", SECOND_DAY, SECOND_DAY)
+                .getFirst().stock());
+        storeApi(SECOND_DAY, """
+                {"id":31,"part_number_key":"PNK-1","status":1,"general_stock":12}
+                """, new CampaignRating(31, "PNK-1", 81, 2));
+        assertEquals("Hot", OffersTable.getProductHotnessForDates(db, firstVendor, "PNK-1", dates)
+                .get(SECOND_DAY).hotnessName());
+    }
+
+    @Test
+    void neverFillsEmptyAmbiguousOrUnratedApiOffersFromSameDayDashboard() throws SQLException {
+        var thirdDay = SECOND_DAY.plusDays(1);
+        var dates = List.of(FIRST_DAY, SECOND_DAY, thirdDay);
+        for (var date : dates) {
+            OffersTable.storeSnapshot(db, firstVendor, date, snapshot(hotnessOffer("old", "PNK", 77, "hot", "Hot")));
+        }
+        storeApi(FIRST_DAY, "");
+        storeApi(SECOND_DAY, """
+                {"id":1,"part_number_key":"PNK","status":1,"general_stock":5},
+                {"id":2,"part_number_key":"PNK","status":0,"general_stock":0}
+                """, new CampaignRating(1, "PNK", 55, 1));
+        storeApi(thirdDay, """
+                {"id":3,"part_number_key":"PNK","status":1,"stock":[{"value":4},{"value":null}],
+                 "sale_price":99,"vat_id":4294967295},
+                {"id":4,"part_number_key":"MALFORMED","status":1,"stock":[{"value":4},null]}
+                """, new CampaignRating(2, "PNK", 55, 2), new CampaignRating(3, "other", 55, 2));
+        assertEquals(List.of(
+                new OffersTable.DailyProductOffer(FIRST_DAY, 0, null, null),
+                new OffersTable.DailyProductOffer(SECOND_DAY, 2, null, null),
+                new OffersTable.DailyProductOffer(thirdDay, 1, null, null)),
+                OffersTable.getDailyProductOffers(db, firstVendor, "PNK", FIRST_DAY, thirdDay));
+        var ratings = OffersTable.getProductHotnessForDates(db, firstVendor, "PNK", dates);
+        assertEquals(new OffersTable.ProductHotness("missing", null, null, FIRST_DAY, true), ratings.get(FIRST_DAY));
+        assertEquals(new OffersTable.ProductHotness("ambiguous", null, null, SECOND_DAY, true), ratings.get(SECOND_DAY));
+        assertEquals(new OffersTable.ProductHotness("missing", null, null, thirdDay, true), ratings.get(thirdDay));
+        assertNull(OffersTable.getDailyProductOffers(db, firstVendor, "MALFORMED", thirdDay, thirdDay)
+                .getFirst().stock());
+    }
+
+    @Test
+    void includesApiOnlyActivityWithoutInventingDashboardVisitsOrEndOfLifeListings() throws SQLException {
+        execute("CREATE TABLE product (product_code TEXT, emag_pnk TEXT)");
+        execute("CREATE TABLE product_performance_sale_event (vendor_id UUID, pnk TEXT, event_date DATE)");
+        storeApi(FIRST_DAY, """
+                {"id":1,"part_number_key":"PNK","status":2,"general_stock":5}
+                """);
+        storeApi(SECOND_DAY, """
+                {"id":2,"part_number_key":"PNK","status":0,"stock":[{"value":2},{"value":4}],
+                 "sale_price":100,"vat_id":9},
+                {"id":3,"part_number_key":"ACTIVE","status":1,"general_stock":1}
+                """, new CampaignRating(3, "ACTIVE", 55, 5));
+        assertEquals(SECOND_DAY, EmagMirrorDB.getFirstProductPerformanceActivity(
+                db, firstVendor, "SKU", " PNK ").orElseThrow());
+        assertEquals(List.of(
+                new OffersTable.DailyProductOffer(FIRST_DAY, 0, null, null),
+                new OffersTable.DailyProductOffer(SECOND_DAY, 1, 6, new BigDecimal("121.00"))),
+                OffersTable.getDailyProductOffers(db, firstVendor, "PNK", FIRST_DAY, SECOND_DAY));
+        assertEquals(new OffersTable.ProductHotness("available", "super_cold", "Super Cold", SECOND_DAY, true),
+                OffersTable.getProductHotnessForDates(db, firstVendor, "ACTIVE", List.of(SECOND_DAY)).get(SECOND_DAY));
+        assertNull(OffersTable.getProductVisitsForDates(db, firstVendor, "ACTIVE", List.of(SECOND_DAY))
+                .get(SECOND_DAY).snapshotDate());
+        OffersTable.storeSnapshot(db, firstVendor, FIRST_DAY, snapshot(visitsOffer("old", "PNK", 1, 0L, 0L)),
+                FIRST_DAY.atStartOfDay().toInstant(ZoneOffset.UTC));
+        assertEquals(FIRST_DAY, EmagMirrorDB.getFirstProductPerformanceActivity(
+                db, firstVendor, "SKU", "PNK").orElseThrow());
+    }
+
+    private void storeApi(LocalDate date, String offers, CampaignRating... ratings) throws SQLException {
+        var empty = "{\"isError\":false,\"results\":[]}";
+        var pages = offers.isEmpty() ? List.of(ProductOfferPage.parse(1, empty)) : List.of(
+                ProductOfferPage.parse(1, "{\"isError\":false,\"results\":[" + offers + "]}"),
+                ProductOfferPage.parse(2, empty));
+        ApiProductOfferTable.storeSnapshot(db, firstVendor, date, date.atStartOfDay().toInstant(ZoneOffset.UTC),
+                pages, Optional.of(List.of(ratings)), () -> {});
     }
 
     @Test
@@ -930,7 +1054,7 @@ class OffersTableIntegrationTest {
     }
 
     private void applyMigration() throws Exception {
-        for (int version : List.of(41, 48)) {
+        for (int version : List.of(41, 48, 72, 73)) {
             var type = Class.forName("ro.sellfluence.db.versions.EmagMirrorDBVersion" + version);
             var method = type.getDeclaredMethod("version" + version, Connection.class);
             method.setAccessible(true);

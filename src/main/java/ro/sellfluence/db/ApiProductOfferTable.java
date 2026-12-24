@@ -1,5 +1,6 @@
 package ro.sellfluence.db;
 
+import ro.sellfluence.emagapi.CampaignRating;
 import ro.sellfluence.emagapi.ProductOfferPage;
 import tools.jackson.databind.JsonNode;
 
@@ -15,6 +16,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -26,7 +28,8 @@ final class ApiProductOfferTable {
     private ApiProductOfferTable() {}
 
     static int storeSnapshot(Connection db, UUID vendorId, LocalDate fetchDate, Instant fetchedAt,
-                             List<ProductOfferPage> pages, Runnable checkpoint) throws SQLException {
+                             List<ProductOfferPage> pages, Optional<List<CampaignRating>> ratings,
+                             Runnable checkpoint) throws SQLException {
         if (db.getAutoCommit()) throw new SQLException("API product offers require an active transaction");
         if (pages.isEmpty()) throw new IllegalArgumentException("Missing product-offer pages");
         int count = 0;
@@ -44,7 +47,8 @@ final class ApiProductOfferTable {
                 INSERT INTO api_product_offer_snapshot (vendor_id, fetch_date, fetched_at, offer_count, page_count)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (vendor_id, fetch_date) DO UPDATE
-                    SET fetched_at = EXCLUDED.fetched_at, offer_count = EXCLUDED.offer_count, page_count = EXCLUDED.page_count
+                    SET fetched_at = EXCLUDED.fetched_at, offer_count = EXCLUDED.offer_count, page_count = EXCLUDED.page_count,
+                        campaign_ratings_enabled = TRUE
                 """)) {
             statement.setObject(1, vendorId);
             statement.setObject(2, fetchDate);
@@ -132,12 +136,48 @@ final class ApiProductOfferTable {
                 }
             }
         }
+        checkpoint.run();
+        storeRatings(db, vendorId, fetchDate, ratings);
         if (!warnings.isEmpty()) {
             logger.warning(() -> "API offer fields retained only in original pages for vendor %s on %s: %s"
                     .formatted(vendorId, fetchDate, warnings));
         }
         checkpoint.run();
         return count;
+    }
+
+    private static void storeRatings(Connection db, UUID vendorId, LocalDate date,
+                                     Optional<List<CampaignRating>> ratings) throws SQLException {
+        // On a campaign request failure keep a same-day observation only while its active listing still exists.
+        try (var clear = db.prepareStatement("""
+                DELETE FROM api_product_offer_rating r WHERE vendor_id = ? AND fetch_date = ?
+                  AND (? OR NOT EXISTS (
+                      SELECT 1 FROM api_product_offer a
+                      WHERE a.vendor_id = r.vendor_id AND a.fetch_date = r.fetch_date
+                          AND a.id = r.offer_id AND a.status = 1
+                          AND regexp_replace(a.part_number_key, '^[[:space:]]+|[[:space:]]+$', '', 'g') = r.pnk))
+                """)) {
+            clear.setObject(1, vendorId);
+            clear.setObject(2, date);
+            clear.setBoolean(3, ratings.isPresent());
+            clear.executeUpdate();
+        }
+        if (ratings.isEmpty()) return;
+        try (var insert = db.prepareStatement("""
+                INSERT INTO api_product_offer_rating (vendor_id, fetch_date, offer_id, pnk, campaign_id, performance)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """)) {
+            for (var rating : ratings.get()) {
+                insert.setObject(1, vendorId);
+                insert.setObject(2, date);
+                insert.setLong(3, rating.offerId());
+                insert.setString(4, rating.pnk());
+                insert.setLong(5, rating.campaignId());
+                insert.setInt(6, rating.performance());
+                insert.addBatch();
+            }
+            insert.executeBatch();
+        }
     }
 
     private static void addOffer(PreparedStatement statement, OfferKey key, Fields item) throws SQLException {
@@ -268,7 +308,9 @@ final class ApiProductOfferTable {
                 var node = array.get(i);
                 if (!node.isObject()) {
                     incompatible(name + "[]", node, "object");
-                    continue;
+                    // Preserve an unknown stock entry so summing the remaining warehouses cannot
+                    // silently understate the quantity when general_stock is unavailable.
+                    if (!name.equals("stock")) continue;
                 }
                 try (var fields = new Fields(node, path + "." + name + "[]", warnings)) {
                     consume.accept(i, fields);

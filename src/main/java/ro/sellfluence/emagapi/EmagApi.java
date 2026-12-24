@@ -316,37 +316,68 @@ public class EmagApi {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
+        return sendOfferRequest(request, "Product-offer page " + currentPage, stopCheckpoint);
+    }
+
+    private String sendOfferRequest(HttpRequest request, String operation, @Nullable Runnable stopCheckpoint)
+            throws IOException, InterruptedException {
         var retryDelay = INITIAL_RETRY_DELAY_MILLISECONDS;
         for (int attempt = 0; ; attempt++) {
             if (stopCheckpoint != null) stopCheckpoint.run();
-            communicationLogger.log(INFO, () -> "Sent product_offer/read " + json);
+            communicationLogger.log(INFO, () -> "Requesting " + operation);
             HttpResponse<String> response;
             try {
                 response = sendRequest(request, stopCheckpoint);
             } catch (IOException e) {
                 if (attempt == MAX_REQUEST_RETRIES) {
-                    throw new IOException("Product-offer page %d failed after %d attempts".formatted(currentPage, attempt + 1), e);
+                    throw new IOException("%s failed after %d attempts".formatted(operation, attempt + 1), e);
                 }
-                communicationLogger.log(WARNING, "Product-offer page %d transport failure; retrying in %d ms".formatted(currentPage, retryDelay), e);
+                communicationLogger.log(WARNING, "%s transport failure; retrying in %d ms".formatted(operation, retryDelay), e);
                 waitBeforeRetry(retryDelay, stopCheckpoint);
                 retryDelay *= 2;
                 continue;
             }
-            checkAuthenticationError(response);
+            // Access to campaigns can be denied even for a valid product-offer account.
+            if (request.uri().equals(productOfferReadUri)) checkAuthenticationError(response);
             int status = response.statusCode();
-            communicationLogger.log(INFO, () -> "Received product_offer/read page %d HTTP %d".formatted(currentPage, status));
+            communicationLogger.log(INFO, () -> "Received %s HTTP %d".formatted(operation, status));
             if (status == HTTP_OK) {
                 return response.body();
             }
             boolean retryable = status == 429 || status == HTTP_INTERNAL_ERROR
                     || status == HTTP_BAD_GATEWAY || status == HTTP_GATEWAY_TIMEOUT;
             if (!retryable || attempt == MAX_REQUEST_RETRIES) {
-                throw new IOException("Product-offer page %d returned HTTP %d".formatted(currentPage, status));
+                throw new IOException("%s returned HTTP %d".formatted(operation, status));
             }
-            communicationLogger.log(WARNING, "Product-offer page %d returned HTTP %d; retrying in %d ms".formatted(currentPage, status, retryDelay));
+            communicationLogger.log(WARNING, "%s returned HTTP %d; retrying in %d ms".formatted(operation, status, retryDelay));
             waitBeforeRetry(retryDelay, stopCheckpoint);
             retryDelay *= 2;
         }
+    }
+
+    /** Resolve the current account's active offers against the eligible offers of active campaigns. */
+    public List<CampaignRating> readCampaignRatings(List<ProductOfferPage> pages, Runnable checkpoint)
+            throws IOException, InterruptedException {
+        checkpoint.run();
+        return CampaignRatingReader.read(pages, (resource, body) -> {
+            // Also pace the first call after the terminal product_offer/read page.
+            waitBeforeRetry(PRODUCT_OFFER_PAGE_DELAY_MILLISECONDS, checkpoint);
+            var request = HttpRequest.newBuilder(productOfferReadUri.resolve("../" + resource))
+                    .timeout(responseTimeout)
+                    .header("Authorization", "Basic " + credentials)
+                    .header("Accept", "application/json");
+            if (body != null) {
+                request.header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(body)));
+            }
+            var json = sendOfferRequest(request.build(), resource, checkpoint);
+            checkpoint.run();
+            try {
+                return objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(json);
+            } catch (JacksonException e) {
+                throw new IOException("Invalid JSON from " + resource, e);
+            }
+        });
     }
 
     /**

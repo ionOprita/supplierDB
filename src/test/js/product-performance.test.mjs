@@ -870,6 +870,46 @@ test('product conversion and historical hotness render independently and export 
   }
 });
 
+test('campaign ratings retain their source and separate capture dates from dashboard visits', async t => {
+  const page = await openPage(t);
+  const observed = {quality: 'observed', source: 'eMAG campaign API', sourceDate: '2026-11-15',
+    sourceWindowDays: null, method: 'Observed on the closing date.'};
+  const late = {...observed, quality: 'estimated', sourceDate: '2026-11-30',
+    method: 'Captured one day after the missed close.'};
+  const data = visitReport([
+    performanceRow('2026-11-02', {clicks: null, performance: 'Super Hot'}, {
+      visitsStatus: 'missing', performanceSnapshotDate: observed.sourceDate, performanceStatus: 'available',
+      performanceType: 'super_hot', cellProvenance: {performance: observed}
+    }),
+    performanceRow('2026-11-16', {clicks: 100, performance: 'Hot'}, {
+      visitsStatus: 'available', visitsSnapshotDate: '2026-11-29', visitsCapturedAt: '2026-11-29T19:00:00Z',
+      performanceSnapshotDate: late.sourceDate, performanceStatus: 'estimated',
+      performanceType: 'hot', cellProvenance: {performance: late}
+    })
+  ]);
+  data.groups[0].columns.push({key: 'performance', label: 'Perform.', type: 'text'});
+  await page.respond(0, data);
+  const [first, second] = page.byId('Body').children;
+  assert.equal(first.cells[2].textContent, '—');
+  assert.equal(first.cells[3].textContent, 'Super Hot');
+  assert.equal(first.cells[3].dataset.captureLabel, undefined);
+  assert.equal(first.cells[3].classList.contains('pp-estimated'), false);
+  assert.equal(first.cells[3].classList.contains('pp-partial'), false);
+  assert.match(first.cells[3].title, /eMAG campaign API.*2026-11-15/);
+  assert.match(first.cells[3].getAttribute('aria-label'), /eMAG campaign API/);
+  assert.equal(second.cells[2].dataset.captureLabel, undefined);
+  assert.match(second.cells[2].title, /dashboard.*2026-11-29/);
+  assert.equal(second.cells[3].dataset.captureLabel, 'Estimated · captured 30 Nov');
+  assert.match(second.cells[3].title, /eMAG campaign API.*2026-11-30/);
+  for (const row of [first, second]) assert.doesNotMatch(row.cells[3].title, /30-day|30 days/);
+
+  page.byId('DownloadCsv').click();
+  const [headers, exact, estimated] = parseCsv(await page.csv());
+  assert.deepEqual(JSON.parse(exact.at(-1)).performance, observed);
+  assert.deepEqual(JSON.parse(estimated.at(-1)).performance, late);
+  assert.equal(estimated[headers.indexOf('Performance reason')], 'Estimated · captured 30 Nov');
+});
+
 test('mixed provenance colors only estimated cells and keeps full source evidence in tooltips and CSV', async t => {
   const page = await openPage(t);
   assert.equal(page.byId('InfoText').hidden, true);

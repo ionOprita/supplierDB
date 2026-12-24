@@ -14,15 +14,21 @@ Choose a selling account, product and **14 days** or **30 days**. Each row uses 
 | --- | --- | --- |
 | Ordered units | Units finalized − units storned, each on its own event date. | A period can be negative. A closed period with no events for a known product has zero units. |
 | Total Sales (excl. VAT) | Signed merchandise revenue on the same event dates, including eMAG-funded amounts and deducting seller-funded discounts. | An event with an unreconstructable amount makes this total unknown. The separate GMV Dashboard uses gross amounts and order dates. |
-| Stock | Quantity on the matching seller listing in the latest snapshot in the interval. | Zero is a reported quantity. An absent quantity is blank. |
+| Stock | Latest quantity in the interval. Use API `general_stock`, or sum the warehouse stock entries if all quantities are known. | Zero is a reported quantity. An absent quantity is blank. |
 | Sales Price (incl. VAT) | For each observed day, round `offer price × (1 + offer VAT rate)` to two decimals, half-even. Average those daily prices with equal weight and round again. | Skip days with unknown VAT or missing prices. An ambiguous day marks a closed period’s price `???`. The provisional average uses only unambiguous days. |
 | Clicks | The dashboard's rolling 14- or 30-day product visits counter observed at the close. | The exact eMAG cutoff is unknown. Blank for the provisional row. |
 | Conv. | Ordered units ÷ product Clicks, shown as a percentage. For example, 25 units ÷ 1,000 visits = **2.5%**. | Requires positive product Clicks. |
-| Perform. | eMAG's 30-day hotness label observed at the close, including on 14-day rows. | Blank for the provisional row. |
+| Perform. | Closing-day rating for an active listing from the eMAG campaign API. eMAG does not specify its rating window. Older dashboard classifications cover 30 days. | An ineligible or unrated listing can have no classification. Blank for the provisional row. |
 | Reviews received / Average rating | Count published reviews in the interval for this PNK. Average rating = sum of valid 1–5 star ratings ÷ number of valid ratings. | A review with no valid rating still counts. A known empty count is zero. |
 | Lifetime reviews | Count and average through the end date, including publications before the interval. | Review fields need a successful fetch for the PNK after the closing date, or today for a provisional row. Averages require at least one valid rating. |
 
-The report matches offers by seller name and PNK. If the account missed a closing-day snapshot, it can use the next day's capture **after that day has ended**. An existing closing snapshot with missing or ambiguous product data does not trigger this fallback. The table shows `—` for unavailable and `???` for ambiguous observations. [Offer data](EmagDashboardAPI.md) · [GMV calculation](GMVDashboard.md)
+## Offer history and missing captures
+
+For each seller and Bucharest date, the report uses the [Marketplace API snapshot](ProductOfferAPI.md) for stock and price. It matches the exact trimmed PNK and includes active and inactive listings (statuses 1 and 0). End-of-life entries (status 2) are excluded. An empty API snapshot records the absence of listings. A missing or ambiguous listing never picks up a same-day dashboard value.
+
+On dates without an API snapshot, the report reads the original dashboard snapshot, matching seller name and PNK. This keeps history available without copying rows or counting the same day twice. API snapshots saved before migration 73 also use historical dashboard ratings because campaign collection had not started.
+
+The dashboard supplies product visits for Clicks and Conv. independently of API coverage. If the account missed a closing-day capture, that source can use the next day's capture **after that day has ended**. An existing closing snapshot with missing or ambiguous product data does not trigger this fallback. The table shows `—` for unavailable and `???` for ambiguous observations. [Offer data](EmagDashboardAPI.md) · [GMV calculation](GMVDashboard.md)
 
 ## Advertising fields
 

@@ -21,6 +21,7 @@ const captureFormat = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
   timeZone: 'Europe/Bucharest', hour12: false
 });
+const campaignSource = 'eMAG campaign API';
 
 export function normalizePerformancePeriod(value) {
   return value === '30days' || value === 'month' ? '30days' : '14days';
@@ -69,7 +70,7 @@ function validReportPeriod(period, mode) {
 }
 
 function lateCaptureLabel(provenance) {
-  if (provenance?.quality !== 'estimated' || provenance.source !== 'eMAG offers snapshot') return '';
+  if (provenance?.quality !== 'estimated' || !['eMAG offers snapshot', campaignSource].includes(provenance.source)) return '';
   const date = parsePerformanceDate(provenance.sourceDate);
   return date ? `Estimated · captured ${captureDayFormat.format(date)}` : '';
 }
@@ -92,7 +93,7 @@ function visitsDescription(row) {
   const availability = row.visitsStatus === 'ambiguous'
     ? 'Multiple matching offers: visits cannot be attributed to one offer.'
     : row.visitsStatus === 'missing' || row.values?.clicks == null
-      ? 'Visits are unavailable. — means unknown, not zero.' : 'Total eMAG visits, including paid and organic traffic.';
+      ? 'Visits are unavailable. — means unknown, not zero.' : 'The eMAG dashboard counts visits from paid and organic traffic.';
   const reason = lateCapture ? '' : row.visitsReason || '';
   return `${availability} ${reason} Rolling ${row.period.windowDays}-day counter; the displayed window is approximate because eMAG does not expose its exact cutoff. Snapshot: ${row.visitsSnapshotDate || 'unavailable'}. Captured: ${captured}.`.replace(/ {2,}/g, ' ');
 }
@@ -113,9 +114,13 @@ function conversionDescription(row, column) {
 
 function performanceDescription(row) {
   if (row.period.provisional) {
-    return `${formatPerformancePeriod(row.period)}. ${row.performanceReason || 'eMAG reports a trailing 30-day classification. A period-to-date classification is unavailable.'}`;
+    return `${formatPerformancePeriod(row.period)}. ${row.performanceReason || 'The classification is available only after the period closes.'}`;
   }
   const provenance = row.cellProvenance?.performance;
+  if (provenance?.source === campaignSource) {
+    const type = row.performanceType ? ` Type: ${row.performanceType}.` : '';
+    return `The ${campaignSource} reported this classification on ${provenance.sourceDate}. eMAG does not specify its rating window.${type}`;
+  }
   if (lateCaptureLabel(provenance)) {
     return `eMAG 30-day classification observed on ${provenance.sourceDate}.${row.performanceType ? ` Type: ${row.performanceType}.` : ''}`;
   }
@@ -126,8 +131,8 @@ function performanceDescription(row) {
     ? 'Multiple matching offers prevent a reliable performance classification.'
     : row.performanceStatus === 'missing' || row.values?.performance == null
       ? 'No performance classification is available for this period end date.'
-      : 'Classification reported by eMAG.';
-  return `${availability} ${row.performanceReason || ''} This is the eMAG 30-day classification observed at the end of the period, including for 14-day rows. Snapshot: ${row.performanceSnapshotDate || 'unavailable'}.${row.performanceType ? ` Type: ${row.performanceType}.` : ''}`.replace(/ {2,}/g, ' ');
+      : 'The dashboard reports the eMAG 30-day classification, including for 14-day rows.';
+  return `${availability} ${row.performanceReason || ''} Snapshot: ${row.performanceSnapshotDate || 'unavailable'}.${row.performanceType ? ` Type: ${row.performanceType}.` : ''}`.replace(/ {2,}/g, ' ');
 }
 
 function provenanceDescription(provenance) {
@@ -186,14 +191,16 @@ export function initProductPerformance() {
   const errorList = byId('ErrorList');
   const help = createInfoTooltip({document, prefix: 'productPerformance',
     label: 'About report periods and data quality', sections: [
+      {title: 'Offer data',
+        text: 'The Marketplace API supplies stock and prices for each seller. Sales Price includes VAT. The campaign API supplies performance ratings for eligible offers. The report keeps dashboard history for dates without API snapshots. Product conversion uses Clicks from the dashboard.'},
       {title: 'Product reviews',
         text: 'Reviews received counts reviews published for the selected product variant during the dates shown, using Romanian time. Each star rating from those reviews has equal weight in Average rating. Lifetime reviews includes all reviews published through the end of the row, using the latest stored rating for each review. A count of 0 means no reviews were found for the covered dates. The average stays blank when there are no star ratings. Review fields stay blank when collection has yet to cover the period. For an in-progress row, the cell details and CSV show when reviews were last collected.'},
       {title: 'Estimated history — yellow cells',
-        text: 'If the closing-day snapshot is missing, Clicks and Perform. can use the following day’s capture. The cell shows its capture date. The rolling window shifts by one day, and ratios using those Clicks are estimates too. For Google Sheets history, rolling 30-day totals are scaled by 14/30 for 14-day rows, assuming uniform activity, and used unchanged for 30-day rows. Stock, price and classification observations keep their source values. Cell details and CSV retain the source date and calculation.'},
+        text: 'If a closing-day snapshot is missing, the report checks the following day’s capture separately for Clicks and performance ratings. The cell shows its capture date. The visits window shifts by one day, and ratios using those Clicks are estimates too. For Google Sheets history, rolling 30-day totals are scaled by 14/30 for 14-day rows, assuming uniform activity, and used unchanged for 30-day rows. Stock, price and classification observations keep their source values. Cell details and CSV retain the source date and calculation.'},
       {title: 'Partial data — ◐',
         text: 'Only part of the reporting window has native data. The value covers the available observations; it is not a complete-period total. Missing values (—) are different from known zeroes.'},
       {title: 'In-progress period',
-        text: 'The last row runs from the day after the last close through today in Romania. It appears when the product has recorded data for that interval. Ordered units, sales and Ads can change as more data arrives. Stock is the latest recorded quantity, and Sales Price averages the available daily prices. Product Clicks and the ratios that need them stay blank because eMAG provides only rolling counters. Perform. is a trailing 30-day classification. In monthly mode, the open row starts on the first of the month, and the closed row covers the 30 days ending at month-end.'}
+        text: 'The last row runs from the day after the last close through today in Romania. It appears when the product has recorded data for that interval. Ordered units, sales and Ads can change as more data arrives. Stock is the latest recorded quantity, and Sales Price averages the available daily prices. Product Clicks and the ratios that need them stay blank because eMAG provides only rolling counters. The performance rating stays blank until the period closes. In monthly mode, the open row starts on the first of the month, and the closed row covers the 30 days ending at month-end.'}
     ]});
   byId('InfoHost').appendChild(help.wrap);
   let vendors = [];
@@ -313,7 +320,7 @@ export function initProductPerformance() {
         header.scope = 'col';
         header.textContent = column.label;
         if (column.key === 'clicks') {
-          header.title = 'Total eMAG visits, including paid and organic traffic, for a closed rolling window. Hover over a cell for its capture time or the reason it is blank.';
+          header.title = 'The eMAG dashboard counts visits from paid and organic traffic for a closed rolling window. Hover over a cell for its capture time or the reason it is blank.';
         }
         describeColumn(header, column);
         header.dataset.group = group.key;
