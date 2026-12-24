@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import ro.sellfluence.support.UserPassword;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -16,11 +17,13 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,6 +35,85 @@ class ProductOfferReadTest {
             {"isError":false,"messages":[],"results":[]}
             """;
     private static final UserPassword CREDENTIALS = new UserPassword("offer-test", "offer-user", "password", null);
+
+    @Test
+    void snapshotKeepsRawPagesAndPreciseNumbersEvenWhenOfferFieldsChangeType() throws Exception {
+        var changed = """
+                {"isError":false, "request_id":"abc", "results":[
+                   {"id":1,"sale_price":{"future":0.123456789012345678900},"new":[null, "Ofertă"]}]}
+                """;
+        try (var endpoint = new Endpoint(List.of(new Reply(200, OFFER_PAGE), new Reply(429, "later"),
+                new Reply(200, changed), new Reply(200, EMPTY_PAGE)))) {
+            var delays = new ArrayList<Long>();
+            var api = new EmagApi(CREDENTIALS, delays::add, endpoint.uri());
+            var pages = api.readProductOfferPages(() -> {});
+
+            assertEquals(List.of(1, 2, 2, 3), endpoint.pages());
+            for (var request : endpoint.requests) {
+                assertEquals(Set.of("currentPage", "itemsPerPage"), request.body().keySet());
+                assertEquals(100, request.body().get("itemsPerPage").getAsInt());
+            }
+            assertEquals(10_700L, delays.stream().mapToLong(Long::longValue).sum());
+            assertEquals(List.of(1, 2, 3), pages.stream().map(ProductOfferPage::pageNumber).toList());
+            assertEquals(List.of(OFFER_PAGE, changed, EMPTY_PAGE), pages.stream().map(ProductOfferPage::body).toList());
+            var offer = pages.get(1).results().getFirst();
+            assertEquals(new BigDecimal("0.123456789012345678900"), offer.get("sale_price").get("future").decimalValue());
+            assertTrue(offer.get("new").get(0).isNull());
+            assertEquals("Ofertă", offer.get("new").get(1).stringValue());
+            assertTrue(pages.getLast().results().isEmpty());
+            assertThrows(UnsupportedOperationException.class, () -> pages.get(1).results().clear());
+            assertThrows(UnsupportedOperationException.class, pages::clear);
+        }
+    }
+
+    @Test
+    void emptySnapshotStillPreservesTheResponse() throws Exception {
+        try (var endpoint = new Endpoint(List.of(new Reply(200, EMPTY_PAGE)))) {
+            var api = new EmagApi(CREDENTIALS, milliseconds -> {}, endpoint.uri());
+            var pages = api.readProductOfferPages(() -> {});
+            assertEquals(1, pages.size());
+            assertEquals(EMPTY_PAGE, pages.getFirst().body());
+            assertTrue(pages.getFirst().results().isEmpty());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"isError\":true,\"results\":[]}", "{\"isError\":false,\"results\":[null]}",
+            "{\"isError\":false}", "no JSON"})
+    void invalidLaterResponseAbortsTheEntireSnapshot(String invalid) throws Exception {
+        try (var endpoint = new Endpoint(List.of(new Reply(200, OFFER_PAGE), new Reply(200, invalid)))) {
+            var api = new EmagApi(CREDENTIALS, milliseconds -> {}, endpoint.uri());
+            var error = assertThrows(IllegalArgumentException.class, () -> api.readProductOfferPages(() -> {}));
+            assertTrue(error.getMessage().contains("page 2"));
+            assertEquals(List.of(1, 2), endpoint.pages());
+        }
+    }
+
+    @Test
+    void abortsWhenResultsRepeatEvenWithDifferentEnvelopeFields() throws Exception {
+        var repeated = OFFER_PAGE.replace("\"messages\":[]", "\"messages\":[\"different\"]");
+        try (var endpoint = new Endpoint(List.of(new Reply(200, OFFER_PAGE), new Reply(200, repeated)))) {
+            var api = new EmagApi(CREDENTIALS, milliseconds -> {}, endpoint.uri());
+            var error = assertThrows(IllegalArgumentException.class, () -> api.readProductOfferPages(() -> {}));
+            assertTrue(error.getMessage().contains("Repeated results"));
+            assertEquals(List.of(1, 2), endpoint.pages());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {200, 429})
+    void stopIsCheckedDuringSnapshotPagePacingAndRetryBackoff(int status) throws Exception {
+        try (var endpoint = new Endpoint(List.of(new Reply(status, OFFER_PAGE)))) {
+            var delays = new ArrayList<Long>();
+            var api = new EmagApi(CREDENTIALS, delays::add, endpoint.uri());
+            var stopped = new IllegalStateException("Stopped");
+            assertSame(stopped, assertThrows(IllegalStateException.class, () -> api.readProductOfferPages(() -> {
+                if (!delays.isEmpty()) throw stopped;
+            })));
+            assertEquals(List.of(1), endpoint.pages());
+            assertEquals(List.of(250L), delays);
+        }
+    }
 
     @Test
     void readsEveryPageWithTopLevelFiltersAndCapturesTheFinalEmptyPage() throws Exception {

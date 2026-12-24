@@ -16,6 +16,7 @@ import tools.jackson.core.JsonParser;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.SerializationContext;
 import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.ValueSerializer;
@@ -39,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,6 +48,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -286,6 +289,11 @@ public class EmagApi {
      */
     public String readProductOffersRaw(Map<String, Object> filters, int currentPage, int itemsPerPage)
             throws IOException, InterruptedException {
+        return readProductOffersRaw(filters, currentPage, itemsPerPage, null);
+    }
+
+    private String readProductOffersRaw(Map<String, Object> filters, int currentPage, int itemsPerPage,
+                                        @Nullable Runnable stopCheckpoint) throws IOException, InterruptedException {
         if (currentPage < 1) {
             throw new IllegalArgumentException("currentPage must be at least 1");
         }
@@ -310,32 +318,33 @@ public class EmagApi {
                 .build();
         var retryDelay = INITIAL_RETRY_DELAY_MILLISECONDS;
         for (int attempt = 0; ; attempt++) {
+            if (stopCheckpoint != null) stopCheckpoint.run();
             communicationLogger.log(INFO, () -> "Sent product_offer/read " + json);
             HttpResponse<String> response;
             try {
-                response = sendRequest(request);
+                response = sendRequest(request, stopCheckpoint);
             } catch (IOException e) {
                 if (attempt == MAX_REQUEST_RETRIES) {
                     throw new IOException("Product-offer page %d failed after %d attempts".formatted(currentPage, attempt + 1), e);
                 }
                 communicationLogger.log(WARNING, "Product-offer page %d transport failure; retrying in %d ms".formatted(currentPage, retryDelay), e);
-                sleeper.sleep(retryDelay);
+                waitBeforeRetry(retryDelay, stopCheckpoint);
                 retryDelay *= 2;
                 continue;
             }
             checkAuthenticationError(response);
             int status = response.statusCode();
-            communicationLogger.log(INFO, () -> "Received product_offer/read HTTP %d: %s".formatted(status, response.body()));
+            communicationLogger.log(INFO, () -> "Received product_offer/read page %d HTTP %d".formatted(currentPage, status));
             if (status == HTTP_OK) {
                 return response.body();
             }
             boolean retryable = status == 429 || status == HTTP_INTERNAL_ERROR
                     || status == HTTP_BAD_GATEWAY || status == HTTP_GATEWAY_TIMEOUT;
             if (!retryable || attempt == MAX_REQUEST_RETRIES) {
-                throw new IOException("Product-offer page %d returned HTTP %d: %s".formatted(currentPage, status, response.body()));
+                throw new IOException("Product-offer page %d returned HTTP %d".formatted(currentPage, status));
             }
             communicationLogger.log(WARNING, "Product-offer page %d returned HTTP %d; retrying in %d ms".formatted(currentPage, status, retryDelay));
-            sleeper.sleep(retryDelay);
+            waitBeforeRetry(retryDelay, stopCheckpoint);
             retryDelay *= 2;
         }
     }
@@ -345,38 +354,15 @@ public class EmagApi {
      * Only an explicit false {@code isError} and an actual results array indicate success.
      */
     public ProductOfferResponse parseProductOffers(String json) {
-        if (json == null || json.isBlank()) {
-            throw new IllegalArgumentException("Product-offer response is empty");
-        }
+        return decodeProductOffers(ProductOfferPage.parse(1, json));
+    }
+
+    private ProductOfferResponse decodeProductOffers(ProductOfferPage page) {
         try {
-            var root = objectMapper.reader()
-                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .readTree(json);
-            if (root == null || !root.isObject()) {
-                throw new IllegalArgumentException("Product-offer response must be a JSON object");
-            }
-            var isError = root.get("isError");
-            if (isError == null || !isError.isBoolean()) {
-                throw new IllegalArgumentException("Product-offer response must contain a boolean isError");
-            }
-            if (isError.asBoolean()) {
-                throw new IllegalArgumentException("eMAG product_offer/read returned an error: messages=%s, errors=%s"
-                        .formatted(root.get("messages"), root.get("errors")));
-            }
-            var results = root.get("results");
-            if (results == null || !results.isArray()) {
-                throw new IllegalArgumentException("Successful product-offer response must contain a results array");
-            }
-            for (var result : results) {
-                if (!result.isObject()) {
-                    throw new IllegalArgumentException("Product-offer results must contain JSON objects");
-                }
-            }
-            // Decode the original text so decimal precision and scale do not pass through a tree's doubles.
             return objectMapper.readerFor(ProductOfferResponse.class)
                     .with(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
-                    .readValue(json);
+                    .readValue(page.body());
         } catch (JacksonException e) {
             throw new IllegalArgumentException("Could not decode product-offer response: " + e.getMessage(), e);
         }
@@ -395,20 +381,39 @@ public class EmagApi {
             throws IOException, InterruptedException {
         Objects.requireNonNull(rawResponseConsumer, "Raw response consumer is required");
         var offers = new ArrayList<ProductOffer>();
+        readProductOfferPages(filters, rawResponseConsumer,
+                page -> offers.addAll(decodeProductOffers(page).results()), null);
+        return offers;
+    }
+
+    /** Read the complete unfiltered snapshot, including the terminal empty page, without typed offer decoding. */
+    public List<ProductOfferPage> readProductOfferPages(Runnable checkpoint) throws IOException, InterruptedException {
+        Objects.requireNonNull(checkpoint, "Stop checkpoint is required");
+        var pages = new ArrayList<ProductOfferPage>();
+        readProductOfferPages(Map.of(), (page, body) -> {}, pages::add, checkpoint);
+        return List.copyOf(pages);
+    }
+
+    private void readProductOfferPages(Map<String, Object> filters, ProductOfferPageConsumer rawResponseConsumer,
+                                       Consumer<ProductOfferPage> onPage, @Nullable Runnable stopCheckpoint)
+            throws IOException, InterruptedException {
+        var seen = new HashSet<List<JsonNode>>();
         for (int currentPage = 1; ; currentPage++) {
-            var body = readProductOffersRaw(filters, currentPage, 100);
+            var body = readProductOffersRaw(filters, currentPage, 100, stopCheckpoint);
+            if (stopCheckpoint != null) stopCheckpoint.run();
             rawResponseConsumer.accept(currentPage, body);
-            ProductOfferResponse response;
+            ProductOfferPage page;
             try {
-                response = parseProductOffers(body);
+                page = ProductOfferPage.parse(currentPage, body);
+                if (!seen.add(page.results())) {
+                    throw new IllegalArgumentException("Repeated results during pagination");
+                }
+                onPage.accept(page);
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("Product-offer page %d: %s".formatted(currentPage, e.getMessage()), e);
             }
-            if (response.results().isEmpty()) {
-                return offers;
-            }
-            offers.addAll(response.results());
-            sleeper.sleep(PRODUCT_OFFER_PAGE_DELAY_MILLISECONDS);
+            if (page.results().isEmpty()) return;
+            waitBeforeRetry(PRODUCT_OFFER_PAGE_DELAY_MILLISECONDS, stopCheckpoint);
         }
     }
 

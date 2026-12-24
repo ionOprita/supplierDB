@@ -49,6 +49,7 @@ class SystemUsageIntegrationTest {
             statement.execute("""
                     CREATE TABLE version_info (version INTEGER PRIMARY KEY, date TIMESTAMPTZ);
                     INSERT INTO version_info VALUES (69, current_timestamp);
+                    CREATE TABLE vendor (id UUID PRIMARY KEY);
                     CREATE TABLE product_performance_sale_event (id BIGINT);
                     """);
         }

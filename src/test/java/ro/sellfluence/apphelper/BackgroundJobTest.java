@@ -3,6 +3,7 @@ package ro.sellfluence.apphelper;
 import org.junit.jupiter.api.Test;
 import ro.sellfluence.db.Task;
 import ro.sellfluence.emagdashboard.AdsPartialFailureException;
+import ro.sellfluence.support.UserPassword;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -729,6 +730,36 @@ class BackgroundJobTest {
     }
 
     @Test
+    void apiOffersUseOneStoppableTaskPerAliasIncludingAccountsWithoutDashboardAccess() {
+        var apiOnly = new UserPassword("api-only", "seller", "password", null);
+        var both = new UserPassword("both", "seller2", "password", "otp");
+        var definitions = BackgroundJob.apiProductOfferTaskDefinitions(null, clockAt(NOW), List.of(apiOnly, both, apiOnly));
+        assertEquals(List.of("Fetch API product offers for api-only", "Fetch API product offers for both"),
+                definitions.stream().map(BackgroundJob.TaskDefinition::name).toList());
+        assertTrue(BackgroundJob.apiProductOfferTaskDefinitions(null, clockAt(NOW), List.of()).isEmpty());
+        for (var definition : definitions) {
+            assertEquals(BackgroundJob.emagApiLane, definition.lane());
+            assertNull(definition.prerequisiteTaskName());
+            assertTrue(definition.stoppable());
+        }
+
+        var executor = new HoldingExecutor();
+        var store = new FakeTaskStore();
+        var job = new BackgroundJob(store, executor, clockAt(NOW), List.of(
+                definitions.getFirst(), definitions.getLast(), BackgroundJob.offersTask("both", _ -> {})));
+        var first = definitions.getFirst().name();
+        job.performWork();
+        assertEquals(first, activeTasks(job).get(BackgroundJob.emagApiLane));
+        assertEquals("Fetch offers for both", activeTasks(job).get(BackgroundJob.emagDashboardLane + ":both"));
+        assertEquals(BUSY, job.requestRun(definitions.getLast().name()).status());
+        assertEquals(BackgroundJob.StopResult.ACCEPTED, job.requestStop(first));
+        executor.runAll();
+        assertEquals("Stopped on request.", store.completedTaskErrors.get(first));
+        assertEquals("", store.completedTaskErrors.get("Fetch offers for both"));
+        assertTrue(store.completedTaskExceptions.isEmpty());
+    }
+
+    @Test
     void registersEveryDiscoveredDashboardAccountOnceWithOffersFirstAndAdsPrerequisites() {
         var definitions = BackgroundJob.dashboardTaskDefinitions(null, clockAt(NOW),
                 List.of("sellfusion", "another-account", "third.account", "sellfusion"));
@@ -810,7 +841,12 @@ class BackgroundJobTest {
 
     @Test
     void offersAreEligibleInTheEveningAndWaitAnHourFromStartAfterSuccessFailureOrStop() {
-        var definition = BackgroundJob.offersTask("sellfusion", _ -> {});
+        assertHourlyEveningSchedule(BackgroundJob.offersTask("sellfusion", _ -> {}));
+        var account = new UserPassword("sellfusion", "seller", "password", null);
+        assertHourlyEveningSchedule(BackgroundJob.apiProductOfferTaskDefinitions(null, clockAt(NOW), List.of(account)).getFirst());
+    }
+
+    private static void assertHourlyEveningSchedule(BackgroundJob.TaskDefinition definition) {
         var eveningStart = NOW.withHour(19);
         var midnight = eveningStart.plusDays(1).withHour(0);
         for (var now : List.of(eveningStart, midnight.minusNanos(1))) {

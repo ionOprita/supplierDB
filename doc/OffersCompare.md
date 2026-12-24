@@ -1,6 +1,6 @@
 # eMAG offer sources
 
-Use the **Marketplace API** to inspect seller-submitted products and warehouse data. Use the **seller dashboard** for dated offer, visits and performance observations. SupplierDB stores the dashboard snapshots per vendor and date. The direct API inspection tool writes a JSON capture.
+Use the [Marketplace API snapshots](ProductOfferAPI.md) to inspect seller-submitted products and warehouse data. Use the **seller dashboard** for dated offer, visits and performance observations. SupplierDB stores the two sources separately per vendor and date. Product Performance continues to read the dashboard snapshots.
 
 | Data | Marketplace API | Seller dashboard |
 | --- | --- | --- |

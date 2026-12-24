@@ -10,11 +10,14 @@ import ro.sellfluence.app.UpdateEmployeeSheetsFromDB;
 import ro.sellfluence.app.UpdateProductEmployeeSheetTabsFromSheets;
 import ro.sellfluence.db.EmagMirrorDB;
 import ro.sellfluence.db.Task;
+import ro.sellfluence.emagapi.EmagAccounts;
+import ro.sellfluence.emagapi.FetchProductOffers;
 import ro.sellfluence.emagdashboard.AdsPartialFailureException;
 import ro.sellfluence.emagdashboard.FetchAds;
 import ro.sellfluence.emagdashboard.FetchOffers;
 import ro.sellfluence.googleapi.GoogleApiCancellation;
 import ro.sellfluence.support.Logs;
+import ro.sellfluence.support.UserPassword;
 import ro.sellfluence.tracking.ImportTrackingProviders;
 import ro.sellfluence.tracking.ImportTrackingRunner;
 
@@ -297,6 +300,7 @@ public class BackgroundJob {
         ));
         definitions.addAll(googleApiTaskDefinitions(db, clock));
         definitions.addAll(emagApiTaskDefinitions(db));
+        definitions.addAll(apiProductOfferTaskDefinitions(db, clock, EmagAccounts.getAccounts(db)));
 
         definitions.add(reviewsTask(checkpoint -> FetchReviews.fetchReviews(db, clock, checkpoint)));
         if ("Linux".equalsIgnoreCase(System.getProperty("os.name"))) {
@@ -394,6 +398,16 @@ public class BackgroundJob {
                     db.updateGMVTable();
                 }
         );
+    }
+
+    static List<TaskDefinition> apiProductOfferTaskDefinitions(EmagMirrorDB db, Clock clock, List<UserPassword> accounts) {
+        // Share the API lane with order and RMA fetches, without their GMV refresh.
+        return accounts.stream().map(UserPassword::getAlias).distinct()
+                .map(alias -> new TaskDefinition(
+                        "Fetch API product offers for " + alias, emagApiLane, executeHourly, executeHourly,
+                        runOnlyInTheEvening, null, true,
+                        checkpoint -> FetchProductOffers.fetchProductOffers(alias, db, clock, checkpoint)))
+                .toList();
     }
 
     static List<TaskDefinition> dashboardTaskDefinitions(EmagMirrorDB db, Clock clock, List<String> aliases) {

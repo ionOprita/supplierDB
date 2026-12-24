@@ -11,7 +11,7 @@ SupplierDB brings eMAG orders, offers, Ads and reviews into PostgreSQL. The web 
 | Understand units, net sales, advertising, visits or ratings | [Product Performance](ProductPerformance.md) · [Import historical observations](ProductPerformanceHistory.md) |
 | Reconcile gross sales or returns | [GMV Dashboard](GMVDashboard.md) · [Rolling Return Rate](RollingReturnRate.md) |
 | Check a background job or missing daily snapshot | [Task history and coverage](TaskHistory.md) |
-| Compare the sources of eMAG offer data | [Offer fields](OffersCompare.md) · [Dashboard API](EmagDashboardAPI.md) |
+| Compare the sources of eMAG offer data | [Offer fields](OffersCompare.md) · [Marketplace API snapshots](ProductOfferAPI.md) · [Dashboard API](EmagDashboardAPI.md) |
 | Deploy from IntelliJ, refresh a local database or operate the VPS | [SiteBunker deployment](SiteBunkerDeployment.md) · [Windows-to-VPS migration and rollback](ServerMigration.md) |
 
 ## Run locally
@@ -44,6 +44,8 @@ mvn compile exec:java -Dexec.mainClass=com.microsoft.playwright.CLI -Dexec.args=
 | Offline deployment | `bash scripts/test-deploy-to-vps.sh` exercises deployment against temporary Git repositories. |
 
 ## Inspect offers through the direct eMAG API
+
+The [scheduled API collector](ProductOfferAPI.md) saves daily offers and original response pages in PostgreSQL. The following standalone inspector works independently of those tables.
 
 Use an account with API access and an eMAG-allowlisted IP. This read-only command archives all pages in `/tmp/product-offers.json` and prints decoded records. Use `--output=<path>` for a separate capture. The direct API returns the seller's submitted content and VAT-exclusive `sale_price`. [Offer field comparison](OffersCompare.md)
 

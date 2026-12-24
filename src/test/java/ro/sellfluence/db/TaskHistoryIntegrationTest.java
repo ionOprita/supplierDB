@@ -96,7 +96,8 @@ class TaskHistoryIntegrationTest {
     void registersOnlyUnambiguousAccountsAndPreservesTheInitialEnableDate() throws Exception {
         withDatabase(db -> {
             vendors(db);
-            var names = List.of("unrelated", "Fetch offers for missing", "Fetch offers for alpha", "Fetch offers for alpha");
+            var names = List.of("unrelated", "Fetch API product offers for beta", "Fetch offers for missing",
+                    "Fetch offers for alpha", "Fetch offers for alpha");
             assertEquals(1, TaskHistory.registerOfferSources(db, names));
             try (var statement = db.createStatement()) {
                 statement.execute("UPDATE offer_collection_sources SET enabled_on = DATE '2026-11-01'");

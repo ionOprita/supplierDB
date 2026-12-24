@@ -24,6 +24,7 @@ import ro.sellfluence.emagapi.CancellationReason;
 import ro.sellfluence.emagapi.LockerDetails;
 import ro.sellfluence.emagapi.OrderResult;
 import ro.sellfluence.emagapi.Product;
+import ro.sellfluence.emagapi.ProductOfferPage;
 import ro.sellfluence.emagapi.RMAResult;
 import ro.sellfluence.emagdashboard.OffersData;
 import ro.sellfluence.emagsiteapi.ReviewsResponse;
@@ -265,6 +266,18 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     public int storeOffersSnapshot(UUID vendorId, LocalDate fetchDate, OffersData data, Instant fetchedAt)
             throws SQLException {
         return database.writeTX(db -> OffersTable.storeSnapshot(db, vendorId, fetchDate, data, fetchedAt));
+    }
+
+    /**
+     * Atomically replaces the API pages and derived offer rows for one vendor and Bucharest date.
+     * Pages include the terminal empty response. A stop checkpoint can abort the transaction.
+     *
+     * @return the number of offers stored
+     */
+    public int storeApiProductOfferSnapshot(UUID vendorId, LocalDate fetchDate, Instant fetchedAt,
+                                           List<ProductOfferPage> pages, Runnable checkpoint) throws SQLException {
+        return database.writeTX(db -> ApiProductOfferTable.storeSnapshot(
+                db, vendorId, fetchDate, fetchedAt, pages, checkpoint));
     }
 
     public OffersTable.ProductVisits getLatestProductVisits(UUID vendorId, String pnk, LocalDate today)

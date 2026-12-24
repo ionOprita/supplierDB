@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import ro.sellfluence.support.UserPassword;
 
@@ -117,19 +118,20 @@ class EmagApiTimeoutTest {
     }
 
     @ParameterizedTest
-    @EnumSource(StallPoint.class)
-    void stopCheckpointAbortsAStalledResponseBeforeTheRequestTimeout(StallPoint stallPoint) throws Exception {
+    @CsvSource({"BEFORE_HEADERS,false", "IN_BODY,false", "BEFORE_HEADERS,true", "IN_BODY,true"})
+    void stopCheckpointAbortsAStalledResponseBeforeTheRequestTimeout(StallPoint stallPoint, boolean productOffers)
+            throws Exception {
         try (var endpoint = new StalledEndpoint(stallPoint, false)) {
             var delays = new ArrayList<Long>();
             var api = new EmagApi(CREDENTIALS, delays::add, endpoint.uri(), Duration.ofSeconds(10));
             var stopRequested = new AtomicBoolean();
             var stopped = new IllegalStateException("Stop requested");
-            var read = new FutureTask<>(() -> api.emagRequest(endpoint.uri().toString(), true, Map.of(), null,
-                    Map.class, () -> {
-                        if (stopRequested.get()) {
-                            throw stopped;
-                        }
-                    }));
+            Runnable checkpoint = () -> {
+                if (stopRequested.get()) throw stopped;
+            };
+            var read = new FutureTask<>(() -> productOffers
+                    ? api.readProductOfferPages(checkpoint)
+                    : api.emagRequest(endpoint.uri().toString(), true, Map.of(), null, Map.class, checkpoint));
             Thread.startVirtualThread(read);
             try {
                 assertTrue(endpoint.responseStalled.await(5, TimeUnit.SECONDS));
