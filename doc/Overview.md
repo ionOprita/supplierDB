@@ -53,6 +53,8 @@ Use an account with API access and an eMAG-allowlisted IP. This read-only comman
 mvn compile exec:java -Dexec.mainClass=ro.sellfluence.test.FetchProductOffer -Dexec.args="--account=sellfusion"
 ```
 
+For product performance ratings, [inspect campaign and catalog hotness](OffersCompare.md#product-hotness-and-visits) with `FetchProductHotness`.
+
 ## Explore campaign APIs
 
 `FetchCampaigns` reads the campaign catalog, samples the first 50 eligible offers per campaign, and probes category, badge-timeline and Smart Deals data. Each run writes raw responses and an `index.json` with errors and pagination status to a new directory under `/tmp`. A missing PNK in the sample leaves eligibility unknown. The category selector and Smart Deals product-ID mapping are exploratory.
