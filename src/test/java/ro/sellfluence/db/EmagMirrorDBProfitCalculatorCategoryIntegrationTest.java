@@ -186,8 +186,8 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
                         api_product_offer_validation_status, api_product_offer_stock_aging_band,
                         api_product_offer_warehouse_value, api_product_offer_attachment,
                         api_product_offer_characteristic, api_product_offer_image, api_product_offer,
-                        api_product_offer_page, api_product_offer_snapshot;
-                    DELETE FROM version_info WHERE version IN (71, 72, 73);
+                        api_product_offer_page, api_product_offer_snapshot, exchange_rate;
+                    DELETE FROM version_info WHERE version IN (71, 72, 73, 74);
                     INSERT INTO profit_calculator_override
                         (product_code, sale_price_ron, commission_rate, purchase_price_usd,
                          transport_price_usd, usd_ron_rate, fulfillment_source, revision)
@@ -210,7 +210,7 @@ class EmagMirrorDBProfitCalculatorCategoryIntegrationTest {
                     """)) {
                 assertTrue(rows.next());
                 assertNull(rows.getString(1));
-                assertEquals(73, rows.getInt(2));
+                assertEquals(74, rows.getInt(2));
             }
         }
         var active = read().products().getFirst();

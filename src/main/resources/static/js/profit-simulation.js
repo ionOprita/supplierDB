@@ -11,7 +11,6 @@ const inputGroups = [
   ['Import și finanțare', [
     ['purchaseUsd', 'Preț achiziție (USD/unit.)'],
     ['freightUsd', 'Preț transport (USD/unit.)'],
-    ['exchangeRate', 'Curs RON/USD', 'positive'],
     ['dutyRate', 'Cotă vamală (%)', 'percent'],
     ['importVatRate', 'Cotă TVA la import (%)', 'percent'],
     ['transportMethod', 'Metoda de transport', ['AIR', 'SEA', 'RAIL', 'TRUCK']],
@@ -137,10 +136,10 @@ function positiveTax(taxableAmount, rate) {
 }
 
 // Numeric rates are fractions. Missing operands are null and balances may be negative.
-export function calculateSimulation(input, averageDaysPerMonth) {
+export function calculateSimulation(input, averageDaysPerMonth, usdToRonRate) {
   const gross = amount => multiply(amount, sum(1, input.vatRate));
-  const purchase = multiply(input.purchaseUsd, input.exchangeRate);
-  const freight = multiply(input.freightUsd, input.exchangeRate);
+  const purchase = input.purchaseUsd === 0 ? 0 : multiply(input.purchaseUsd, usdToRonRate);
+  const freight = input.freightUsd === 0 ? 0 : multiply(input.freightUsd, usdToRonRate);
   const customsBase = sum(purchase, freight);
   const duty = applyRate(input.dutyRate, customsBase);
   const importVat = applyRate(input.importVatRate, sum(customsBase, duty));
@@ -258,7 +257,6 @@ function readControl({kind, control, error}) {
   if (control.validity.badInput) message = 'Introduceți un număr.';
   else if (control.value !== '') {
     if (!Number.isFinite(value) || value < 0) message = 'Introduceți un număr pozitiv sau zero.';
-    else if (kind === 'positive' && value === 0) message = 'Introduceți un număr mai mare decât zero.';
     else if (kind === 'percent' && value > 100) message = 'Introduceți un procent între 0 și 100.';
     else if (kind === 'units' && !Number.isSafeInteger(value)) message = 'Introduceți un număr întreg de unități.';
   }
@@ -269,7 +267,7 @@ function readControl({kind, control, error}) {
   return control.value === '' ? null : value;
 }
 
-function mountSimulation(form, results, status, retry) {
+function mountSimulation(form, results, status, retry, rateStatus) {
   const averageDaysPerMonth = Number(form.dataset.averageDaysPerMonth);
   const controls = inputGroups.flatMap(([title, fields]) => {
     const group = element('fieldset', null, 'card date-calcul-card');
@@ -297,6 +295,7 @@ function mountSimulation(form, results, status, retry) {
 
   let saved = {};
   let draft = {};
+  let usdToRonRate = null;
   let loaded = false;
   let saving = false;
   let timer;
@@ -306,7 +305,7 @@ function mountSimulation(form, results, status, retry) {
       const value = draft[key];
       return [key, value != null && kind === 'percent' ? value / 100 : value];
     }));
-    const values = calculateSimulation(inputs, averageDaysPerMonth);
+    const values = calculateSimulation(inputs, averageDaysPerMonth, usdToRonRate);
     for (const {key, output, format} of outputs) {
       const value = values[key];
       output.value = value === null ? '—' : formats[format].format(value === 0 ? 0 : value);
@@ -354,8 +353,11 @@ function mountSimulation(form, results, status, retry) {
     status.textContent = 'Se încarcă simularea comună…';
     for (const {control} of controls) control.disabled = true;
     try {
-      const inputs = await fetchJSON(simulationEndpoint);
-      if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) throw new Error('Invalid response');
+      const response = await fetchJSON(simulationEndpoint);
+      if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('Invalid response');
+      const {usdToRonRate: rate, ...inputs} = response;
+      usdToRonRate = Number.isFinite(rate) && rate > 0 ? rate : null;
+      rateStatus.hidden = usdToRonRate !== null;
       for (const {key, control} of controls) {
         control.value = inputs[key] == null ? '' : String(inputs[key]);
         control.disabled = false;
@@ -400,5 +402,6 @@ if (typeof document !== 'undefined') {
   const results = document.getElementById('profitSimulationResults');
   const status = document.getElementById('profitSimulationStatus');
   const retry = document.getElementById('profitSimulationRetry');
-  if (form && results && status && retry) mountSimulation(form, results, status, retry);
+  const rateStatus = document.getElementById('profitSimulationRateStatus');
+  if (form && results && status && retry && rateStatus) mountSimulation(form, results, status, retry, rateStatus);
 }

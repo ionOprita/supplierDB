@@ -16,7 +16,6 @@ public final class ProfitCalculatorSimulation {
     private static final Set<String> PERCENTAGES = Set.of("commissionRate", "dutyRate", "importVatRate", "capitalRate",
             "inflationRate", "returnRate", "refusalRate", "replacementRate", "geniusShare", "emagAdsRate", "vatRate",
             "turnoverVatRate", "incomeTaxRate", "profitTaxRate", "dividendTaxRate");
-    private static final Set<String> POSITIVE = Set.of("exchangeRate");
     private static final Set<String> UNITS = Set.of("monthlyUnits", "groupMonthlyUnits");
     private static final Map<String, Set<String>> CHOICES = Map.of(
             "transportMethod", Set.of("AIR", "SEA", "RAIL", "TRUCK"),
@@ -45,13 +44,12 @@ public final class ProfitCalculatorSimulation {
         var choices = CHOICES.get(field);
         if (choices != null) return value.isNull() || (value.isTextual() && choices.contains(value.asString()));
         if (value.isNull()) {
-            return AMOUNTS.contains(field) || PERCENTAGES.contains(field) || POSITIVE.contains(field) || UNITS.contains(field);
+            return AMOUNTS.contains(field) || PERCENTAGES.contains(field) || UNITS.contains(field);
         }
         if (!value.isNumber()) return false;
         double number = value.asDouble();
         if (!Double.isFinite(number) || number < 0) return false;
         if (PERCENTAGES.contains(field)) return number <= 100;
-        if (POSITIVE.contains(field)) return number > 0;
         if (UNITS.contains(field)) return value.isIntegralNumber() && number < 9_007_199_254_740_992d;
         return AMOUNTS.contains(field);
     }

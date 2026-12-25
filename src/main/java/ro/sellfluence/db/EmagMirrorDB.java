@@ -105,6 +105,10 @@ public class EmagMirrorDB implements ProductPerformanceSource {
 
     private final DB database;
 
+    public ExchangeRateTable exchangeRates() {
+        return new ExchangeRateTable(database);
+    }
+
     public StockImportTable stockImports() {
         return new StockImportTable(database);
     }
@@ -959,7 +963,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
     public String readProfitCalculatorSimulation() throws SQLException {
         return database.readTX(db -> {
             try (var statement = db.prepareStatement("""
-                    SELECT inputs - 'daysPerMonth' FROM profit_calculator_simulation WHERE id = 1
+                    SELECT inputs - 'daysPerMonth' - 'exchangeRate' FROM profit_calculator_simulation WHERE id = 1
                     """); var row = statement.executeQuery()) {
                 if (!row.next()) throw new SQLException("Shared Simulation inputs are missing.");
                 return row.getString(1);
@@ -973,7 +977,7 @@ public class EmagMirrorDB implements ProductPerformanceSource {
             db.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try (var statement = db.prepareStatement("""
                     UPDATE profit_calculator_simulation
-                    SET inputs = jsonb_strip_nulls(inputs || CAST(? AS jsonb))
+                    SET inputs = jsonb_strip_nulls((inputs || CAST(? AS jsonb)) - 'exchangeRate')
                     WHERE id = 1
                     """)) {
                 statement.setString(1, changes);

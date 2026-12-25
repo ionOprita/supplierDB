@@ -1,6 +1,8 @@
 # Profit Calculator Simulation
 
-**Profit calculator → Simulation** estimates the per-unit and monthly economics of one future product. Enter all assumptions in the form. Costs are in RON per unit unless an input label specifies USD, RON per month, or a fee per shipment. Enter `14` for 14%. Enter `0` for a cost or rate that does not apply. A dash means a required input is missing or invalid, or a ratio has a zero denominator. The page recalculates locally as you edit. [Workbook test scenarios](https://docs.google.com/spreadsheets/d/16VK84fOII89oJBZur5tfH-HhOvLGzTrb-7UMVlzm5L0/edit#gid=881551067) · [Workbook sample products](https://docs.google.com/spreadsheets/d/16VK84fOII89oJBZur5tfH-HhOvLGzTrb-7UMVlzm5L0/edit#gid=44693170)
+**Profit calculator → Simulation** estimates the per-unit and monthly economics of one future product. Enter your assumptions in the form. Costs are in RON per unit unless an input label specifies USD, RON per month, or a fee per shipment. Enter `14` for 14%. Enter `0` for a cost or rate that does not apply. A dash means a required input is missing or invalid, or a ratio has a zero denominator. The page recalculates locally as you edit. [Workbook test scenarios](https://docs.google.com/spreadsheets/d/16VK84fOII89oJBZur5tfH-HhOvLGzTrb-7UMVlzm5L0/edit#gid=881551067) · [Workbook sample products](https://docs.google.com/spreadsheets/d/16VK84fOII89oJBZur5tfH-HhOvLGzTrb-7UMVlzm5L0/edit#gid=44693170)
+
+When the page opens, Simulation uses the latest imported BNR USD-to-RON rate for purchase and freight costs. If no USD rate has been imported, results that require the rate display a dash. You can still edit and save your assumptions. [BNR exchange rate feed](https://curs.bnr.ro/nbrfxrates10days.xml)
 
 In the formulas, **price** means the entered selling price including VAT. `Gross(x)` is `x × (1 + VAT rate)`. `Compound(basis, rate, days)` is `basis × ((1 + rate)^(days ÷ (365 ÷ 12)) − 1)`. A known zero event or financing rate gives a zero contribution without requiring the associated fee or time inputs. Allocate monthly operating costs using projected **group** sales. Scale projected results using the **product** sales forecast.
 
@@ -8,8 +10,8 @@ Simulation loads the same saved inputs for all users and vendor groups. Valid ch
 
 | Computed value | Formula |
 | --- | --- |
-| Purchase cost | Purchase USD × RON/USD. |
-| Freight cost | Freight USD × RON/USD. |
+| Purchase cost | Purchase USD × latest BNR RON per USD. |
+| Freight cost | Freight USD × latest BNR RON per USD. |
 | Customs base | Purchase cost + freight cost. |
 | Customs duty | Customs base × duty rate. [^import] |
 | Import VAT | (Customs base + customs duty) × import VAT rate. [^import] |

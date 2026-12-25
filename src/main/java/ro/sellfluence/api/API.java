@@ -1,6 +1,7 @@
 package ro.sellfluence.api;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParser;
 import ro.sellfluence.db.AdsCampaignTable.AdsAdsetTableData;
 import ro.sellfluence.db.AdsCampaignTable.AdsCampaignTableData;
 import ro.sellfluence.db.AdsCampaignTable.AdsKeywordTableData;
@@ -228,7 +229,10 @@ public class API {
     }
 
     public String getProfitCalculatorSimulation() throws SQLException {
-        return mirrorDB.readProfitCalculatorSimulation();
+        var inputs = JsonParser.parseString(mirrorDB.readProfitCalculatorSimulation()).getAsJsonObject();
+        var usdToRonRate = mirrorDB.exchangeRates().convertToRon(BigDecimal.ONE, "USD");
+        inputs.addProperty("usdToRonRate", usdToRonRate.orElse(null));
+        return inputs.toString();
     }
 
     public void updateProfitCalculatorSimulation(String changes) throws SQLException {

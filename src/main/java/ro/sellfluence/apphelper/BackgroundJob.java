@@ -1,6 +1,7 @@
 package ro.sellfluence.apphelper;
 
 import org.jspecify.annotations.Nullable;
+import ro.sellfluence.app.ImportBnrExchangeRates;
 import ro.sellfluence.app.ImportEmagMarketReports;
 import ro.sellfluence.app.ImportProfitCalculatorReplacementRates;
 import ro.sellfluence.app.PopulateDateComenziFromDB;
@@ -298,6 +299,7 @@ public class BackgroundJob {
         definitions.add(importTrackingTask(
                 checkpoint -> ImportTrackingRunner.run(db.importTracking(), new ImportTrackingProviders(), checkpoint)
         ));
+        definitions.add(bnrExchangeRatesTask(checkpoint -> ImportBnrExchangeRates.refresh(db.exchangeRates(), checkpoint)));
         definitions.addAll(googleApiTaskDefinitions(db, clock));
         definitions.addAll(emagApiTaskDefinitions(db));
         definitions.addAll(apiProductOfferTaskDefinitions(db, clock, EmagAccounts.getAccounts(db)));
@@ -328,6 +330,13 @@ public class BackgroundJob {
     static TaskDefinition importTrackingTask(StoppableAction action) {
         return new TaskDefinition(
                 "Refresh import shipment tracking", "importTrackingLane", executeHourly, executeHourly,
+                runAlways, null, true, action
+        );
+    }
+
+    static TaskDefinition bnrExchangeRatesTask(StoppableAction action) {
+        return new TaskDefinition(
+                "Fetch BNR exchange rates", "exchangeRatesLane", executeDaily, executeHourly,
                 runAlways, null, true, action
         );
     }

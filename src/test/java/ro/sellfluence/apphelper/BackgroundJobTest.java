@@ -593,6 +593,29 @@ class BackgroundJobTest {
     }
 
     @Test
+    void bnrExchangeRatesRunDailyAndRetryHourly() {
+        var completed = new AtomicInteger();
+        var definition = BackgroundJob.bnrExchangeRatesTask(_ -> completed.incrementAndGet());
+        var executor = new HoldingExecutor();
+        var job = new BackgroundJob(new FakeTaskStore(), executor, clockAt(NOW), List.of(definition));
+
+        assertEquals("Fetch BNR exchange rates", definition.name());
+        assertEquals("exchangeRatesLane", definition.lane());
+        assertTrue(definition.stoppable());
+        job.performWork();
+        executor.runAll();
+        assertEquals(1, completed.get());
+
+        var success = completedAttempt(definition.name(), NOW, NOW.plusMinutes(5), "");
+        assertEligibleAt(definition, success, NOW.plusDays(1).minusNanos(1), false);
+        assertEligibleAt(definition, success, NOW.plusDays(1), true);
+
+        var failure = completedAttempt(definition.name(), NOW, NOW.plusMinutes(5), "Request timed out");
+        assertEligibleAt(definition, failure, NOW.plusHours(1).minusNanos(1), false);
+        assertEligibleAt(definition, failure, NOW.plusHours(1), true);
+    }
+
+    @Test
     void systemUsageRunsInTheLocalLaneAndUsesHourlyIntervals() {
         var definition = BackgroundJob.systemUsageTask(_ -> {});
         assertEquals("Collect system usage", definition.name());
